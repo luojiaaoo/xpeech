@@ -155,7 +155,7 @@ test('keeps each historical final reply and usage visible while folding earlier 
 test('keeps commands, interactive questions, files and errors visible even without an assistant reply', () => {
   const messages = apply([
     event('command', '压缩上下文'), tools('tool_call', [['a', 'read_file', {}]]),
-    event('question', '{"type":"confirm"}'), event('send_file', '/report.pdf'), event('error', '连接断开'),
+    event('question', '{"questions":[]}'), event('send_file', '/report.pdf'), event('error', '连接断开'),
     event('token_usage', '{"总 Token":10}'),
   ]);
   const active = chatDisplayItems(messages, running);
@@ -310,7 +310,7 @@ test('ignores malformed or obsolete tool payloads', () => {
 test('renders one final summary after files and forms and retains usage without prose', () => {
   const messages = finishChatTurn(apply([
     event('assistant', '文件如下'), event('assistant_end'), event('send_file', '/poster.svg'),
-    event('question', '{"fields":[]}'), event('token_usage', '{"大模型请求次数":2}'),
+    event('question', '{"questions":[]}'), event('token_usage', '{"大模型请求次数":2}'),
   ]));
   assert.equal(messages.filter((item) => item.role === 'summary').length, 1);
   assert.equal(messages.at(-1)?.role, 'summary');
@@ -338,7 +338,7 @@ test('restores multiple turns from persisted user and assistant events as read-o
   ]);
 
   assert.deepEqual(messages.map((item) => item.role), [
-    'user', 'assistant', 'question', 'summary', 'user', 'thinking', 'assistant', 'summary',
+    'user', 'assistant', 'execution_confirmation', 'summary', 'user', 'thinking', 'assistant', 'summary',
   ]);
   assert.equal(messages[0].content, '第一个问题\n📎 report.pdf');
   assert.equal(messages[1].content, '第一个回答');
@@ -360,14 +360,14 @@ test('continues a restored conversation without merging its final turn into the 
   assert.equal(next.at(-1)?.historical, undefined);
 });
 
-test('associates execution questions with pending calls and preserves success flags', () => {
+test('associates execution confirmation events with pending calls and preserves success flags', () => {
   const messages = apply([
     tools('tool_call', [['a', 'shell', {}], ['b', 'shell', {}]]),
     toolResult({ tool_call_id: 'a', name: 'shell', result: 'ok', duration_seconds: 0, success: true }),
-    event('question', '{"type":"confirm","title":"运行命令","tool_name":"shell","tool_call_id":"b"}'),
+    event('execution_confirmation', '{"title":"运行命令","tool_name":"shell","tool_call_id":"b"}'),
     toolResult({ tool_call_id: 'b', name: 'shell', result: 'RuntimeError: failed', duration_seconds: 0, success: false }),
   ]);
-  assert.equal(messages.find(item => item.role === 'question')?.questionToolId, 'b');
+  assert.equal(messages.find(item => item.role === 'execution_confirmation')?.confirmationToolId, 'b');
   assert.equal(messages.find(item => item.toolCall?.id === 'a')?.toolCall?.success, true);
   assert.equal(messages.find(item => item.toolCall?.id === 'b')?.toolCall?.success, false);
 });
@@ -379,12 +379,12 @@ test('explicit tool IDs associate confirmation cards and out-of-order results wi
       { tool_call_id: 'a', name: 'shell', arguments: { command: 'A' } },
       { tool_call_id: 'b', name: 'shell', arguments: { command: 'B' } },
     ])),
-    event('question', '{"type":"confirm","title":"先确认 B","tool_call_id":"b"}'),
-    event('question', '{"type":"confirm","title":"再确认 A","tool_call_id":"a"}'),
+    event('execution_confirmation', '{"title":"先确认 B","tool_call_id":"b"}'),
+    event('execution_confirmation', '{"title":"再确认 A","tool_call_id":"a"}'),
     toolResult({ tool_call_id: 'b', name: 'shell', result: 'B', duration_seconds: 0, success: false }),
     toolResult({ tool_call_id: 'a', name: 'shell', result: 'A', duration_seconds: 1, success: true }),
   ]);
-  assert.deepEqual(messages.filter(item => item.role === 'question').map(item => item.questionToolId), ['b', 'a']);
+  assert.deepEqual(messages.filter(item => item.role === 'execution_confirmation').map(item => item.confirmationToolId), ['b', 'a']);
   assert.deepEqual(messages.filter(item => item.toolCall).map(item => [item.toolCall?.id, item.toolCall?.output, item.toolCall?.success]), [
     ['a', 'A', true], ['b', 'B', false],
   ]);

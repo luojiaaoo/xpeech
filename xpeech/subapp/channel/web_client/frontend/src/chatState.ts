@@ -192,18 +192,19 @@ function appendTurnEvent(next: ChatMessage[], event: ChatEvent): ChatMessage[] {
   if (event.event === 'tool_call' || event.event === 'tool_call_result') return applyToolEvent(next, event);
   if (event.event === 'token_usage') return summarize(finishStreams(next), turnId, event.context);
   if (event.event === 'command') return [...next, { key: key('command'), turnId, role: 'command', content: event.context }];
-  const role = event.event === 'send_file' ? 'file' : event.event;
-  if (role !== 'file' && role !== 'question' && role !== 'error') return next;
-  let questionToolId: string | undefined;
-  if (role === 'question') {
+  let role: ChatEvent['event'] | 'file' = event.event === 'send_file' ? 'file' : event.event;
+  if (role !== 'file' && role !== 'question' && role !== 'execution_confirmation' && role !== 'error') return next;
+  let confirmationToolId: string | undefined;
+  if (role === 'question' || role === 'execution_confirmation') {
     try {
-      const question = JSON.parse(event.context);
-      if (question.type === 'confirm' && typeof question.tool_call_id === 'string') {
-        questionToolId = question.tool_call_id;
+      const payload = JSON.parse(event.context);
+      if (role === 'execution_confirmation' || payload?.type === 'confirm') {
+        role = 'execution_confirmation';
+        if (typeof payload?.tool_call_id === 'string') confirmationToolId = payload.tool_call_id;
       }
-    } catch { /* Free-text questions have no associated tool. */ }
+    } catch { /* Invalid payloads have no associated tool. */ }
   }
   return [...finishStreams(next), { key: key(role), turnId, role, content: event.context,
-    ...(questionToolId ? { questionToolId } : {}),
+    ...(confirmationToolId ? { confirmationToolId } : {}),
   }];
 }

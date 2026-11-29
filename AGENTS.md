@@ -174,9 +174,8 @@ timeout = 10.0
 未配置查询命令、命令失败、超时（默认 10 秒）或输出为空时，用户组织视为未知，`org()` 不匹配任何前缀，
 此时只有不依赖 `org()` 的过滤器和未配置 `filter` 的公共资源可见。
 
-`not_interactive=True` 的同步聊天和定时任务也会从技能列表及技能上下文中跳过
-`ask-user-question`，即使它标记为 `always: true`。交互式技能名称在代码中维护，
-无需在 Skill 中添加标记；普通交互会话仍正常加载。
+`ask_user_question` 的用法由工具说明和参数定义提供。同步聊天和定时任务在 `not_interactive=True`
+时跳过该工具。已有名为 `ask-user-question` 的自定义技能也会在非交互模式下跳过。
 
 ## 模型与 token 计数
 
@@ -341,7 +340,7 @@ Compose 会启动以下容器：
 
 Nginx 使用普通 `hash $user_id` 直接选择 DNS 解析出的副本。这里不能使用
 `consistent`：所有副本共用 `backend:8080` 名称时，它仍会在这些 IP 间轮询，
-导致 `/chat` 和 `/answer_question` 落到不同进程，无法唤醒等待中的问答。
+导致 `/chat` 和 `/answer` 落到不同进程，无法唤醒等待中的问答。
 等待答案的状态保存在进程内存中；扩缩容或重建 backend 可能改变用户分配，
 应在进行中的对话结束后操作。
 
@@ -410,7 +409,7 @@ BACKEND_REPLICAS=8 BACKEND_PORT=8080 WEB_CLIENT_PORT=8081 docker compose up -d -
 
 Nginx 仅按 JWT `sub` 做普通哈希分流；没有 `sub` 时正常轮询，不使用 `x-user-id` 参与路由。
 JWT 验签由 backend 负责。
-`/chat`、`/answer_question`、文件和技能请求必须使用用户 JWT，且 `sub` 保持一致；对外接口忽略 `x-user-id` 请求头。
+`/chat`、`/answer`、文件和技能请求必须使用用户 JWT，且 `sub` 保持一致；对外接口忽略 `x-user-id` 请求头。
 内部 JWT 仅用于服务鉴权；飞书任务管理 API 通过 `x-user-id` 传递用户身份，该请求直接访问飞书进程。
 调整副本数或替换 backend 容器可能改变用户的映射，操作前应先等待
 正在进行的 SSE 会话结束。
@@ -837,8 +836,8 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 并返回完整的文件 URL。
 
 内置 [share-session 技能](xpeech/agent/skills/buildin/share-session/SKILL.md) 可将当前会话生成 HTML 分享链接。
-用户说“分享当前会话”后，先选择详细分享（含工具调用与结果）、对话分享（仅用户和助手回复）或摘要分享（仅归纳内容），
-再通过 `create_browser_preview` 发布单个 HTML 文件。分享基于当前可见上下文；早期内容已被压缩时会注明缺失范围。
+默认直接生成包含用户消息和助手回复的对话分享，通过 `create_browser_preview` 发布单个 HTML 文件。
+用户明确要求详细分享或摘要时，使用相应级别。分享基于当前可见上下文，早期内容已被压缩时会注明缺失范围。
 
 字段说明：
 
@@ -913,16 +912,24 @@ Xpeech 提供以下内置工具：
 模型要求确认或 dcg 返回确认，任一命中就询问用户；dcg 的拒绝和检查错误仍优先处理。
 模型调用时必须填写
 `execution_description`，说明本次具体要做什么及目的；界面会显示说明和实际执行参数，
-执行确认复用 `question` 事件，使用 `type: "confirm"` 展示说明、参数和“确认” / “取消”按钮。
-该类型不接受 `fields` 或表单提交配置，也不追加补充说明；按钮提交 `{"decision":"confirm"}` 或 `{"decision":"cancel"}`。
-`ask_user_question` 仍固定使用 `type: "form"` 收集表单信息。
-回传字符串包含 `confirm` 且不包含 `cancel` 时才会运行原工具；包含 `cancel`、不含 `confirm` 或等待超过 300 秒均不会执行。
+执行确认使用独立的 `execution_confirmation` 事件，正文为 `ExecutionConfirmation`，用于展示说明、参数和“确认” / “取消”按钮。
+按钮通过 `POST /answer` 的 `answer` 表单字段提交纯文本 `confirm` 或 `cancel`。
+`ask_user_question` 接收只含 `questions` 题目列表的 `QuestionForm` 对象。
+`questions` 包含 1 到 4 道选择题，每道题含 `question`、`header`、`options` 和 `multiSelect`。
+每题有 2 到 4 个选项，选项含 `label` 与 `description`。`multiSelect` 默认为 `false`。
+后端在 `question` 事件中发送 `QuestionForm`。Web 一页展示一道题，飞书用分割线依次展示所有题目。
+两端都在每道题的选项下方提供选填的「其他补充…」输入框。
+Web 和飞书在提交时将答案写成 Markdown 无序列表，每项格式为「题目 → 答案」。多选答案以逗号分隔，补充文字随对应题目提交。
+用户只填补充文字时，该文字直接作为这道题的答案。
+`POST /answer` 的 `answer` 表单字段直接接收这段 Markdown，模型的工具消息正文与
+`tool_call_result.result` 均使用收到的原文。
+在 300 秒内收到完全匹配的 `confirm` 才会运行原工具。收到 `cancel` 时取消执行，其他值按格式错误处理。
 等待确认不占用工具执行超时；非交互模式下，需要确认的调用会直接拒绝执行，不发起询问。
 
 `xpeech/agent/tools/registry.py` 通过 `build_execution_request_tool(tool)` 注册同名包装函数，
-默认返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后发出 `question` 事件，
+默认返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后通过 `build_execution_confirmation` 构造并发出 `execution_confirmation` 事件，
 用户确认后才调用保存的真实函数；执行器无需处理特殊异常或额外结果字段。
-Web 和飞书沿用现有 `/answer_question` 接口；后端直接检查整个回传字符串，不解析 JSON 或限定字段。
+执行确认通过同一 `/answer` 接口提交决策。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
 
 Shell 检查依赖 [Destructive Command Guard（dcg）](https://github.com/Dicklesworthstone/destructive_command_guard)。
@@ -954,12 +961,12 @@ Xpeech 仅调用 `dcg test` 检查命令，不需要安装其他 Agent 的 hook�
 Shell 不在宿主机上解析命令路径或拦截 `../`、`..\` 等路径文本。
 
 需要按本次调用决定是否询问时，可在注册代码中通过 `requires_confirmation` 传入
-`ExecutionConfirmation` 数据类，其 `callback` 和 `prompt` 字段均可选，支持同时配置：
+`ExecutionConfirmationParam` 数据类，其 `callback` 和 `prompt` 字段均可选，支持同时配置：
 
 ```python
 import json
 
-from xpeech.agent.tools.execution_request import ExecutionConfirmation, ExecutionDecision, build_execution_request_tool
+from xpeech.agent.tools.execution_request import ExecutionConfirmationParam, ExecutionDecision, build_execution_request_tool
 from xpeech.agent.tools.shell import build_shell_tools
 
 
@@ -972,7 +979,7 @@ def check_confirmation(payload: str) -> ExecutionDecision:
 provider.register_function_tool(
     build_execution_request_tool(
         build_shell_tools(workspace=workspace),
-        requires_confirmation=ExecutionConfirmation(callback=check_confirmation),
+        requires_confirmation=ExecutionConfirmationParam(callback=check_confirmation),
         not_interactive=not_interactive,
     )
 )
@@ -987,13 +994,13 @@ provider.register_function_tool(
 
 回调必须返回枚举成员；旧的布尔值、`None` 和普通字符串均作为类型错误处理，不会执行工具。
 
-`ExecutionConfirmation.prompt` 用于向模型注入是否需要确认的判断提示词，也可与回调组合：
+`ExecutionConfirmationParam.prompt` 用于向模型注入是否需要确认的判断提示词，也可与回调组合：
 
 ```python
 provider.register_function_tool(
     build_execution_request_tool(
         tool,
-        requires_confirmation=ExecutionConfirmation(
+        requires_confirmation=ExecutionConfirmationParam(
             callback=check_confirmation,
             prompt="删除文件或向外部发送消息时需要用户确认，读取信息时无需确认。",
         ),
@@ -1008,7 +1015,7 @@ provider.register_function_tool(
 此参数仅在配置了 `prompt` 时新增。只需一种判断规则时，仅填写 `callback` 或 `prompt` 即可。
 
 `not_interactive` 默认为 `False`。设置为 `True` 时，回调或模型任意一方要求确认都会直接拒绝执行，
-两者均不要求确认时直接执行，不发出 `question` 事件。此时必须通过 `requires_confirmation` 提供至少一种判断规则，
+两者均不要求确认时直接执行，不发出 `execution_confirmation` 事件。此时必须通过 `requires_confirmation` 提供至少一种判断规则，
 否则在构造包装器时抛出 `ValueError`，提示“请在注册的时候就屏蔽掉，而不是在运行时屏蔽”。
 `registry.py` 会把当前会话的 `not_interactive` 传给 Shell 和需要确认的 MCP 包装器。
 

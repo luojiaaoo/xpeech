@@ -9,17 +9,17 @@
 | `channel.py` | 飞书 SDK 兼容处理、卡片元素局部更新 |
 | `inbound.py` | 身份查询与缓存、入站消息解析、附件下载 |
 | `backend.py` | 提交飞书消息，过滤用户回显并将正文和思考分片转换为飞书流式输出 |
-| `conversation.py` | 消费后端聊天事件，分发文本、文件、工具和问题事件，处理后端错误 |
+| `conversation.py` | 消费后端聊天事件，分发文本、文件、工具和交互事件，处理后端错误 |
 | `delivery.py` | 独立消息和流式卡片发送，校验发送结果 |
 | `tools.py` | 工具调用卡片的创建、按调用 ID 更新、结果着色和流式收尾 |
-| `questions.py` | 问题卡片发送、回调提交、重复点击保护、执行结果更新 |
+| `interactions.py` | 发送追问和执行确认卡片、处理提交回调、防止重复点击、更新执行结果 |
 | `schedule.py` | PostgreSQL 任务持久化、到期调用 `/chat_sync`、直接发送结果 |
 | `jobstore.py` | 写入可直接查询的任务详情，启动时回填已有任务 |
 | `formatting.py` | 聊天事件展示规则、Markdown 转义、内容截断 |
 | `cards.py` | 表单、执行确认和定时任务结果的纯卡片构建函数 |
 | `config.py` | 渠道常量 |
 
-消息路径：SDK → `bridge` → `inbound` → `conversation` → `delivery` / `tools` / `questions`。卡片回调直接交给 `questions`，后台任务独立走 `schedule`。
+消息路径：SDK → `bridge` → `inbound` → `conversation` → `delivery` / `tools` / `interactions`。卡片回调直接交给 `interactions`，后台任务独立走 `schedule`。
 
 同一会话可以连续发送：SDK 的 `chat_queue` 关闭，不再等待整轮回复或合并忙时消息；过期检测、去重、
 权限检查和单条消息处理锁仍由 SDK 执行。新消息立即通过独立 SSE 请求投递给后端 inbox。
@@ -39,8 +39,8 @@
 
 状态归属：
 
-- `questions.question_cards` 保存等待提交或执行完成的问题卡片。每张卡片独立加锁，避免提交响应覆盖先到达的执行结果。
-- `conversation.consume()` 的局部变量保存当前请求的工具卡片和问题关联。请求结束或取消时，清理问题索引并结束工具卡片流。
+- `interactions.interaction_cards` 保存等待提交或执行完成的交互卡片。每张卡片独立加锁，避免提交响应覆盖先到达的执行结果。
+- `conversation.consume()` 的局部变量记录当前请求的交互卡片 ID，以及工具调用 ID 与执行确认卡片的关联。请求结束或取消时，清理交互卡片并结束工具卡片流。
 
 修改卡片样式优先看 `formatting.py` 和 `cards.py`；新增聊天事件从 `conversation.py` 分发到对应组件。后台任务不经过聊天消费流程。
 

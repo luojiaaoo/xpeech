@@ -15,7 +15,7 @@ from .channel import XpeechFeishuChannel
 from .config import DEFAULT_SESSION_ID, EMOJI_TYPES
 from .delivery import FeishuDelivery, ensure_send_success
 from .formatting import FeishuEventFormatter
-from .questions import FeishuQuestions, QuestionCard
+from .interactions import FeishuInteractions, InteractionCard
 from .tools import FeishuTools, ToolProgress
 
 
@@ -28,14 +28,14 @@ class FeishuConversation:
         channel: XpeechFeishuChannel,
         delivery: FeishuDelivery,
         formatter: FeishuEventFormatter,
-        questions: FeishuQuestions,
+        interactions: FeishuInteractions,
         tools: FeishuTools,
     ):
         self.chat_url = chat_url
         self.channel = channel
         self.delivery = delivery
         self.formatter = formatter
-        self.questions = questions
+        self.interactions = interactions
         self.tools = tools
 
     async def add_reaction(self, msg: Message) -> None:
@@ -49,8 +49,8 @@ class FeishuConversation:
         sender_name = message.sender_name
         received_output = False
         tool_progress = ToolProgress()
-        tool_question_cards: dict[str, QuestionCard] = {}
-        question_message_ids: set[str] = set()
+        confirmation_cards: dict[str, InteractionCard] = {}
+        interaction_message_ids: set[str] = set()
         for source in messages:
             try:
                 await self.add_reaction(source)
@@ -76,8 +76,9 @@ class FeishuConversation:
                         if event.event == ChatEventType.TOOL_CALL_RESULT:
                             payload = json.loads(event.context)
                             tool_call_id = payload["tool_call_id"]
-                            if tool_call_id in tool_question_cards:
-                                await self.questions.finish_confirmation(tool_question_cards.pop(tool_call_id), payload)
+                            if tool_call_id in confirmation_cards:
+                                card = confirmation_cards.pop(tool_call_id)
+                                await self.interactions.finish_confirmation(card, payload)
                         continue
                     if event.event == ChatEventType.SEND_FILE:
                         downloaded_file = await download_channel_file(
@@ -97,12 +98,14 @@ class FeishuConversation:
                         )
                         ensure_send_success(result, operation="send file")
                         continue
-                    if event.event == ChatEventType.QUESTION:
-                        card = await self.questions.send_question(chat_id, event.context)
-                        question = json.loads(event.context)
-                        question_message_ids.add(card.message_id)
-                        if question.get("type") == "confirm" and question.get("tool_call_id"):
-                            tool_question_cards[question["tool_call_id"]] = card
+                    if event.event in {ChatEventType.QUESTION, ChatEventType.EXECUTION_CONFIRMATION}:
+                        confirmation = event.event == ChatEventType.EXECUTION_CONFIRMATION
+                        card = await self.interactions.send_interaction_card(
+                            chat_id, event.context, confirmation=confirmation,
+                        )
+                        interaction_message_ids.add(card.message_id)
+                        if confirmation and (tool_call_id := json.loads(event.context).get("tool_call_id")):
+                            confirmation_cards[tool_call_id] = card
                         continue
 
                     formatted = self.formatter._format_chat_event(event)
@@ -135,8 +138,8 @@ class FeishuConversation:
                 user_id,
             )
         finally:
-            for message_id in question_message_ids:
-                self.questions.question_cards.pop(message_id, None)
+            for message_id in interaction_message_ids:
+                self.interactions.interaction_cards.pop(message_id, None)
             if received_output:
                 await self.tools.finish_tool_progress(tool_progress)
 

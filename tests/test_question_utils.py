@@ -2,81 +2,104 @@ import json
 
 import pytest
 
-from xpeech.agent.tools.ask_user_question import QuestionArgs
-from xpeech.utils.question import (
-    build_execution_question,
-    validate_confirm_question_json,
-    validate_question_form_json,
-)
+from xpeech.agent.tools.ask_user_question import ask_user_question
+from xpeech.agent.tools.helper import as_tool
+from xpeech.utils.answer import ExecutionConfirmation, QuestionForm
+
+
+CHOICE = {
+    "question": "选什么？",
+    "header": "水果",
+    "options": [{"label": "苹果", "description": "红色"}, {"label": "香蕉", "description": "黄色"}],
+}
+CONFIRMATION = {
+    "title": "执行确认",
+    "description": "是否继续？\n请确认执行参数。",
+    "tool_call_id": "call-1",
+    "tool_name": "ping",
+    "arguments": {},
+    "timeout_seconds": 300,
+}
 
 
 @pytest.mark.parametrize("serialized", [False, True])
-def test_confirmation_question_has_no_form_fields(serialized):
-    question = {"type": "confirm", "title": "执行确认", "description": "是否继续？\n请确认执行参数。"}
-    assert validate_confirm_question_json(json.dumps(question) if serialized else question) == {
-        **question, "tool_call_id": None, "tool_name": None, "arguments": None, "timeout_seconds": None,
-    }
+def test_execution_confirmation_has_no_form_fields(serialized):
+    prompt = (ExecutionConfirmation.model_validate_json(json.dumps(CONFIRMATION)) if serialized
+              else ExecutionConfirmation.model_validate(CONFIRMATION))
+    assert prompt.model_dump() == CONFIRMATION
 
 
-@pytest.mark.parametrize("extra", [{"fields": []}, {"submit_label": "执行"}, {"subtitle": "旧副标题"}, {"confirm_label": "运行"}, {"view_label": "输出"}])
-def test_confirmation_question_rejects_form_options(extra):
-    with pytest.raises(ValueError, match="确认问题 JSON 校验失败"):
-        validate_confirm_question_json({"type": "confirm", **extra})
-
-
-def test_missing_question_type_still_defaults_to_form():
-    question = {"fields": []}
-    assert validate_question_form_json(question)["type"] == "form"
-    assert "type" not in question
+@pytest.mark.parametrize("field", list(CONFIRMATION))
+def test_execution_confirmation_requires_all_fields(field):
+    incomplete = CONFIRMATION.copy()
+    del incomplete[field]
+    with pytest.raises(ValueError, match="Field required"):
+        ExecutionConfirmation.model_validate(incomplete)
     with pytest.raises(ValueError):
-        validate_question_form_json({"type": "unknown", "fields": []})
+        ExecutionConfirmation.model_validate({**CONFIRMATION, field: None})
 
 
-def test_execution_confirmation_preserves_context_without_form_fields():
-    arguments = {"command": "echo hello"}
-    question = validate_confirm_question_json(build_execution_question("shell", arguments, "输出 hello"))
-    assert question["type"] == "confirm"
-    assert question["title"] == "执行确认"
-    assert question["tool_name"] == "shell"
-    assert question["description"] == "输出 hello"
-    assert question["arguments"] == arguments
-    assert question["timeout_seconds"] == 300
-    assert "subtitle" not in question
-    assert "fields" not in question
-    assert arguments == {"command": "echo hello"}
+@pytest.mark.parametrize("extra", [{"type": "confirm"}, {"fields": []}, {"submit_label": "执行"}, {"subtitle": "旧副标题"}, {"confirm_label": "运行"}, {"view_label": "输出"}])
+def test_execution_confirmation_rejects_extra_fields(extra):
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        ExecutionConfirmation.model_validate({**CONFIRMATION, **extra})
 
 
-def test_ask_user_question_still_builds_a_form_with_supplementary_input():
-    question = json.loads(QuestionArgs(question='{"fields": []}').validate_and_format())
-    assert question["type"] == "form"
-    assert question["fields"][-1]["name"] == "user_customization_input"
+def test_ask_user_question_exposes_structured_form_schema():
+    parameters = as_tool(ask_user_question)["function"]["parameters"]
+    assert parameters["type"] == "object"
+    assert set(parameters["properties"]) == {"questions"}
+    questions = parameters["properties"]["questions"]
+    assert questions["type"] == "array"
+    assert (questions["minItems"], questions["maxItems"]) == (1, 4)
+    choice = parameters["$defs"]["ChoiceQuestion"]["properties"]
+    assert set(choice) == {"question", "header", "options", "multiSelect"}
+    assert choice["header"]["maxLength"] == 12
+    assert (choice["options"]["minItems"], choice["options"]["maxItems"]) == (2, 4)
+    assert set(parameters["$defs"]["QuestionOption"]["properties"]) == {"label", "description"}
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ({"header": "a" * 13}, "at most 12 characters"),
+        ({"options": [{"label": "A", "description": "First"}]}, "at least 2 items"),
+        ({"options": [{"label": "A", "description": "First"}] * 2}, "选项名称必须唯一"),
+        ({"options": [{"label": " A", "description": "First"}] * 2}, "不能有首尾空白"),
+    ],
+)
+def test_question_form_rejects_invalid_choices(change, error):
+    with pytest.raises(ValueError, match=error):
+        QuestionForm.model_validate({"questions": [{"question": "Which?", "header": "Choice", **change}]})
 
 
 @pytest.mark.parametrize("serialized", [False, True])
 def test_validators_reject_the_other_question_type(serialized):
-    form = {"type": "form", "fields": []}
-    confirmation = {"type": "confirm"}
-    with pytest.raises(ValueError, match="问题表单 JSON 校验失败"):
-        validate_question_form_json(json.dumps(confirmation) if serialized else confirmation)
-    with pytest.raises(ValueError, match="确认问题 JSON 校验失败"):
-        validate_confirm_question_json(json.dumps(form) if serialized else form)
+    form = {"questions": [CHOICE]}
+    confirmation = {"description": "请确认"}
+    with pytest.raises(ValueError, match="Field required"):
+        if serialized:
+            QuestionForm.model_validate_json(json.dumps(confirmation))
+        else:
+            QuestionForm.model_validate(confirmation)
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        if serialized:
+            ExecutionConfirmation.model_validate_json(json.dumps(form))
+        else:
+            ExecutionConfirmation.model_validate(form)
 
 
-@pytest.mark.parametrize("validator", [validate_question_form_json, validate_confirm_question_json])
-def test_validators_report_invalid_json(validator):
-    with pytest.raises(ValueError, match="JSON 格式错误"):
-        validator("{")
+def test_confirmation_validator_reports_invalid_json():
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        ExecutionConfirmation.model_validate_json("{")
 
 
-def test_ask_user_question_rejects_confirm_type_as_a_form_validation_error():
-    with pytest.raises(ValueError, match="问题表单 JSON 校验失败"):
-        QuestionArgs(question='{"type": "confirm"}').validate_and_format()
+def test_question_form_rejects_old_field_format():
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        QuestionForm.model_validate({"questions": [{"type": "input", "name": "answer", "label": "回答"}]})
 
 
-def test_execution_confirmation_uses_custom_copy():
-    question = validate_confirm_question_json(build_execution_question(
-        "shell", {"command": "echo hello"}, "输出 hello",
-        title="运行测试命令",
-    ))
-    assert question["title"] == "运行测试命令"
-    assert question["tool_name"] == "shell"
+@pytest.mark.parametrize("extra", [{"type": "form"}, {"fields": [CHOICE]}])
+def test_question_form_rejects_old_properties(extra):
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        QuestionForm.model_validate({"questions": [CHOICE], **extra})

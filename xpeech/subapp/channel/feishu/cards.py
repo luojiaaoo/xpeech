@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 from ....agent.tools.execution_request import EXECUTION_PARAMETERS
-from ....utils.question import validate_confirm_question_json, validate_question_form_json
+from ....utils.answer import ChoiceQuestion, ExecutionConfirmation, QuestionForm
 from .formatting import collapsible_header, ensure_markdown, plain_text
 
 
@@ -60,158 +60,43 @@ def build_feishu_background_task_card(
     }
 
 
-def _feishu_label(content: str) -> dict[str, Any]:
-    return {
-        "tag": "div",
-        "text": {
-            "tag": "plain_text",
-            "content": content,
-            "text_size": "normal_v2",
-            "text_align": "left",
-            "text_color": "default",
-        },
-        "margin": "0px 0px 0px 0px",
+def _feishu_choice(question: ChoiceQuestion, index: int, *, disabled: bool, value: Any) -> dict[str, Any]:
+    component = {
+        "tag": "multi_select_static" if question.multi_select else "select_static",
+        "placeholder": plain_text("请选择"),
+        "options": [
+            {"text": plain_text(option.label), "value": f"option{index}_{option_index}"}
+            for option_index, option in enumerate(question.options, start=1)
+        ],
+        "type": "default",
+        "width": "default",
+        "required": False,
+        "name": f"question_{index}",
+        "disabled": disabled,
     }
+    if question.multi_select and isinstance(value, list):
+        component["selected_values"] = value
+    elif not question.multi_select and isinstance(value, str) and value:
+        component["initial_option"] = value
+    return component
 
 
-def _feishu_options(
-    options: list[dict[str, str]],
-    *,
-    include_icon: bool = False,
-) -> list[dict[str, Any]]:
-    feishu_options = []
-    for option in options:
-        feishu_option: dict[str, Any] = {
-            "text": plain_text(option["label"]),
-            "value": option["value"],
-        }
-        if include_icon:
-            feishu_option["icon"] = {
-                "tag": "standard_icon",
-                "token": "signature_outlined",
-            }
-        feishu_options.append(feishu_option)
-    return feishu_options
-
-
-def _feishu_field(field: dict[str, Any], *, disabled: bool = False, value: Any = None) -> list[dict[str, Any]]:
-    placeholder = {
-        "tag": "plain_text",
-        "content": field.get("placeholder") or "请选择",
-    }
-    field_type = field["type"]
-    elements: list[dict[str, Any]] = [_feishu_label(field["label"])]
-
-    if field_type == "input":
-        elements.append(
-            {
-                "tag": "input",
-                "placeholder": {
-                    "tag": "plain_text",
-                    "content": field.get("placeholder") or "请输入",
-                },
-                "default_value": field.get("default_value") or "",
-                "width": "fill",
-                "required": False,
-                "name": field["name"],
-                "margin": "0px 0px 0px 0px",
-            }
-        )
-    elif field_type == "select":
-        elements.append(
-            {
-                "tag": "select_static",
-                "placeholder": placeholder,
-                "options": _feishu_options(field["options"]),
-                "type": "default",
-                "width": "fill",
-                "required": False,
-                "name": field["name"],
-                "margin": "0px 0px 0px 0px",
-            }
-        )
-    elif field_type == "multi_select":
-        elements.append(
-            {
-                "tag": "multi_select_static",
-                "placeholder": placeholder,
-                "options": _feishu_options(field["options"], include_icon=True),
-                "type": "default",
-                "width": "fill",
-                "required": False,
-                "name": field["name"],
-                "margin": "0px 0px 0px 0px",
-            }
-        )
-    elif field_type == "date":
-        elements.append(
-            {
-                "tag": "date_picker",
-                "placeholder": placeholder,
-                "width": "fill",
-                "required": False,
-                "name": field["name"],
-                "margin": "0px 0px 0px 0px",
-            }
-        )
-    elif field_type == "datetime":
-        elements.append(
-            {
-                "tag": "picker_datetime",
-                "placeholder": placeholder,
-                "width": "fill",
-                "required": False,
-                "name": field["name"],
-                "margin": "0px 0px 0px 0px",
-            }
-        )
-    else:
-        raise ValueError(f"Unsupported question field type: {field_type}")
-
-    component = elements[-1]
-    component["disabled"] = disabled
-    if value is not None:
-        match field_type:
-            case "input":
-                component["default_value"] = value
-            case "select":
-                if value:
-                    component["initial_option"] = value
-            case "multi_select":
-                component["selected_values"] = value
-            case "date":
-                if value:
-                    component["initial_date"] = value[:10]
-            case "datetime":
-                if value:
-                    component["initial_datetime"] = value[:16]
-    return elements
-
-
-def build_feishu_question_card(
-    question_context: str, *, tool_result: dict[str, Any] | None = None, disabled: bool = False,
-    answers: dict[str, Any] | None = None,
+def build_feishu_interaction_card(
+    context: str, *, tool_result: dict[str, Any] | None = None, disabled: bool = False,
+    answers: dict[str, Any] | None = None, confirmation: bool = False,
 ) -> dict[str, Any]:
-    try:
-        question = json.loads(question_context)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"JSON 格式错误: {exc}") from exc
-    if not isinstance(question, dict):
-        raise ValueError("问题 JSON 必须是对象")
-    match question.get("type", "form"):
-        case "confirm":
-            return _build_feishu_confirm_card(validate_confirm_question_json(question), tool_result, disabled=disabled)
-        case "form":
-            return _build_feishu_form_card(validate_question_form_json(question), disabled=disabled, answers=answers)
-        case question_type:
-            raise ValueError(f"Unsupported question type: {question_type}")
+    if confirmation:
+        prompt = ExecutionConfirmation.model_validate_json(context)
+        return _build_feishu_confirm_card(prompt, tool_result, disabled=disabled)
+    form = QuestionForm.model_validate_json(context)
+    return _build_feishu_form_card(form, disabled=disabled, answers=answers)
 
 
 def _build_feishu_confirm_card(
-    question: dict[str, Any], tool_result: dict[str, Any] | None, *, disabled: bool = False,
+    prompt: ExecutionConfirmation, tool_result: dict[str, Any] | None, *, disabled: bool = False,
 ) -> dict[str, Any]:
     elements: list[dict[str, Any]] = []
-    description = question["description"]
+    description = prompt.description
     if description:
         elements.append(
             {
@@ -227,14 +112,14 @@ def _build_feishu_confirm_card(
             }
         )
 
-    if question["tool_name"]:
+    if prompt.tool_name:
         elements.append(build_feishu_tool_details({
-            "name": question["tool_name"], "arguments": question["arguments"],
+            "name": prompt.tool_name, "arguments": prompt.arguments,
         }))
-    if question["timeout_seconds"] is not None and not disabled and tool_result is None:
+    if not disabled and tool_result is None:
         elements.append({
             "tag": "markdown", "text_size": "notation",
-            "content": f"请在 {question['timeout_seconds']} 秒内确认；取消或超时均不会执行。",
+            "content": f"请在 {prompt.timeout_seconds} 秒内确认；取消或超时均不会执行。",
         })
 
     success = tool_result["success"] if tool_result is not None else None
@@ -258,44 +143,86 @@ def _build_feishu_confirm_card(
             "width": "default",
             "disabled": disabled or tool_result is not None,
             "behaviors": [{"type": "callback", "value": {
-                "type": question["type"],
                 "decision": decision,
-                "tool_call_id": question["tool_call_id"],
+                "tool_call_id": prompt.tool_call_id,
             }}],
         }
         for label, decision in (("确认", "confirm"), ("取消", "cancel"))
     ]
-    elements.append(_feishu_question_actions(buttons))
+    elements.append(_feishu_confirmation_actions(buttons))
 
-    return _feishu_question_card(question["title"], "", elements, success=success)
+    return _feishu_confirmation_card(prompt.title, "", elements, success=success)
 
 
 def _build_feishu_form_card(
-    form: dict[str, Any], *, disabled: bool = False, answers: dict[str, Any] | None = None,
+    form: QuestionForm, *, disabled: bool = False, answers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    answers = answers or {}
     elements: list[dict[str, Any]] = []
-    for field in form["fields"]:
-        elements.extend(_feishu_field(field, disabled=disabled, value=(answers or {}).get(field["name"])))
-    elements.append(_feishu_question_actions([{
+    for index, question in enumerate(form.questions, start=1):
+        if index > 1:
+            elements.append({"tag": "hr"})
+        name = f"question_{index}"
+        elements.append({
+            "tag": "markdown",
+            "content": ensure_markdown(f"【{question.header}】{question.question}"),
+        })
+        elements.append(_feishu_choice(question, index, disabled=disabled, value=answers.get(name)))
+        supplement_name = f"{name}_supplement"
+        elements.append({
+            "tag": "input",
+            "placeholder": plain_text("其他补充..."),
+            "default_value": answers.get(supplement_name) or "",
+            "width": "default",
+            "required": False,
+            "name": supplement_name,
+            "disabled": disabled,
+        })
+    submit = {
         "tag": "button",
-        "text": plain_text(form.get("submit_label") or "提交"),
-        "type": "primary",
+        "text": plain_text("提交"),
+        "type": "primary_filled",
         "width": "default",
         "disabled": disabled,
         "form_action_type": "submit",
-        "name": "submit_question",
-    }]))
-    return _feishu_question_card(form["title"], form["subtitle"], [{
-        "tag": "form",
-        "elements": elements,
-        "direction": "vertical",
-        "padding": "4px 0px 4px 0px",
-        "margin": "0px 0px 0px 0px",
-        "name": "question_form",
-    }])
+        "name": "submit_btn",
+        "margin": "4px 0px 4px 0px",
+    }
+    elements.append({
+        "tag": "column_set",
+        "flex_mode": "flow",
+        "horizontal_spacing": "8px",
+        "horizontal_align": "left",
+        "columns": [{
+            "tag": "column",
+            "width": "auto",
+            "elements": [submit],
+            "vertical_spacing": "8px",
+            "horizontal_align": "left",
+            "vertical_align": "top",
+        }],
+    })
+    return {
+        "schema": "2.0",
+        "config": {"update_multi": True},
+        "body": {
+            "direction": "vertical",
+            "elements": [{
+                "tag": "form",
+                "elements": elements,
+                "direction": "vertical",
+                "vertical_spacing": "12px",
+                "horizontal_align": "left",
+                "vertical_align": "top",
+                "padding": "8px 8px 8px 8px",
+                "margin": "0px 0px 0px 0px",
+                "name": "question_form",
+            }],
+        },
+    }
 
 
-def _feishu_question_actions(buttons: list[dict[str, Any]]) -> dict[str, Any]:
+def _feishu_confirmation_actions(buttons: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "tag": "column_set",
         "horizontal_align": "left",
@@ -311,7 +238,7 @@ def _feishu_question_actions(buttons: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _feishu_question_card(
+def _feishu_confirmation_card(
     title: str, subtitle: str, elements: list[dict[str, Any]], *, success: bool | None = None,
 ) -> dict[str, Any]:
     return {

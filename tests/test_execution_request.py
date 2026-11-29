@@ -10,14 +10,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from xpeech.agent import loop as loop_module
 from xpeech.agent.loop import AgentLoop
-from xpeech.agent.server.routes.chat import answer_question
+from xpeech.agent.server.routes.chat import submit_answer
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
-from xpeech.agent.tools.ask_user_question import QuestionArgs, ask_user_question
+from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.execution_request import (
     EXECUTION_REQUEST,
-    ExecutionConfirmation,
+    ExecutionConfirmationParam,
     ExecutionDecision,
     build_execution_request_tool,
     execution_request_schema,
@@ -26,8 +26,8 @@ from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import create_mcp_registration
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
-from xpeech.subapp.channel.feishu.cards import build_feishu_question_card
-from xpeech.utils.question import validate_confirm_question_json, validate_question_form_json
+from xpeech.subapp.channel.feishu.cards import build_feishu_interaction_card
+from xpeech.utils.answer import QuestionForm
 from xpeech.utils.security import dcg as dcg_module
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox.schema import CommandResult
@@ -72,9 +72,7 @@ def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1):
 
 
 async def answer(value):
-    result = await answer_question(
-        "approval-user", "approval-session", value if isinstance(value, str) else json.dumps(value)
-    )
+    result = await submit_answer("approval-user", "approval-session", value)
     assert result == {"message": "Answer received"}
 
 
@@ -104,7 +102,7 @@ async def test_placeholder_returns_marker_without_running_original_function(tmp_
 @pytest.mark.parametrize("kwargs", [
     {"not_interactive": True},
     {"not_interactive": True, "requires_confirmation": None},
-    {"not_interactive": True, "requires_confirmation": ExecutionConfirmation()},
+    {"not_interactive": True, "requires_confirmation": ExecutionConfirmationParam()},
 ])
 def test_noninteractive_wrapper_requires_confirmation_callback_at_registration(kwargs):
     async def ping():
@@ -130,7 +128,7 @@ async def test_power_commands_are_rejected_without_prompting(tmp_path, monkeypat
     current_provider.register_function_tool(
         build_execution_request_tool(
             shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-            ExecutionConfirmation(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
+            ExecutionConfirmationParam(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
         )
     )
     call = ToolCallRequest(
@@ -139,8 +137,8 @@ async def test_power_commands_are_rejected_without_prompting(tmp_path, monkeypat
     events = []
     async for event in stream_for(tmp_path, current_provider, [call], []):
         events.append(event)
-        if event["event"] == "question":
-            await answer({"decision": "confirm"})
+        if event["event"] == "execution_confirmation":
+            await answer("confirm")
     assert [event["event"] for event in events] == ["tool_call", "tool_call_result"]
     assert "发现高危命令，直接拒绝执行" in json.loads(events[-1]["context"])["result"]
     initialize.assert_not_awaited()
@@ -162,7 +160,7 @@ async def test_shell_checks_once_before_confirmed_execution(tmp_path, monkeypatc
     current_provider.register_function_tool(
         build_execution_request_tool(
             shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-            ExecutionConfirmation(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
+            ExecutionConfirmationParam(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
         )
     )
     call = ToolCallRequest(
@@ -171,10 +169,10 @@ async def test_shell_checks_once_before_confirmed_execution(tmp_path, monkeypatc
     events = []
     async for event in stream_for(tmp_path, current_provider, [call], []):
         events.append(event)
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             execute.assert_not_awaited()
-            await answer({"decision": "confirm"})
-    assert [event["event"] for event in events] == ["tool_call", "question", "tool_call_result"]
+            await answer("confirm")
+    assert [event["event"] for event in events] == ["tool_call", "execution_confirmation", "tool_call_result"]
     assert "removed" in json.loads(events[-1]["context"])["result"]
     check.assert_awaited_once()
     execute.assert_awaited_once()
@@ -207,7 +205,7 @@ async def test_optional_confirmation_check_receives_json_and_controls_prompt(
     current_provider.register_function_tool(
         build_execution_request_tool(
             shell,
-            requires_confirmation=ExecutionConfirmation(
+            requires_confirmation=ExecutionConfirmationParam(
                 callback=async_checker if async_check else check,
                 prompt="根据本次操作判断是否需要确认。" if request_user_confirmation is not None else None,
             ),
@@ -222,17 +220,17 @@ async def test_optional_confirmation_check_receives_json_and_controls_prompt(
     history = []
     async for event in stream_for(tmp_path, current_provider, [call], history):
         events.append(event)
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             assert not not_interactive
             assert executions == []
-            await answer({"decision": "confirm"})
+            await answer("confirm")
 
     assert checks == [arguments]
     needs_confirmation = decision is ExecutionDecision.CONFIRM or request_user_confirmation is True
     denied = decision is ExecutionDecision.DENY or (needs_confirmation and not_interactive)
     confirmed = needs_confirmation and not denied
     assert [event["event"] for event in events] == (
-        ["tool_call", "question", "tool_call_result"]
+        ["tool_call", "execution_confirmation", "tool_call_result"]
         if confirmed
         else ["tool_call", "tool_call_result"]
     )
@@ -242,7 +240,7 @@ async def test_optional_confirmation_check_receives_json_and_controls_prompt(
     if denied:
         assert "PermissionError" in result and "拒绝执行" in result
         assert executions == []
-        assert ("approval-user", "approval-session") not in AgentLoop.SESSION_QUESTION_EVENT
+        assert ("approval-user", "approval-session") not in AgentLoop.PENDING_ANSWERS
         return
     assert result.split("\n\n")[-1] == "command output"
     [args] = executions
@@ -272,7 +270,7 @@ async def test_prompt_confirmation_uses_model_decision(
 
     prompt = "删除文件需要确认，读取信息可直接执行。"
     tool = build_execution_request_tool(
-        shell if has_arguments else ping, ExecutionConfirmation(prompt=prompt), not_interactive=not_interactive,
+        shell if has_arguments else ping, ExecutionConfirmationParam(prompt=prompt), not_interactive=not_interactive,
     )
     schema = as_tool(tool)["function"]
     assert prompt in schema["description"]
@@ -289,13 +287,13 @@ async def test_prompt_confirmation_uses_model_decision(
     events = []
     async for event in stream_for(tmp_path, current_provider, [call], []):
         events.append(event)
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             assert executions == []
-            assert validate_confirm_question_json(event["context"])["arguments"] == original_arguments
-            await answer({"decision": "confirm"})
+            assert json.loads(event["context"])["arguments"] == original_arguments
+            await answer("confirm")
 
     assert [event["event"] for event in events] == (
-        ["tool_call", "question", "tool_call_result"]
+        ["tool_call", "execution_confirmation", "tool_call_result"]
         if request_user_confirmation and not not_interactive else ["tool_call", "tool_call_result"]
     )
     result = json.loads(events[-1]["context"])
@@ -324,7 +322,7 @@ async def test_confirmation_check_failure_never_prompts_or_executes(tmp_path, be
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(
-        ping, ExecutionConfirmation(callback=check, prompt="根据本次操作判断是否需要确认。"),
+        ping, ExecutionConfirmationParam(callback=check, prompt="根据本次操作判断是否需要确认。"),
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={
         "execution_description": "测试", "request_user_confirmation": model_requests_confirmation,
@@ -351,7 +349,7 @@ async def test_callback_requires_enum_and_never_executes_legacy_values(tmp_path,
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(
-        ping, ExecutionConfirmation(callback=lambda _: invalid_result),
+        ping, ExecutionConfirmationParam(callback=lambda _: invalid_result),
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试决策类型"})
     events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
@@ -365,21 +363,18 @@ async def test_callback_requires_enum_and_never_executes_legacy_values(tmp_path,
 @pytest.mark.parametrize(
     ("reply", "expected"),
     [
-        ({"decision": "confirm", "user_customization": ""}, "confirmed"),
         ("confirm", "confirmed"),
-        ("answer=confirm", "confirmed"),
-        ('{"decision":confirm}', "confirmed"),
-        ({"decision": "cancel"}, "cancelled"),
         ("cancel", "cancelled"),
-        ("confirm cancel", "cancelled"),
-        ({"decision": "confirm", "user_customization": "cancel"}, "cancelled"),
-        ({"decision": "cancel", "user_customization": "confirm"}, "cancelled"),
+        ('{"decision":"confirm"}', "invalid"),
+        ('{"decision":"cancel"}', "invalid"),
+        ("unconfirmed", "invalid"),
+        ("answer=confirm", "invalid"),
+        ("confirm cancel", "invalid"),
         ("invalid", "invalid"),
         ("", "invalid"),
-        ({}, "invalid"),
     ],
 )
-async def test_waits_for_confirmation_using_the_entire_reply(tmp_path, reply, expected):
+async def test_execution_confirmation_requires_an_exact_plain_text_reply(tmp_path, reply, expected):
     executions = []
 
     async def shell(args: CommandArgs):
@@ -396,16 +391,16 @@ async def test_waits_for_confirmation_using_the_entire_reply(tmp_path, reply, ex
     events = []
     async for event in stream_for(tmp_path, current_provider, [call], history):
         events.append(event)
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             assert executions == []
-            form = validate_confirm_question_json(event["context"])
+            form = json.loads(event["context"])
             assert form["tool_call_id"] == call.id
             assert form["description"] == "输出 hello"
             assert form["arguments"] == {"command": "echo hello"}
             assert form["timeout_seconds"] == 300
-            assert form["type"] == "confirm"
+            assert "type" not in form
             assert "fields" not in form
-            card = build_feishu_question_card(event["context"])
+            card = build_feishu_interaction_card(event["context"], confirmation=True)
             assert card["header"]["subtitle"] == {"tag": "plain_text", "content": ""}
             [description, details, hint, actions] = card["body"]["elements"]
             assert description == {
@@ -426,12 +421,12 @@ async def test_waits_for_confirmation_using_the_entire_reply(tmp_path, reply, ex
             buttons = [column["elements"][0] for column in actions["columns"]]
             assert [button["text"]["content"] for button in buttons] == ["确认", "取消"]
             assert [button["behaviors"][0]["value"] for button in buttons] == [
-                {"decision": "confirm", "type": "confirm", "tool_call_id": call.id},
-                {"decision": "cancel", "type": "confirm", "tool_call_id": call.id},
+                {"decision": "confirm", "tool_call_id": call.id},
+                {"decision": "cancel", "tool_call_id": call.id},
             ]
             await answer(reply)
 
-    assert [event["event"] for event in events] == ["tool_call", "question", "tool_call_result"]
+    assert [event["event"] for event in events] == ["tool_call", "execution_confirmation", "tool_call_result"]
     result = json.loads(events[-1]["context"])
     assert (result["tool_call_id"], result["name"]) == ("shell-1", "shell")
     if expected == "confirmed":
@@ -439,7 +434,7 @@ async def test_waits_for_confirmation_using_the_entire_reply(tmp_path, reply, ex
         assert history[-1]["content"].endswith(result["result"])
     else:
         assert history[-1]["content"].endswith("\n\n" + result["result"])
-    assert ("approval-user", "approval-session") not in AgentLoop.SESSION_QUESTION_EVENT
+    assert ("approval-user", "approval-session") not in AgentLoop.PENDING_ANSWERS
     if expected == "confirmed":
         assert result["result"].split("\n\n")[-1] == "command output"
         [args] = executions
@@ -473,7 +468,7 @@ async def test_invalid_request_never_prompts_or_executes(tmp_path, arguments, co
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(
-        shell, ExecutionConfirmation(callback=check) if conditional else None,
+        shell, ExecutionConfirmationParam(callback=check) if conditional else None,
     ))
     call = ToolCallRequest(id="1", name="shell", arguments=arguments)
     events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
@@ -494,9 +489,11 @@ async def test_timeout_does_not_execute(tmp_path, monkeypatch):
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试连通性"})
     history = []
     events = [event async for event in stream_for(tmp_path, current_provider, [call], history)]
+    confirmation_event = next(event for event in events if event["event"] == "execution_confirmation")
+    assert json.loads(confirmation_event["context"])["timeout_seconds"] == 1
     assert "超时" in json.loads(events[-1]["context"])["result"]
     assert not history[-1]["content"].startswith("【用户确认后执行】")
-    assert ("approval-user", "approval-session") not in AgentLoop.SESSION_QUESTION_EVENT
+    assert ("approval-user", "approval-session") not in AgentLoop.PENDING_ANSWERS
 
 
 @pytest.mark.asyncio
@@ -516,10 +513,10 @@ async def test_multiple_requests_are_confirmed_individually(tmp_path):
     questions = []
     results = []
     async for event in stream_for(tmp_path, current_provider, calls, []):
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             questions.append(event)
             assert executions == []
-            await answer({"decision": "cancel" if len(questions) == 1 else "confirm"})
+            await answer("cancel" if len(questions) == 1 else "confirm")
         elif event["event"] == "tool_call_result":
             results.append(json.loads(event["context"]))
     assert len(questions) == 2
@@ -542,7 +539,7 @@ async def test_cancelling_while_waiting_cleans_up_without_execution(tmp_path):
 
     async def consume():
         async for event in stream_for(tmp_path, current_provider, [call], []):
-            if event["event"] == "question":
+            if event["event"] == "execution_confirmation":
                 question_received.set()
 
     task = asyncio.create_task(consume())
@@ -550,7 +547,7 @@ async def test_cancelling_while_waiting_cleans_up_without_execution(tmp_path):
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert ("approval-user", "approval-session") not in AgentLoop.SESSION_QUESTION_EVENT
+    assert ("approval-user", "approval-session") not in AgentLoop.PENDING_ANSWERS
 
 
 @pytest.mark.asyncio
@@ -563,9 +560,9 @@ async def test_confirmation_wait_does_not_consume_execution_timeout(tmp_path):
     current_provider.register_function_tool(build_execution_request_tool(ping))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试"})
     async for event in stream_for(tmp_path, current_provider, [call], [], tool_timeout=0.01):
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             await asyncio.sleep(0.03)
-            await answer({"decision": "confirm"})
+            await answer("confirm")
         elif event["event"] == "tool_call_result":
             result = json.loads(event["context"])["result"]
             assert result.startswith("【用户确认后执行】")
@@ -588,15 +585,15 @@ async def test_direct_execution_preserves_error_timeout_and_result_handling(
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(
-        ping, ExecutionConfirmation(
+        ping, ExecutionConfirmationParam(
             callback=lambda _: ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW,
         ),
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试"})
     history = []
     async for event in stream_for(tmp_path, current_provider, [call], history, tool_timeout=0.05):
-        if event["event"] == "question":
-            await answer({"decision": "confirm"})
+        if event["event"] == "execution_confirmation":
+            await answer("confirm")
         elif event["event"] == "tool_call_result":
             payload = json.loads(event["context"])
             result = payload["result"]
@@ -628,8 +625,8 @@ async def test_confirmed_execution_injects_runtime_context(tmp_path):
     )
     result = None
     async for event in stream_for(tmp_path, current_provider, [call], []):
-        if event["event"] == "question":
-            await answer({"decision": "confirm"})
+        if event["event"] == "execution_confirmation":
+            await answer("confirm")
         elif event["event"] == "tool_call_result":
             result = json.loads(event["context"])["result"]
     assert result.startswith("【用户确认后执行】")
@@ -652,16 +649,16 @@ async def test_confirmation_notice_preserves_multimodal_output(tmp_path, needs_c
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(
-        render, ExecutionConfirmation(
+        render, ExecutionConfirmationParam(
             callback=lambda _: ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW,
         ),
     ))
     call = ToolCallRequest(id="render", name="render", arguments={"execution_description": "测试返回内容"})
     history = []
     async for event in stream_for(tmp_path, current_provider, [call], history):
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             assert executions == []
-            await answer({"decision": "confirm"})
+            await answer("confirm")
         elif event["event"] == "tool_call_result":
             payload = json.loads(event["context"])
             assert payload["success"]
@@ -740,7 +737,7 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
 
     current_provider.register_mcp_tool(
         build_execution_request_tool(
-            binding.func, ExecutionConfirmation(callback=check) if needs_confirmation is not None else None,
+            binding.func, ExecutionConfirmationParam(callback=check) if needs_confirmation is not None else None,
             not_interactive=not_interactive,
         ),
         tool_json=wrapped_schema,
@@ -759,9 +756,9 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
     events = []
     async for event in stream_for(tmp_path, current_provider, [call], []):
         events.append(event)
-        if event["event"] == "question":
+        if event["event"] == "execution_confirmation":
             assert not not_interactive
-            question = validate_confirm_question_json(event["context"])
+            question = json.loads(event["context"])
             assert question["title"] == "发送测试消息"
             assert question["description"] == "测试 MCP 调用"
             assert question["arguments"] == {"text": "hello", "extra": 1}
@@ -769,7 +766,7 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
             assert "view_label" not in question
             assert "execution_title" not in question["description"]
             assert remote_calls == []
-            await answer({"decision": "confirm"})
+            await answer("confirm")
         elif event["event"] == "tool_call_result":
             result = json.loads(event["context"])["result"]
             if denied:
@@ -785,36 +782,57 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("existing_names", "custom_name"),
-    [
-        (["name"], "user_customization_input"),
-        ([], "user_customization_input"),
-        (["user_customization_input", "user_customization_input_1"], "user_customization_input_2"),
-    ],
-)
-async def test_existing_ask_user_question_still_returns_user_answer(tmp_path, existing_names, custom_name):
+async def test_ask_user_question_passes_structured_form_to_channels_and_returns_user_answer(tmp_path):
     current_provider = provider()
     current_provider.register_function_tool(ask_user_question)
-    fields = [{"name": name, "label": "名称", "type": "input"} for name in existing_names]
-    args = QuestionArgs(question=json.dumps({"fields": fields}))
-    expected_context = ask_user_question(args).question
-    call = ToolCallRequest(id="1", name="ask_user_question", arguments=args.model_dump())
-    reply = {**dict.fromkeys(existing_names, "Alice"), custom_name: "补充内容"}
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    questions = [
+        {**CHOICE_QUESTION, "question": "选哪个？"},
+        {**CHOICE_QUESTION, "question": "选哪些？", "multiSelect": True},
+    ]
+    arguments = {"questions": questions}
+    call = ToolCallRequest(id="1", name="ask_user_question", arguments=arguments)
+    reply = "- 选哪个？ → 自定义答案\n- 选哪些？ → 选项甲, 选项乙（补充：补充内容）"
+    history = []
+    question_shown = result_received = False
+    async for event in stream_for(tmp_path, current_provider, [call], history):
         if event["event"] == "question":
-            assert event["context"] == expected_context
-            form = validate_question_form_json(event["context"])
-            assert [field["name"] for field in form["fields"]] == [*existing_names, custom_name]
-            assert form["fields"][-1]["type"] == "input"
-            assert form["fields"][-1]["label"] == "补充说明"
-            card = build_feishu_question_card(event["context"])
-            inputs = [element for element in card["body"]["elements"][0]["elements"] if element["tag"] == "input"]
-            assert [element["name"] for element in inputs] == [*existing_names, custom_name]
+            question_shown = True
+            form = QuestionForm.model_validate_json(event["context"])
+            assert form.model_dump(by_alias=True) == {"questions": [{"multiSelect": False, **questions[0]}, questions[1]]}
+            card = build_feishu_interaction_card(event["context"])
+            assert "header" not in card
+            assert card["config"] == {"update_multi": True}
+            elements = card["body"]["elements"][0]["elements"]
+            assert elements[0] == {"tag": "markdown", "content": "【范围】选哪个？"}
+            assert elements[1]["options"][0] == {
+                "text": {"tag": "plain_text", "content": "选项甲"}, "value": "option1_1",
+            }
+            assert elements[2]["name"] == "question_1_supplement"
+            assert elements[3] == {"tag": "hr"}
+            assert elements[5]["tag"] == "multi_select_static"
+            assert elements[6]["name"] == "question_2_supplement"
             await answer(reply)
         elif event["event"] == "tool_call_result":
-            assert json.loads(json.loads(event["context"])["result"]) == reply
-            assert json.loads(event["context"])["success"] is True
+            result_received = True
+            payload = json.loads(event["context"])
+            assert payload["result"] == reply
+            assert payload["success"] is True
+            assert history[-1]["role"] == "tool"
+            timing, saved_reply = history[-1]["content"].split("\n\n", 1)
+            assert timing.startswith("【工具调用】发起时间：")
+            assert timing.endswith(f"；耗时：{payload['duration_seconds']:.2f} 秒")
+            assert saved_reply == reply
+    assert question_shown and result_received
+
+
+CHOICE_QUESTION = {
+    "question": "选哪个？",
+    "header": "范围",
+    "options": [
+        {"label": "选项甲", "description": "选择甲"},
+        {"label": "选项乙", "description": "选择乙"},
+    ],
+}
 
 
 @pytest.mark.asyncio
@@ -822,14 +840,14 @@ async def test_ask_user_question_timeout_is_failed_and_cleans_up_waiter(tmp_path
     monkeypatch.setattr(loop_module, "USER_TIMEOUT", 0.01)
     current_provider = provider()
     current_provider.register_function_tool(ask_user_question)
-    call = ToolCallRequest(id="ask-timeout", name="ask_user_question", arguments={"question": '{"fields":[]}'})
+    call = ToolCallRequest(id="ask-timeout", name="ask_user_question", arguments={"questions": [CHOICE_QUESTION]})
     events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
     payload = json.loads(events[-1]["context"])
     assert events[-1]["event"] == "tool_call_result"
     assert payload["tool_call_id"] == "ask-timeout"
     assert payload["success"] is False
     assert "timeout" in payload["result"]
-    assert ("approval-user", "approval-session") not in AgentLoop.SESSION_QUESTION_EVENT
+    assert ("approval-user", "approval-session") not in AgentLoop.PENDING_ANSWERS
 
 
 def test_placeholder_schema_keeps_original_constraints_and_hides_injected_context():
@@ -856,7 +874,7 @@ async def test_custom_confirmation_copy_is_not_passed_to_original_tool(tmp_path,
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(
-        shell, ExecutionConfirmation(
+        shell, ExecutionConfirmationParam(
             callback=lambda _: ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW,
         ),
     ))
@@ -865,17 +883,17 @@ async def test_custom_confirmation_copy_is_not_passed_to_original_tool(tmp_path,
         "execution_title": "测试命令",
     })
     async for event in stream_for(tmp_path, current_provider, [call], []):
-        if event["event"] == "question":
-            question = validate_confirm_question_json(event["context"])
+        if event["event"] == "execution_confirmation":
+            question = json.loads(event["context"])
             assert question["title"] == "测试命令"
             assert question["description"] == "输出 hello"
             assert question["arguments"] == {"command": "echo hello"}
             assert "confirm_label" not in question
             assert "view_label" not in question
             assert "execution_title" not in question["description"]
-            card = build_feishu_question_card(event["context"])
+            card = build_feishu_interaction_card(event["context"], confirmation=True)
             assert card["body"]["elements"][-1]["columns"][0]["elements"][0]["text"]["content"] == "确认"
-            await answer({"decision": "confirm"})
+            await answer("confirm")
         elif event["event"] == "tool_call_result":
             result = json.loads(event["context"])["result"]
             assert result.startswith("【用户确认后执行】") is needs_confirmation

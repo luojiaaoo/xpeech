@@ -411,11 +411,11 @@ export async function streamChat(
   await streaming;
 }
 
-export async function answerQuestion(answer: unknown, sessionId: string) {
+export async function submitAnswer(answer: string, sessionId: string) {
   const form = new FormData();
-  form.set('answer', typeof answer === 'string' ? answer : JSON.stringify(answer));
+  form.set('answer', answer);
   const headers = chatHeaders(sessionId);
-  const response = await fetch('/api/answer_question', {
+  const response = await fetch('/api/answer', {
     method: 'POST', body: form,
     credentials: memoryJWT ? 'omit' : 'same-origin', headers,
   });

@@ -272,11 +272,11 @@ def test_custom_channel_is_used_for_http_websocket_jwt_and_isolated_history(chan
     file_fetch = AsyncMock(return_value=httpx.Response(200, content=b"report"))
     answer = AsyncMock(return_value=httpx.Response(200, json={"message": "Answer received"}))
     monkeypatch.setattr(proxy, "fetch_file", file_fetch)
-    monkeypatch.setattr(proxy, "submit_question", answer)
+    monkeypatch.setattr(proxy, "submit_answer", answer)
     client = channel_client
     login(client)
     assert client.get("/api/files", params={"path": "report.txt"}).content == b"report"
-    assert client.post("/api/answer_question", data={"answer": "yes"}, headers={"x-session-id": SESSION_ID}).status_code == 200
+    assert client.post("/api/answer", data={"answer": "yes"}, headers={"x-session-id": SESSION_ID}).status_code == 200
     with client.websocket_connect("/api/chat/ws") as socket:
         socket.send_json({"type": "start", "session_id": SESSION_ID, "content": "[]"})
         assert socket.receive_json()["type"] == "event"

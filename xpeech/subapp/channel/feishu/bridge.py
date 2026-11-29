@@ -22,7 +22,7 @@ from .conversation import FeishuConversation
 from .delivery import FeishuDelivery, ensure_send_success
 from .formatting import FeishuEventFormatter
 from .inbound import FeishuInbound, UnsupportedFeishuMessageError
-from .questions import FeishuQuestions
+from .interactions import FeishuInteractions
 from .tools import FeishuTools
 
 
@@ -64,17 +64,17 @@ class FeishuBridge:
         self.formatter = FeishuEventFormatter()
         self.delivery = FeishuDelivery(self.channel)
         self.tools = FeishuTools(self.channel, self.formatter)
-        self.questions = FeishuQuestions(chat_url, self.channel, self.inbound)
+        self.interactions = FeishuInteractions(chat_url, self.channel, self.inbound)
         self.conversation = FeishuConversation(
             chat_url,
             self.channel,
             self.delivery,
             self.formatter,
-            self.questions,
+            self.interactions,
             self.tools,
         )
         self.channel.on(Events.MESSAGE, self._on_message)
-        self.channel.on(Events.CARD_ACTION, self.questions.handle_action)
+        self.channel.on(Events.CARD_ACTION, self.interactions.handle_action)
 
     async def _on_message(self, inbound_message: InboundMessage) -> None:
         async with stack_ensure_aclosing() as resources:

@@ -32,7 +32,7 @@ import {
 import type { ChatEvent, ChatMessage } from './types';
 
 const MarkdownContent = lazy(() => import('./MarkdownContent'));
-const QuestionForm = lazy(() => import('./QuestionForm'));
+const InteractionCard = lazy(() => import('./InteractionCard'));
 
 const roles: ComponentProps<typeof Bubble.List>['role'] = {
   user: {
@@ -51,7 +51,8 @@ const roles: ComponentProps<typeof Bubble.List>['role'] = {
   status: { placement: 'start', variant: 'borderless', rootClassName: 'chat-status' },
   command: { placement: 'start', variant: 'borderless', rootClassName: 'chat-command' },
   file: { placement: 'start', variant: 'borderless' },
-  question: { placement: 'start', variant: 'borderless' },
+  question: { placement: 'start', variant: 'borderless', rootClassName: 'chat-question' },
+  execution_confirmation: { placement: 'start', variant: 'borderless' },
   summary: { placement: 'start', variant: 'borderless', rootClassName: 'chat-summary' },
   error: { placement: 'start', variant: 'borderless' },
 };
@@ -472,10 +473,13 @@ export default function ChatPage({
         content = renderStreamContent(item.role, item.content, !!item.streaming);
       } else if (item.role === 'tool' && item.toolCall) {
         content = <ToolCallCard tool={item.toolCall} />;
-      } else if (item.role === 'question') {
+      } else if (item.role === 'question' || item.role === 'execution_confirmation') {
         const tool = messages.find(entry => entry.turnId === item.turnId
-          && entry.toolCall?.id === item.questionToolId)?.toolCall;
-        content = <Suspense fallback={<div>正在加载表单…</div>}><QuestionForm context={item.content} sessionId={sessionId} readOnly={item.historical} tool={tool} /></Suspense>;
+          && entry.toolCall?.id === item.confirmationToolId)?.toolCall;
+        content = <Suspense fallback={<div>正在加载表单…</div>}>
+          <InteractionCard context={item.content} sessionId={sessionId} readOnly={item.historical} tool={tool}
+            confirmation={item.role === 'execution_confirmation'} />
+        </Suspense>;
       } else if (item.role === 'file') {
         content = <FileCard path={item.content} active={active} />;
       } else if (item.role === 'command') {

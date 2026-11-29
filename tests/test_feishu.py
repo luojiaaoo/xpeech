@@ -35,18 +35,34 @@ import xpeech.subapp.channel.feishu.bridge as feishu_bridge
 import xpeech.subapp.channel.feishu.conversation as feishu_conversation
 import xpeech.subapp.channel.feishu.delivery as feishu_delivery
 import xpeech.subapp.channel.feishu.inbound as feishu_inbound
-import xpeech.subapp.channel.feishu.questions as feishu_questions
+import xpeech.subapp.channel.feishu.interactions as feishu_interactions
 from xpeech.subapp.channel.feishu.bridge import FeishuBridge
 from xpeech.subapp.channel.feishu.cards import (
     build_feishu_background_task_card,
-    build_feishu_question_card,
+    build_feishu_interaction_card,
 )
 from xpeech.subapp.channel.feishu.channel import XpeechFeishuChannel
 from xpeech.subapp.channel.feishu.config import DEFAULT_SESSION_ID
 from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
 from xpeech.subapp.channel.feishu.inbound import FeishuInbound
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType, FileData, Message, TextData
-from xpeech.utils.question import build_execution_question
+from xpeech.utils.answer import ExecutionConfirmation
+
+
+CHOICE_QUESTION = {
+    "question": "请选择？",
+    "header": "测试",
+    "options": [{"label": "A", "description": "选项 A"}, {"label": "B", "description": "选项 B"}],
+}
+QUESTION_FORM = {"questions": [CHOICE_QUESTION]}
+CONFIRMATION = {
+    "title": "执行确认",
+    "description": "继续执行？",
+    "tool_call_id": "call-1",
+    "tool_name": "shell",
+    "arguments": {},
+    "timeout_seconds": 300,
+}
 
 
 def _inbound_message(
@@ -78,9 +94,9 @@ def _bridge_with_channel(
     return bridge
 
 
-def _remember_question(bridge, message_id, question):
-    card = feishu_questions.QuestionCard(message_id, json.dumps(question))
-    bridge.questions.question_cards[message_id] = card
+def _remember_interaction(bridge, message_id, payload, *, confirmation=False):
+    card = feishu_interactions.InteractionCard(message_id, json.dumps(payload), confirmation=confirmation)
+    bridge.interactions.interaction_cards[message_id] = card
     return card
 
 
@@ -113,9 +129,7 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
         200, json={"stopped": True}, request=httpx.Request("POST", "http://backend.test/chat/stop"),
     ))
     monkeypatch.setattr(feishu_bridge, "stop_chat", stop_chat)
-    question_card = _remember_question(bridge, "om_question", {
-        "type": "form", "fields": [{"type": "input", "name": "answer", "label": "回答"}],
-    })
+    question_card = _remember_interaction(bridge, "om_question", QUESTION_FORM)
     first_started = asyncio.Event()
     answered = asyncio.Event()
     batches = []
@@ -133,8 +147,8 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
         answered.set()
 
     bridge.consume = consume
-    notify_question = AsyncMock(side_effect=answer)
-    monkeypatch.setattr(feishu_questions, "notify_question", notify_question)
+    deliver_answer = AsyncMock(side_effect=answer)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", deliver_answer)
     safety = channel.config.safety
     pipeline = SafetyPipeline(
         loop=asyncio.get_running_loop(),
@@ -161,7 +175,7 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
         event=SimpleNamespace(
             context=SimpleNamespace(open_message_id="om_question", open_chat_id="oc_chat"),
             operator=SimpleNamespace(open_id="ou_sender"),
-            action=SimpleNamespace(tag="button", value={}, form_value={"answer": "yes"}),
+            action=SimpleNamespace(tag="button", value={}, form_value={"question_1_supplement": "yes"}),
         )
     )
     first = asyncio.create_task(pipeline.push_message(messages[0]))
@@ -196,15 +210,17 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
     assert batches[1][0].content == [TextData(text="second" * 1000)]
     assert batches[2][0].content == [FileData(file=tmp_path / "report.txt")]
     assert batches[3][0].content == [TextData(text="third")]
-    notify_question.assert_awaited_once_with(
+    deliver_answer.assert_awaited_once_with(
         "E1001",
-        {"answer": "yes"},
+        "- 请选择？ → yes",
         bridge.chat_url,
         "feishu",
         session_id=DEFAULT_SESSION_ID,
     )
     channel.update_card.assert_awaited_once_with(
-        "om_question", build_feishu_question_card(question_card.context, disabled=True, answers={"answer": "yes"}),
+        "om_question", build_feishu_interaction_card(
+            question_card.context, disabled=True, answers={"question_1_supplement": "yes"},
+        ),
     )
 
 
@@ -678,23 +694,22 @@ async def test_on_message_reports_folder_download_failure(tmp_path, monkeypatch,
 
 
 @pytest.mark.asyncio
-async def test_card_action_uses_typed_form_value(monkeypatch: pytest.MonkeyPatch):
-    notify_question = AsyncMock()
-    monkeypatch.setattr(feishu_questions, "notify_question", notify_question)
+async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(monkeypatch: pytest.MonkeyPatch):
+    deliver_answer = AsyncMock()
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", deliver_answer)
     update_card = AsyncMock(return_value=SendResult(success=True, message_id="om_message"))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    question_card = _remember_question(bridge, "om_message", {
-        "type": "form", "fields": [
-            {"type": "input", "name": "answer", "label": "回答", "default_value": "initial"},
-            {"type": "select", "name": "choice", "label": "单选", "options": [{"label": "A", "value": "a"}]},
-            {"type": "multi_select", "name": "tags", "label": "多选", "options": [{"label": "B", "value": "b"}]},
-            {"type": "date", "name": "day", "label": "日期"},
-            {"type": "datetime", "name": "when", "label": "时间"},
-        ],
-    })
+    question_card = _remember_interaction(bridge, "om_message", {"questions": [
+        CHOICE_QUESTION,
+        {**CHOICE_QUESTION, "question": "请选择多项？", "multiSelect": True, "options": [
+            {"label": "A-B 带空格", "description": "选项 A"},
+            {"label": "中文&符号", "description": "选项 B"},
+        ]},
+    ]})
     answers = {
-        "answer": "typed", "choice": "a", "tags": ["b"],
-        "day": "2026-11-12 +0800", "when": "2026-11-12 09:30 +0800",
+        "question_1_supplement": "自定义答案",
+        "question_2": ["option2_1", "option2_2"],
+        "question_2_supplement": "第一行\n第二行",
     }
     event = CardActionEvent(
         message_id="om_message",
@@ -704,69 +719,73 @@ async def test_card_action_uses_typed_form_value(monkeypatch: pytest.MonkeyPatch
         raw={"event": {"action": {"form_value": {"answer": "raw"}}}},
     )
 
-    await bridge.questions.handle_action(event)
+    await bridge.interactions.handle_action(event)
 
-    notify_question.assert_awaited_once_with(
+    deliver_answer.assert_awaited_once_with(
         "E1001",
-        answers,
+        "- 请选择？ → 自定义答案\n- 请选择多项？ → A-B 带空格, 中文&符号（补充：第一行\n  第二行）",
         "http://backend.test",
         "feishu",
         session_id=DEFAULT_SESSION_ID,
     )
     bridge.inbound.get_user_identity.assert_awaited_once_with("ou_sender")
     update_card.assert_awaited_once_with(
-        "om_message", build_feishu_question_card(question_card.context, disabled=True, answers=answers),
+        "om_message", build_feishu_interaction_card(question_card.context, disabled=True, answers=answers),
     )
     elements = update_card.await_args.args[1]["body"]["elements"][0]["elements"]
     fields = {element["name"]: element for element in elements if "name" in element}
     assert all(field["disabled"] for field in fields.values())
-    assert fields["answer"]["default_value"] == "typed"
-    assert fields["choice"]["initial_option"] == "a"
-    assert fields["tags"]["selected_values"] == ["b"]
-    assert fields["day"]["initial_date"] == "2026-11-12"
-    assert fields["when"]["initial_datetime"] == "2026-11-12 09:30"
+    assert fields["question_1_supplement"]["default_value"] == "自定义答案"
+    assert fields["question_2_supplement"]["default_value"] == "第一行\n第二行"
+    assert fields["question_2_supplement"]["placeholder"] == {"tag": "plain_text", "content": "其他补充..."}
+    assert [element["tag"] for element in elements[:-1]] == [
+        "markdown", "select_static", "input", "hr", "markdown", "multi_select_static", "input",
+    ]
+    assert fields["question_2"]["selected_values"] == ["option2_1", "option2_2"]
     submit = elements[-1]["columns"][0]["elements"][0]
     assert submit["disabled"] is True
     assert submit["text"]["content"] == "提交"
+    assert submit["type"] == "primary_filled"
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["confirm", "cancel"])
 async def test_confirmation_button_callback_submits_decision(monkeypatch, decision):
-    notify_question = AsyncMock()
-    monkeypatch.setattr(feishu_questions, "notify_question", notify_question)
+    deliver_answer = AsyncMock()
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", deliver_answer)
     update_card = AsyncMock(return_value=SendResult(success=True, message_id="om_message"))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    question_card = _remember_question(bridge, "om_message", {"type": "confirm", "description": "继续执行？"})
+    confirmation_card = _remember_interaction(bridge, "om_message", CONFIRMATION, confirmation=True)
     event = CardActionEvent(
         message_id="om_message",
         chat_id="oc_chat",
         operator=EventOperator(open_id="ou_sender"),
-        action=CardActionPayload(tag="button", value={"type": "confirm", "decision": decision, "tool_call_id": None}),
+        action=CardActionPayload(tag="button", value={"decision": decision, "tool_call_id": "call-1"}),
     )
-    await bridge.questions.handle_action(event)
-    notify_question.assert_awaited_once_with(
-        "E1001", {"decision": decision}, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID,
+    await bridge.interactions.handle_action(event)
+    deliver_answer.assert_awaited_once_with(
+        "E1001", decision, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID,
     )
     update_card.assert_awaited_once_with(
-        "om_message", build_feishu_question_card(question_card.context, disabled=True),
+        "om_message", build_feishu_interaction_card(confirmation_card.context, disabled=True, confirmation=True),
     )
     card = update_card.await_args.args[1]
     assert card["body"]["elements"][0]["text"]["content"] == "继续执行？"
     assert all(column["elements"][0]["disabled"] for column in card["body"]["elements"][-1]["columns"])
-    await bridge.questions.handle_action(event)
-    assert notify_question.await_count == 1
+    await bridge.interactions.handle_action(event)
+    assert deliver_answer.await_count == 1
 
 
 @pytest.mark.parametrize("state", ["pending", "submitted", "finished"])
 def test_execution_confirmation_uses_custom_copy_and_folds_function_and_arguments(state):
-    context = build_execution_question(
-        "shell", {"command": "rm -rf test", "timeout_ms": 10000},
-        "先确认 test 文件夹存在，然后删除并验证。", tool_call_id="delete-test",
+    context = ExecutionConfirmation(
+        tool_name="shell", arguments={"command": "rm -rf test", "timeout_ms": 10000},
+        description="先确认 test 文件夹存在，然后删除并验证。", tool_call_id="delete-test",
         title="删除 test 文件夹",
-    )
+        timeout_seconds=300,
+    ).model_dump_json()
     result = {"success": True, "result": "已删除"} if state == "finished" else None
-    card = build_feishu_question_card(context, disabled=state == "submitted", tool_result=result)
+    card = build_feishu_interaction_card(context, disabled=state == "submitted", tool_result=result, confirmation=True)
     assert card["header"]["title"]["content"] == "删除 test 文件夹"
     assert card["header"]["template"] == ("green" if state == "finished" else "blue")
     elements = card["body"]["elements"]
@@ -786,14 +805,13 @@ def test_execution_confirmation_uses_custom_copy_and_folds_function_and_argument
         assert elements[-2]["header"]["expanded_title"]["content"] == "∨ 结果"
 
 
-@pytest.mark.parametrize("description", [None, "执行参数：\n这只是说明，不是参数 JSON"])
+@pytest.mark.parametrize("description", ["确认后执行。", "执行参数：\n这只是说明，不是参数 JSON"])
 def test_structured_tool_details_do_not_depend_on_description_format(description):
-    card = build_feishu_question_card(json.dumps({
-        "type": "confirm", "tool_name": "shell", "description": description, "arguments": {},
-    }))
+    card = build_feishu_interaction_card(json.dumps({
+        **CONFIRMATION, "description": description,
+    }), confirmation=True)
     elements = card["body"]["elements"]
-    if description:
-        assert elements.pop(0)["text"]["content"] == description
+    assert elements.pop(0)["text"]["content"] == description
     details = elements[0]
     assert details["tag"] == "collapsible_panel" and details["expanded"] is False
     assert "shell" in details["elements"][0]["content"]
@@ -804,7 +822,7 @@ def test_structured_tool_details_do_not_depend_on_description_format(description
 @pytest.mark.parametrize("failure", [SendResult(success=False), RuntimeError("Feishu unavailable")])
 async def test_card_update_failure_does_not_block_answer_submission(monkeypatch, failure):
     notify = AsyncMock()
-    monkeypatch.setattr(feishu_questions, "notify_question", notify)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", notify)
 
     async def update(*_args, **_kwargs):
         notify.assert_awaited_once()
@@ -814,17 +832,17 @@ async def test_card_update_failure_does_not_block_answer_submission(monkeypatch,
 
     update_card = AsyncMock(side_effect=update)
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    card = _remember_question(bridge, "om_message", {"type": "confirm"})
+    card = _remember_interaction(bridge, "om_message", CONFIRMATION, confirmation=True)
     event = CardActionEvent(
         message_id="om_message", chat_id="oc_chat", operator=EventOperator(open_id="ou_sender"),
         action=CardActionPayload(tag="button", value={"decision": "confirm"}),
     )
 
-    await bridge.questions.handle_action(event)
-    await bridge.questions.handle_action(event)
+    await bridge.interactions.handle_action(event)
+    await bridge.interactions.handle_action(event)
 
     notify.assert_awaited_once_with(
-        "E1001", {"decision": "confirm"}, bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID,
+        "E1001", "confirm", bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID,
     )
     assert card.disabled is True
     assert update_card.await_count == 1
@@ -836,32 +854,30 @@ async def test_card_update_failure_does_not_block_answer_submission(monkeypatch,
 async def test_failed_answer_does_not_disable_card_and_allows_retry(monkeypatch, confirmation, error_type):
     update_card = AsyncMock(return_value=SendResult(success=True))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    question = {"type": "confirm"} if confirmation else {
-        "type": "form", "fields": [{"type": "input", "name": "answer", "label": "回答"}],
-    }
-    card = _remember_question(bridge, "om_message", question)
-    answers = {"decision": "confirm"} if confirmation else {"answer": "保留我的回答"}
+    payload = CONFIRMATION if confirmation else QUESTION_FORM
+    card = _remember_interaction(bridge, "om_message", payload, confirmation=confirmation)
+    answers = {"decision": "confirm"} if confirmation else {"question_1_supplement": "保留我的回答"}
     error = error_type("submission interrupted")
     notify = AsyncMock(side_effect=[error, None])
-    monkeypatch.setattr(feishu_questions, "notify_question", notify)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", notify)
     event = CardActionEvent(
         message_id="om_message", chat_id="oc_chat", operator=EventOperator(open_id="ou_sender"),
         action=CardActionPayload(form_value=answers),
     )
 
     with pytest.raises(error_type) as exc:
-        await bridge.questions.handle_action(event)
+        await bridge.interactions.handle_action(event)
     assert exc.value is error
     assert card.disabled is False
     assert card.submitting is False
     update_card.assert_not_awaited()
 
-    await bridge.questions.handle_action(event)
-    await bridge.questions.handle_action(event)
+    await bridge.interactions.handle_action(event)
+    await bridge.interactions.handle_action(event)
     assert card.disabled is True
     assert notify.await_count == 2
     update_card.assert_awaited_once_with(
-        "om_message", build_feishu_question_card(card.context, disabled=True, answers=answers),
+        "om_message", build_feishu_interaction_card(card.context, disabled=True, answers=answers, confirmation=confirmation),
     )
 
 
@@ -869,7 +885,7 @@ async def test_failed_answer_does_not_disable_card_and_allows_retry(monkeypatch,
 async def test_pending_submission_ignores_duplicate_clicks_without_disabling_card(monkeypatch):
     update_card = AsyncMock(return_value=SendResult(success=True))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    card = _remember_question(bridge, "om_message", {"type": "confirm"})
+    card = _remember_interaction(bridge, "om_message", CONFIRMATION, confirmation=True)
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -879,17 +895,17 @@ async def test_pending_submission_ignores_duplicate_clicks_without_disabling_car
         await release.wait()
 
     notify = AsyncMock(side_effect=submit)
-    monkeypatch.setattr(feishu_questions, "notify_question", notify)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", notify)
     event = CardActionEvent(
         message_id="om_message", chat_id="oc_chat", operator=EventOperator(open_id="ou_sender"),
         action=CardActionPayload(tag="button", value={"decision": "confirm"}),
     )
-    callback = asyncio.create_task(bridge.questions.handle_action(event))
+    callback = asyncio.create_task(bridge.interactions.handle_action(event))
     try:
         await asyncio.wait_for(started.wait(), timeout=1)
         assert card.submitting is True
         assert card.disabled is False
-        await asyncio.wait_for(bridge.questions.handle_action(event), timeout=1)
+        await asyncio.wait_for(bridge.interactions.handle_action(event), timeout=1)
         notify.assert_awaited_once()
         update_card.assert_not_awaited()
     finally:
@@ -905,26 +921,26 @@ async def test_pending_submission_ignores_duplicate_clicks_without_disabling_car
 async def test_failed_submission_does_not_change_a_finished_confirmation(monkeypatch, finish_success):
     update_card = AsyncMock(return_value=SendResult(success=finish_success))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    card = _remember_question(bridge, "om_message", {"type": "confirm", "tool_call_id": "call-1"})
+    card = _remember_interaction(bridge, "om_message", CONFIRMATION, confirmation=True)
     tool_result = {"success": True, "result": "已执行"}
 
     async def notify(*_args, **_kwargs):
-        await bridge.questions.finish_confirmation(card, tool_result)
+        await bridge.interactions.finish_confirmation(card, tool_result)
         raise RuntimeError("submission response lost")
 
-    monkeypatch.setattr(feishu_questions, "notify_question", notify)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", notify)
     event = CardActionEvent(
         message_id="om_message", chat_id="oc_chat", operator=EventOperator(open_id="ou_sender"),
         action=CardActionPayload(tag="button", value={"decision": "confirm"}),
     )
 
     with pytest.raises(RuntimeError):
-        await bridge.questions.handle_action(event)
+        await bridge.interactions.handle_action(event)
     assert card.disabled is True
     assert card.submitting is False
     assert update_card.await_count == 1
     assert update_card.await_args.args == (
-        "om_message", build_feishu_question_card(card.context, tool_result=tool_result),
+        "om_message", build_feishu_interaction_card(card.context, tool_result=tool_result, confirmation=True),
     )
 
 
@@ -1222,22 +1238,22 @@ async def test_consume_returns_backend_http_error_to_user(
 async def test_execution_result_cannot_be_overwritten_by_submitted_confirmation_state(monkeypatch):
     update_card = AsyncMock(return_value=SendResult(success=True, message_id="om_message"))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    question_card = _remember_question(bridge, "om_message", {"type": "confirm", "tool_call_id": "call-1"})
+    confirmation_card = _remember_interaction(bridge, "om_message", CONFIRMATION, confirmation=True)
     tool_result = {"success": False, "result": "执行出错"}
-    final_card = build_feishu_question_card(question_card.context, tool_result=tool_result)
+    final_card = build_feishu_interaction_card(confirmation_card.context, tool_result=tool_result, confirmation=True)
 
     async def notify(*_args, **_kwargs):
         update_card.assert_not_awaited()
-        await bridge.questions.finish_confirmation(question_card, tool_result)
+        await bridge.interactions.finish_confirmation(confirmation_card, tool_result)
 
-    monkeypatch.setattr(feishu_questions, "notify_question", notify)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", notify)
     event = CardActionEvent(
         message_id="om_message", chat_id="oc_chat", operator=EventOperator(open_id="ou_sender"),
         action=CardActionPayload(tag="button", value={
-            "type": "confirm", "decision": "confirm", "tool_call_id": "call-1",
+            "decision": "confirm", "tool_call_id": "call-1",
         }),
     )
-    await bridge.questions.handle_action(event)
+    await bridge.interactions.handle_action(event)
     update_card.assert_awaited_once_with("om_message", final_card)
 
 
@@ -1245,7 +1261,7 @@ async def test_execution_result_cannot_be_overwritten_by_submitted_confirmation_
 async def test_confirmation_timeout_before_identity_lookup_finishes_keeps_final_card(monkeypatch):
     update_card = AsyncMock(return_value=SendResult(success=True, message_id="om_message"))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    question_card = _remember_question(bridge, "om_message", {"type": "confirm", "tool_call_id": "call-1"})
+    confirmation_card = _remember_interaction(bridge, "om_message", CONFIRMATION, confirmation=True)
     identity_started = asyncio.Event()
     release_identity = asyncio.Event()
 
@@ -1256,21 +1272,21 @@ async def test_confirmation_timeout_before_identity_lookup_finishes_keeps_final_
 
     bridge.inbound.get_user_identity = identity
     notify = AsyncMock()
-    monkeypatch.setattr(feishu_questions, "notify_question", notify)
+    monkeypatch.setattr(feishu_interactions, "deliver_answer", notify)
     event = CardActionEvent(
         message_id="om_message", chat_id="oc_chat", operator=EventOperator(open_id="ou_sender"),
-        action=CardActionPayload(tag="button", value={"type": "confirm", "decision": "confirm"}),
+        action=CardActionPayload(tag="button", value={"decision": "confirm"}),
     )
-    callback = asyncio.create_task(bridge.questions.handle_action(event))
+    callback = asyncio.create_task(bridge.interactions.handle_action(event))
     try:
         await asyncio.wait_for(identity_started.wait(), timeout=1)
         tool_result = {"success": False, "result": "用户确认超时，工具未执行。"}
-        await bridge.questions.finish_confirmation(question_card, tool_result)
+        await bridge.interactions.finish_confirmation(confirmation_card, tool_result)
     finally:
         release_identity.set()
         await asyncio.wait_for(callback, timeout=1)
     update_card.assert_awaited_once_with(
-        "om_message", build_feishu_question_card(question_card.context, tool_result=tool_result),
+        "om_message", build_feishu_interaction_card(confirmation_card.context, tool_result=tool_result, confirmation=True),
     )
     notify.assert_not_awaited()
 
@@ -1362,8 +1378,8 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
     bridge = _bridge_with_channel(channel)
     started = asyncio.Event()
     release = asyncio.Event()
-    bridge.questions.send_question = AsyncMock(side_effect=lambda _to, context:
-        _remember_question(bridge, "question", json.loads(context)))
+    bridge.interactions.send_interaction_card = AsyncMock(side_effect=lambda _to, context, *, confirmation:
+        _remember_interaction(bridge, "question", json.loads(context), confirmation=confirmation))
 
     async def chunks(name):
         if name == "first":
@@ -1374,7 +1390,7 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
     async def events(messages, *_args, **_kwargs):
         name = messages[0].content[0].text
         if name == "first":
-            yield ChatEvent(event=ChatEventType.QUESTION, context='{"fields":[]}')
+            yield ChatEvent(event=ChatEventType.QUESTION, context=json.dumps(QUESTION_FORM))
         if name == "queued":
             yield ChatEvent(event=ChatEventType.COMMAND, context="这条消息将用于引导后续回复：「queued」")
         else:
@@ -1394,11 +1410,11 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
         element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
         assert element["content"] == "**[命令]** 这条消息将用于引导后续回复：「queued」"
         assert not first.done()
-        assert "question" in bridge.questions.question_cards
+        assert "question" in bridge.interactions.interaction_cards
 
         await asyncio.wait_for(bridge.consume([message("later")]), timeout=1)
         assert not first.done()
-        assert "question" in bridge.questions.question_cards
+        assert "question" in bridge.interactions.interaction_cards
         channel.update_card_element_content.assert_awaited_once_with(
             "card_later", "main", "later reply", sequence=1,
         )
@@ -1421,4 +1437,4 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
         ("card_later",), ("card_first",),
     ]
     assert [call.kwargs["sequence"] for call in channel.finish_streaming_card.await_args_list] == [2, 2]
-    assert "question" not in bridge.questions.question_cards
+    assert "question" not in bridge.interactions.interaction_cards

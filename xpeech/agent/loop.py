@@ -16,9 +16,9 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
+from ..utils.answer import USER_TIMEOUT, build_execution_confirmation
 from ..utils.database import get_async_database_engine
 from ..utils.helper import token_counter
-from ..utils.question import USER_TIMEOUT, build_execution_question
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
 from .helper import strip_internal_message_metadata
 from .history import YamlHistoryRepository
@@ -37,7 +37,6 @@ from .server.schema import InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .tool_executor import ToolExecutor
 from .token_usage import TokenUsage
-from .tools.execution_request import EXECUTION_DESCRIPTION, EXECUTION_PARAMETERS, EXECUTION_TITLE
 from .tools.interactions import (
     ExecutionRequest,
     InteractionRequest,
@@ -58,17 +57,17 @@ def _append_turn_message(
 
 
 @dataclass
-class QuestionEvent:
-    """保存等待用户回答时使用的事件和答案。"""
+class PendingAnswer:
+    """保存等待用户回应时使用的事件和答复。"""
 
     event: asyncio.Event
-    answer: str = "User timeout answering the question"
+    answer: str = ""
 
 
 class AgentLoop:
     """Agent循环处理逻辑。"""
 
-    SESSION_QUESTION_EVENT: ClassVar[dict[tuple[str, str], QuestionEvent]] = {}
+    PENDING_ANSWERS: ClassVar[dict[tuple[str, str], PendingAnswer]] = {}
 
     def __init__(
         self,
@@ -222,37 +221,35 @@ class AgentLoop:
                 if isinstance(execution.value, InteractionRequest) and success:
                     if isinstance(execution.value, ExecutionRequest):
                         execution_function = self.mapping_tool_call_funcs[tool_call.name].execution_function
-                        arguments = {key: value for key, value in tool_call.arguments.items() if key not in EXECUTION_PARAMETERS}
-                        question = build_execution_question(
-                            tool_call.name, arguments, tool_call.arguments[EXECUTION_DESCRIPTION],
-                            tool_call_id=tool_call.id,
-                            title=tool_call.arguments.get(EXECUTION_TITLE),
-                        )
+                        confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
                         # 等待用户确认本次执行。
-                        logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
+                        logger.info("Waiting for execution confirmation, timeout={:.0f}s", USER_TIMEOUT)
                         session_key = (user_id, session_id)
-                        question_event = QuestionEvent(event=asyncio.Event())
-                        self.SESSION_QUESTION_EVENT[session_key] = question_event
-                        question_start_time = time.perf_counter()
+                        pending_answer = PendingAnswer(event=asyncio.Event())
+                        self.PENDING_ANSWERS[session_key] = pending_answer
+                        answer_wait_started_at = time.perf_counter()
                         timed_out = False
                         try:
-                            yield {"event": "question", "context": question}
-                            await asyncio.wait_for(question_event.event.wait(), timeout=USER_TIMEOUT)
-                            logger.info("User answered the question {}", question_event.answer)
+                            yield {
+                                "event": "execution_confirmation",
+                                "context": confirmation.model_dump_json(),
+                            }
+                            await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
+                            logger.info("User submitted execution confirmation decision {}", pending_answer.answer)
                         except TimeoutError:
                             timed_out = True
-                            logger.warning("User timeout answering the question")
+                            logger.warning("Execution confirmation timed out")
                         finally:
-                            self.SESSION_QUESTION_EVENT.pop(session_key, None)
+                            self.PENDING_ANSWERS.pop(session_key, None)
                         # 覆盖方法调用的时间，遵守实际用户回答耗时
-                        duration_seconds = time.perf_counter() - question_start_time
-                        decision = question_event.answer
-                        user_confirmed = not timed_out and "confirm" in decision and "cancel" not in decision
+                        duration_seconds = time.perf_counter() - answer_wait_started_at
+                        decision = pending_answer.answer
+                        user_confirmed = not timed_out and decision == "confirm"
                         if user_confirmed:
                             execution_result = await self.tool_executor.execute_function(
                                 tool_call,
                                 execution_function,
-                                arguments,
+                                confirmation.arguments,
                                 loop_count=loop_count,
                                 session_metadata=session_metadata,
                                 user_id=user_id,
@@ -268,7 +265,7 @@ class AgentLoop:
                         elif timed_out:
                             success = False
                             result = "用户确认超时，工具未执行。"
-                        elif "cancel" in decision:
+                        elif decision == "cancel":
                             success = False
                             result = "用户取消执行，工具未执行。"
                         else:
@@ -293,26 +290,28 @@ class AgentLoop:
                         # 等待用户输入
                         logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
                         session_key = (user_id, session_id)
-                        question_event = QuestionEvent(event=asyncio.Event())
-                        self.SESSION_QUESTION_EVENT[session_key] = question_event
-                        question_start_time = time.perf_counter()
+                        pending_answer = PendingAnswer(
+                            event=asyncio.Event(),
+                            answer="User timeout answering the question",
+                        )
+                        self.PENDING_ANSWERS[session_key] = pending_answer
+                        answer_wait_started_at = time.perf_counter()
                         try:
-                            yield {"event": "question", "context": execution.value.question}
-                            await asyncio.wait_for(question_event.event.wait(), timeout=USER_TIMEOUT)
-                            logger.info("User answered the question {}", question_event.answer)
+                            yield {"event": "question", "context": execution.value.question.model_dump_json(by_alias=True)}
+                            await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
+                            logger.info("User answered the question {}", pending_answer.answer)
                         except TimeoutError:
                             success = False
                             logger.warning("User timeout answering the question")
                         finally:
-                            self.SESSION_QUESTION_EVENT.pop(session_key, None)
+                            self.PENDING_ANSWERS.pop(session_key, None)
                         # 覆盖方法调用的时间，遵守实际用户回答耗时
-                        duration_seconds = time.perf_counter() - question_start_time
-                        answer = question_event.answer
+                        duration_seconds = time.perf_counter() - answer_wait_started_at
+                        tool_result_content = pending_answer.answer
                         append_tool_result_messages_yaml(
-                            tool_call, answer, started_at=execution.started_at,
+                            tool_call, tool_result_content, started_at=execution.started_at,
                             duration_seconds=duration_seconds,
                         )
-                        tool_result_content = answer
                     else:
                         raise TypeError(
                             f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call.name})"

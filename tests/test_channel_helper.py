@@ -72,10 +72,12 @@ async def test_backend_requests_bind_user_in_jwt_subject(monkeypatch):
         session_id=SESSION_ID,
     ) as (response, _events):
         assert response.status_code == 200
-    await helper.submit_question("alice", "yes", "http://backend.test", TEST_CHANNEL, session_id=SESSION_ID)
+    answer = "- 要哪些水果？ → 苹果, 香蕉（补充：已经确认）"
+    await helper.submit_answer("alice", answer, "http://backend.test", TEST_CHANNEL, session_id=SESSION_ID)
     await helper.stop_chat("alice", "http://backend.test", TEST_CHANNEL, session_id=SESSION_ID)
     await helper.fetch_file(helper.BackendUserParams("alice", TEST_CHANNEL), "report.txt", "http://backend.test")
-    assert [request.url.path for request in requests] == ["/chat", "/answer_question", "/chat/stop", "/files"]
+    assert [request.url.path for request in requests] == ["/chat", "/answer", "/chat/stop", "/files"]
+    assert parse_qs(requests[1].content.decode()) == {"answer": [answer]}
     assert requests[2].method == "POST"
     assert requests[2].content == b""
     for request in requests:

@@ -60,7 +60,7 @@ async def stop_chat(
         return await client.post(str(URL(chat_url) / "chat" / "stop"), headers=headers)
 
 
-async def submit_question(
+async def submit_answer(
     auth: BackendAuthParams,
     result: Any,
     chat_url: str,
@@ -72,5 +72,5 @@ async def submit_question(
     answer = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
     async with httpx.AsyncClient(timeout=30) as client:
         return await client.post(
-            str(URL(chat_url) / "answer_question"), headers=headers, data={"answer": answer},
+            str(URL(chat_url) / "answer"), headers=headers, data={"answer": answer},
         )

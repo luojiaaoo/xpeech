@@ -71,7 +71,7 @@ PDF 使用浏览器内置阅读器，图片按可用空间缩放，SVG 作为图
 无需后端或登录；也可通过 `npm run demo:preview -- "其他目录"` 指定目录。
 演示文件接口仅在此命令启动的本机服务器上启用，不接入正式应用。
 
-普通页面和嵌入页面的 `/api/chat_sync`、`/api/chat/stop` 和 `/api/answer_question`
+普通页面和嵌入页面的 `/api/chat_sync`、`/api/chat/stop` 和 `/api/answer`
 都必须显式提供规范的小写 UUIDv7 `x-session-id`，省略、空值或格式非法均返回 422。
 WebSocket `/api/chat/ws` 的启动消息必须提供同样格式的 `session_id`。
 Web 客户端不设置默认会话；新会话由前端生成 UUIDv7，同一对话内 ID 保持不变，

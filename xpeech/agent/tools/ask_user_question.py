@@ -1,44 +1,40 @@
-import json
-
-from pydantic import Field, field_validator
-
-from ...utils.question import USER_TIMEOUT, InputField, StrictBaseModel, validate_question_form_json
+from ...utils.answer import QuestionForm
 from .interactions import QuestionRequest
 
 
-class QuestionArgs(StrictBaseModel):
-    question: str = Field(description="序列化为 JSON 字符串的完整表单对象，包含标题、副标题和问题字段列表")
+def ask_user_question(args: QuestionForm) -> QuestionRequest:
+    """在任务执行过程中需要用户回答时，使用此工具提问并等待答复。
 
-    @field_validator("question")
-    @classmethod
-    def validate_question(cls, value: str) -> str:
-        """question 赋值时即校验，并规范化为补全默认值的表单 JSON。"""
-        return json.dumps(validate_question_form_json(value), ensure_ascii=False, indent=4)
+    - 收集用户的偏好或要求。
+    - 澄清含义不明确的指令。
+    - 请用户在实现方案之间作出决定。
+    - 提供可行的后续方向，让用户选择如何继续。
 
-    def validate_and_format(self) -> str:
-        question = json.loads(self.question)
-        existing_names = {field["name"] for field in question["fields"]}
-        custom_name = "user_customization_input"
-        suffix = 1
-        while custom_name in existing_names:
-            custom_name = f"user_customization_input_{suffix}"
-            suffix += 1
-        question["fields"].append(
-            InputField(
-                name=custom_name,
-                label="补充说明",
-                placeholder="填写其他想法或补充信息（选填）",
-            ).model_dump()
-        )
-        timeout_hint = f"您有{USER_TIMEOUT}秒时间填写表单"
-        subtitle = question["subtitle"]
-        question["subtitle"] = f"{subtitle}\n{timeout_hint}" if subtitle else timeout_hint
-        return json.dumps(question, ensure_ascii=False, indent=4)
+    使用说明
 
+    - 每次可提 1 到 4 道题，每题提供 2 到 4 个选项。
+    - 每道题都有「其他补充」输入框，用户可直接填写自定义答案，也可为所选选项补充说明。
+    - 题目默认单选。允许用户同时选择多个选项时，将 multiSelect 设为 true。
+    - 有推荐选项时，将它放在首位，并在 label 末尾加上 " (Recommended)"。
 
-def ask_user_question(args: QuestionArgs) -> QuestionRequest:
-    """通过包含标题、副标题和问题列表的完整表单 JSON 向用户追问关键信息。
+    工具以 Markdown 无序列表返回答案，每项格式为「题目 → 答案」。多选答案以逗号分隔，
+    补充文字附在对应题目的答案中。
 
-    主循环会向用户展示表单并等待回答，用户的回答内容即本工具的返回结果。
+    示例
+
+    ```json
+    {
+      "questions": [
+        {
+          "question": "这次用哪种方式导出报告？",
+          "header": "导出方式",
+          "options": [
+            {"label": "导出 PDF (Recommended)", "description": "保留固定版式，方便直接分享"},
+            {"label": "导出 Markdown", "description": "方便复制并继续编辑"}
+          ]
+        }
+      ]
+    }
+    ```
     """
-    return QuestionRequest(question=args.validate_and_format())
+    return QuestionRequest(question=args)

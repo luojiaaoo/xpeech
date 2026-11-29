@@ -8,19 +8,22 @@ from typing import Any
 
 from pydantic import Field, create_model
 
+from ...utils.answer import (
+    DEFAULT_EXECUTION_TITLE,
+    EXECUTION_DESCRIPTION,
+    EXECUTION_PARAMETERS,
+    EXECUTION_TITLE,
+    REQUEST_USER_CONFIRMATION,
+)
 from ...utils.helper import ensure_async
 from .helper import get_tool_model_cls
 from .interactions import ExecutionRequest
 
-EXECUTION_DESCRIPTION = "execution_description"
-EXECUTION_TITLE = "execution_title"
-REQUEST_USER_CONFIRMATION = "request_user_confirmation"
 # 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
 EXECUTION_REQUEST = ExecutionRequest()
 _DESCRIPTION = "说明本次执行具体要做什么以及目的。"
 _TITLE = "根据本次操作生成简短的确认卡片标题。"
 _REQUEST_USER_CONFIRMATION_DESCRIPTION = "根据工具说明中的判断规则决定是否需要用户确认；需要时为 true，否则为 false，默认 false。"
-EXECUTION_PARAMETERS = {EXECUTION_DESCRIPTION, EXECUTION_TITLE, REQUEST_USER_CONFIRMATION}
 
 
 def _confirmation_prompt(prompt: str) -> str:
@@ -39,7 +42,7 @@ class ExecutionDecision(StrEnum):
 
 
 @dataclass(frozen=True)
-class ExecutionConfirmation:
+class ExecutionConfirmationParam:
     """执行确认规则：回调与模型判断任一要求确认即询问用户，DENY 优先。"""
 
     callback: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None
@@ -48,7 +51,7 @@ class ExecutionConfirmation:
 
 def build_execution_request_tool(
     function: Callable,
-    requires_confirmation: ExecutionConfirmation | None = None,
+    requires_confirmation: ExecutionConfirmationParam | None = None,
     *,
     not_interactive: bool = False,
 ) -> Callable:
@@ -61,7 +64,7 @@ def build_execution_request_tool(
     回调异常或返回其他类型时按工具错误处理，不执行原函数。两种规则均未提供时每次询问。
     not_interactive=True 时必须提供至少一种规则，否则应在注册时过滤；需要确认的调用直接拒绝。
     """
-    confirmation = requires_confirmation or ExecutionConfirmation()
+    confirmation = requires_confirmation or ExecutionConfirmationParam()
     if not_interactive and confirmation.callback is None and confirmation.prompt is None:
         raise ValueError(
             "not_interactive=True 时必须提供 requires_confirmation；请在注册的时候就屏蔽掉，而不是在运行时屏蔽"
@@ -79,7 +82,7 @@ def build_execution_request_tool(
         f"{function.__name__}ExecutionArgs",
         __base__=model_info.model_cls,
         execution_description=(str, Field(description=_DESCRIPTION, min_length=1, pattern=r"\S")),
-        execution_title=(str, Field(default="执行确认", description=_TITLE, min_length=1, pattern=r"\S")),
+        execution_title=(str, Field(default=DEFAULT_EXECUTION_TITLE, description=_TITLE, min_length=1, pattern=r"\S")),
         **extra_fields,
     )
 
@@ -115,7 +118,7 @@ def build_execution_request_tool(
 
 
 def execution_request_schema(
-    tool_json: dict[str, Any], *, requires_confirmation: ExecutionConfirmation | None = None,
+    tool_json: dict[str, Any], *, requires_confirmation: ExecutionConfirmationParam | None = None,
 ) -> dict[str, Any]:
     """给 MCP schema 增加确认字段和可选的模型判断提示词，保留约束且不修改服务器缓存。"""
     schema = deepcopy(tool_json)
@@ -134,7 +137,7 @@ def execution_request_schema(
     properties[EXECUTION_TITLE] = {
         "type": "string",
         "description": _TITLE,
-        "default": "执行确认",
+        "default": DEFAULT_EXECUTION_TITLE,
         "minLength": 1,
         "pattern": r"\S",
     }

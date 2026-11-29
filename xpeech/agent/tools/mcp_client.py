@@ -35,7 +35,7 @@ from ...utils.filter_expr import parse_filter
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
 from ..skills.skill import SkillsLoader
-from .execution_request import ExecutionConfirmation, build_execution_request_tool, execution_request_schema
+from .execution_request import ExecutionConfirmationParam, build_execution_request_tool, execution_request_schema
 
 _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
     (
@@ -1184,7 +1184,7 @@ def register_mcp_bindings(
             )
             if not_interactive and prompt is None:
                 continue
-            confirmation = ExecutionConfirmation(prompt=prompt)
+            confirmation = ExecutionConfirmationParam(prompt=prompt)
             tool_func = build_execution_request_tool(
                 tool_func,
                 requires_confirmation=confirmation,

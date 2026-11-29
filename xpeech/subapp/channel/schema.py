@@ -14,6 +14,7 @@ class ChatEventType(StrEnum):
     COMMAND = "command"
     SEND_FILE = "send_file"
     QUESTION = "question"
+    EXECUTION_CONFIRMATION = "execution_confirmation"
     TOKEN_USAGE = "token_usage"
 
 

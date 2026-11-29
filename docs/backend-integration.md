@@ -5,7 +5,7 @@
 - 默认地址：`http://<host>:7878`，下文以 `http://localhost:7878` 举例；实际地址以部署配置为准。
 - 健康检查：`GET /health`，无需认证，返回纯文本 `ok`。
 - OpenAPI 文档：`GET /docs`（Swagger UI），也可使用 `/redoc`、`/openapi.json`。
-- 本文接口面向服务到服务调用。Web 客户端的 `/api/chat_sync`、`/api/answer_question`、`/api/files` 等是独立的代理接口：普通页面使用登录 Cookie，嵌入页面使用业务系统签发的用户 JWT；不能直接按本文的 backend 地址调用这些代理路径。
+- 本文接口面向服务到服务调用。Web 客户端的 `/api/chat_sync`、`/api/answer`、`/api/files` 等是独立的代理接口：普通页面使用登录 Cookie，嵌入页面使用业务系统签发的用户 JWT；不能直接按本文的 backend 地址调用这些代理路径。
 - 网站嵌入、前端文件预览和窗口控制请参阅 [Web 客户端集成文档](../xpeech/subapp/channel/web_client/README.md)。嵌入模式使用自定义通道（例如 `crm`），不使用保留通道 `internal`、`web_client`、`feishu`。
 
 ---
@@ -22,7 +22,7 @@
   |      assistant / thinking / tool_call / ...     |
   |                                               |
   |   [若收到 question 事件]                       |
-  |-- POST /answer_question（另一条请求）--------->|  原 /chat 连接保持打开
+  |-- POST /answer（另一条请求）--------->|  原 /chat 连接保持打开
   |<------------- SSE 流继续 ----------------------|  Agent 恢复执行
   |                                               |
   |   [若收到 send_file 事件]                      |
@@ -141,7 +141,7 @@ curl -sS --fail-with-body -X POST "http://localhost:7878/token" \
 
 未携带、无效或过期的 Bearer Token，以及缺少或非法用户 `sub`，均返回 `401`。建议**每次 API 调用前重新签发或换取 Token**，尤其是等待用户答题后或下载文件前。
 
-SSE 一旦建立，不会因 Token 在流中途过期而中断；`/answer_question`、`/files` 是独立请求，仍需携带有效 Token。答题、下载和技能请求应使用与聊天相同的用户 `sub`。
+SSE 一旦建立，不会因 Token 在流中途过期而中断；`/answer`、`/files` 是独立请求，仍需携带有效 Token。答题、下载和技能请求应使用与聊天相同的用户 `sub`。
 
 ### 2.5 飞书用户授权
 
@@ -159,7 +159,7 @@ SSE 一旦建立，不会因 Token 在流中途过期而中断；`/answer_questi
 | --- | --- | --- |
 | `Authorization` | 是 | `Bearer <token>`，见第 2 节 |
 | JWT `sub` | 是 | 用户 ID，长度 1–128，只允许 ASCII 字母、数字、空格、连字符 `-` 和下划线 `_` |
-| `x-session-id` | `/chat`、`/chat/status`、`/chat/stop`、`/answer_question` 必填；`/chat_sync` 不需要 | 规范的小写连字符 UUIDv7，例如 `018f0000-0000-7000-8000-000000000001`；所有通道均遵循此规则 |
+| `x-session-id` | `/chat`、`/chat/status`、`/chat/stop`、`/answer` 必填；`/chat_sync` 不需要 | 规范的小写连字符 UUIDv7，例如 `018f0000-0000-7000-8000-000000000001`；所有通道均遵循此规则 |
 | `x-sender-name` | 是 | 展示用名称，不能为空或纯空白，非 ASCII 字符使用 UTF-8 URL 编码 |
 | `Accept` | 建议 | `text/event-stream` |
 
@@ -345,7 +345,8 @@ data: {"event":"token_usage","turn_id":"018f0000-0000-7000-8000-000000000002","c
 | `assistant_end` | `""` | 当前正文段结束；工具调用前后可能有多个正文段 |
 | `tool_call` | JSON 字符串：`[{"tool_call_id":"<id>","name":"<tool_name>","arguments":{参数对象}}, ...]` | 一批工具调用；按对象字段读取 |
 | `tool_call_result` | JSON 字符串：`{"tool_call_id":"<id>","name":"<tool_name>","result":结果,"duration_seconds":耗时秒数,"success":布尔值}` | 单次工具调用的结果；`result` 可能为文本或结构化内容，`success` 表示执行是否成功 |
-| `question` | JSON 字符串，`type` 为 `form` 或 `confirm` | 表单追问或执行确认；Agent 等待用户回答，原流保持打开，见第 5 节 |
+| `question` | `QuestionForm` 的 JSON 字符串 | 表单追问，见第 5 节 |
+| `execution_confirmation` | `ExecutionConfirmation` 的 JSON 字符串 | 工具执行确认，见第 5 节 |
 | `send_file` | 用户工作区内的文件路径 | 例如 `outputs/report.pdf`，将原值传给 `/files` 下载，见第 6 节 |
 | `command` | 纯文本 | 内置命令回显或系统提示 |
 | `token_usage` | 指标的 JSON 字符串 | 含 `上下文使用率`、`上下文明细`、`输入 Token`、`输出 Token`、`总 Token`、`会话时长`、`大模型请求次数`。常规对话的末尾统计 |
@@ -374,7 +375,7 @@ Token 消耗按本次请求内所有模型调用汇总，包括工具调用前�
 
 `success` 为 `false` 时应显示失败状态，不要根据结果是否包含某个单词判断成败。执行确认被取消、超时或回复格式异常时，也会返回 `success: false`。需要用户确认的工具，其耗时包含等待回答的时间和确认后的执行时间；普通表单追问的耗时包含等待用户回答的时间。
 
-普通工具调用的参数统一按原始字段处理，包括可能出现的 `execution_title`、`execution_description`；不要把这两个字段单独提取成工具执行卡片的标题或说明。是否需要显示确认界面，以收到 `question` 且 `type="confirm"` 为准，不能仅凭参数名称判断。
+普通工具调用按原始参数展示。收到 `execution_confirmation` 时，使用该事件正文展示确认卡片。
 
 **`send_file`、`ask_user_question` 的成功调用也会出现在 `tool_call_result` 中**：文件结果为 `文件已发送：<路径>`，追问结果为用户回答或超时默认答案。展示文件和问题表单时请使用专属事件，避免重复处理。
 
@@ -385,6 +386,7 @@ thinking → ... → thinking_end
 assistant → ... → assistant_end       （可选的中间说明）
 tool_call
   ├─ question → 等待回答              （可选）
+  ├─ execution_confirmation → 等待确认 （可选）
   └─ send_file                        （可选）
 tool_call_result                     （每条结果一个事件，可能连续出现多次）
 assistant → ... → assistant_end       （后续回复）
@@ -392,82 +394,51 @@ token_usage
 EOF                                  （本轮连接关闭）
 ```
 
-一轮可能多次循环「模型 → 工具 → 模型」。`assistant_end`、`question`、`send_file` 都不代表整轮结束。
+一轮可能多次循环「模型 → 工具 → 模型」。收到 `assistant_end`、`question`、`execution_confirmation` 或 `send_file` 后继续读取事件。
 
 **以 SSE 正常 EOF 作为本轮完成信号**，并在 EOF 时兜底结束尚未收到 `*_end` 的展示段。常规对话末尾有 `token_usage`，但纯命令可能没有；网络或解析异常造成的中断应单独处理，见第 7.2 节。
 
 ---
 
-## 5. `question`：表单追问与执行确认
+## 5. 表单追问与执行确认
 
-当 Agent 缺少关键信息时，可能调用 `ask_user_question`；某些工具执行前也可能需要用户确认。两者都会在 `/chat` 流上产生 `question` 事件，随后等待回答；**不要关闭原 SSE 或重新发送聊天请求**。
+Agent 通过 `question` 事件发出表单，通过 `execution_confirmation` 事件请求执行确认。提交回答时保持原 `/chat` SSE 连接打开。
 
-### 5.1 `question.context` 结构
+### 5.1 事件正文
 
-`context` 是 JSON 字符串，解析后根据 `type` 区分 `form` 和 `confirm`；普通表单省略 `type` 时按 `form` 处理。
+两类事件的 `context` 都是 JSON 字符串。客户端根据 `event` 选择对应界面。
 
-#### 表单追问 `type="form"`
+#### 表单追问 `question`
 
 ```json
 {
-  "type": "form",
-  "title": "部署参数确认",
-  "subtitle": "您有300秒时间填写表单",
-  "submit_label": "确认并继续",
-  "fields": [
+  "questions": [
     {
-      "type": "input",
-      "name": "service_name",
-      "label": "服务名称",
-      "placeholder": "例如 order-api",
-      "default_value": "order-api"
-    },
-    {
-      "type": "select",
-      "name": "environment",
-      "label": "部署环境",
+      "question": "本次部署使用哪个环境？",
+      "header": "部署环境",
+      "multiSelect": false,
       "options": [
-        {"label": "测试环境", "value": "test"},
-        {"label": "生产环境", "value": "prod"}
+        {"label": "测试环境", "description": "先验证配置和发布流程"},
+        {"label": "生产环境", "description": "发布到生产服务"}
       ]
-    },
-    {
-      "type": "multi_select",
-      "name": "regions",
-      "label": "部署区域",
-      "options": [
-        {"label": "上海", "value": "cn-shanghai"},
-        {"label": "北京", "value": "cn-beijing"}
-      ]
-    },
-    {"type": "date", "name": "release_date", "label": "发布日期"},
-    {"type": "datetime", "name": "change_window", "label": "变更时间"}
+    }
   ]
 }
 ```
 
 | 键 | 说明 |
 | --- | --- |
-| `type` | 固定为 `"form"` |
-| `title` | 表单标题，默认 `"需要补充信息"` |
-| `subtitle` | 副标题，服务端在原副标题后追加 `"您有300秒时间填写表单"`，不是实时倒计时 |
-| `submit_label` | 提交按钮文案，默认 `"提交"` |
-| `fields[].type` | `input` 文本 / `select` 单选 / `multi_select` 多选 / `date` 日期 / `datetime` 日期时间 |
-| `fields[].name` | 字段名，匹配 `^[a-z][a-z0-9_]*$`，表单内唯一；提交时作为 key |
-| `fields[].label` | 展示名称 |
-| `fields[].placeholder` | 占位提示，可为 `null` |
-| `fields[].default_value` | 仅文本字段具有，默认 `""` |
-| `fields[].options` | 单选或多选字段的 `{label, value}` 列表；提交时使用 `value` |
+| `questions` | 1 到 4 道题。每项包含题干 `question`、最多 12 字符的短标签 `header`、2 到 4 个 `options` 和 `multiSelect` |
+| `questions[].options` | 每个选项包含 `label` 和 `description`，提交答案时使用 `label` |
+| `questions[].multiSelect` | `true` 允许多选，默认 `false` |
 
-`ask_user_question` 会在模型给出的字段后追加一个可选的“补充说明”文本框，默认名为
-`user_customization_input`；发生字段名冲突时自动添加数字后缀。应使用实际收到的 `fields[].name` 提交答案。
-自行处理空 `fields` 的通用表单时，可收集自由文本。
+Web 每页展示一道题，可返回修改或跳过，最后一页统一提交。飞书按顺序展示所有题目，用分割线分隔。
+两端都在每道题下提供选填的「其他补充…」输入框。只填文字时，用该文字作为该题的答案。
 
-#### 执行确认 `type="confirm"`
+#### 执行确认 `execution_confirmation`
 
 ```json
 {
-  "type": "confirm",
   "title": "删除 test 文件夹",
   "description": "删除前请确认 test 中没有需要保留的文件。",
   "tool_call_id": "call-1",
@@ -477,33 +448,27 @@ EOF                                  （本轮连接关闭）
 }
 ```
 
+以下字段都必填。
+
 | 键 | 说明 |
 | --- | --- |
-| `title` | 确认标题，执行确认默认 `"执行确认"` |
+| `title` | 确认标题，未指定文案时由 Agent 填入「执行确认」 |
 | `description` | 本次待执行操作的说明 |
 | `tool_call_id` | 对应 `tool_call` 的调用 ID，用于关联后续结果 |
-| `tool_name`、`arguments` | 待执行的工具名和实际参数；确认文案字段不放在这里 |
+| `tool_name`、`arguments` | 待执行的工具名和实际参数。工具无参数时 `arguments` 为 `{}` |
 | `timeout_seconds` | 等待确认的秒数，当前执行确认是 300 秒 |
 
-客户端显示“确认”和“取消”两个操作，通过第 5.2 节的 `answer` 表单字段提交以下 JSON 字符串之一：
-
-```json
-{"decision":"confirm"}
-```
-
-```json
-{"decision":"cancel"}
-```
+客户端显示“确认”和“取消”两个操作，通过第 5.2 节的 `answer` 表单字段分别提交纯文本 `confirm` 和 `cancel`。
 
 确认卡片使用本事件的 `title`、`description` 展示确认文案；普通工具调用仍按原始参数展示。
 确认后工具才会执行，取消后不会执行。后续通过具有相同 `tool_call_id` 的 `tool_call_result` 更新完成或失败状态。
 
-### 5.2 提交回答 `POST /answer_question`
+### 5.2 提交回答 `POST /answer`
 
 回答与聊天使用两条独立 HTTP 请求：
 
 ```http
-POST /answer_question
+POST /answer
 Authorization: Bearer <new-token>
 x-session-id: <与 /chat 相同的会话 ID>
 Content-Type: application/x-www-form-urlencoded
@@ -515,22 +480,14 @@ answer=<回答内容>
 | --- | --- |
 | JWT `sub` | 必须与原 `/chat` 相同，答题时使用新 Token |
 | `x-session-id` | 必须与正在等待的 `/chat` 相同 |
-| `answer` | 必填表单字符串；`form` 推荐为以字段 `name` 为键的 JSON 文本，也接受自由文本；`confirm` 使用上述 `decision` JSON |
+| `answer` | 必填表单字符串。回复 `question` 时填写 Markdown，回复 `execution_confirmation` 时填写 `confirm` 或 `cancel` |
 
-表单追问的推荐答案格式：
+表单回答以 Markdown 无序列表提交。题目使用事件中的题干，多选答案以逗号分隔。
 
-```json
-{
-  "service_name": "order-api",
-  "environment": "prod",
-  "regions": ["cn-shanghai", "cn-beijing"],
-  "release_date": "2026-11-05",
-  "change_window": "2026-11-05 22:00:00",
-  "user_customization": "其他补充说明"
-}
+```markdown
+- 本次部署使用哪个环境？ → 测试环境
+- 需要部署到哪些区域？ → 上海, 北京（补充：先发布上海）
 ```
-
-单选提交一个 `value` 字符串，多选提交 `value` 字符串数组；日期、日期时间建议使用 `YYYY-MM-DD`、`YYYY-MM-DD HH:mm:ss`。可附加 `user_customization` 等自定义 key。
 
 成功响应（HTTP `200`）：
 
@@ -550,12 +507,12 @@ Agent 被唤醒，原 `/chat` SSE 继续推送。找不到等待事件时同样�
 
 等待时间为 **300 秒**，接入方应在 5 分钟内提交，并及时关闭过期表单：
 
-- `form` 超时后以 `User timeout answering the question` 作为默认答案继续执行。
-- `confirm` 取消、超时或回复格式异常时，待确认工具不会执行，随后返回 `success: false` 的工具结果；结果分别说明用户取消、确认超时或回复格式异常。
+- 表单追问超时后以 `User timeout answering the question` 作为默认答案继续处理。
+- 执行确认取消、超时或回复格式异常时，Agent 跳过待确认工具，并通过 `success: false` 的工具结果说明原因。
 
 这些情况不会自行关闭原 SSE 流，Agent 可以继续处理后续任务。`Answer received` 仅表示答案已送达，不代表工具执行成功；执行状态以 `tool_call_result.success` 为准。
 
-生产接入中，后端收到 `question` 后，可将表单和业务会话标识通过 WebSocket/SSE 转发给前端；前端向接入后端提交答案，再由后端使用相同的 `sub + session_id` 调用 `/answer_question`。负责消费原 `/chat` 的任务必须保持存活。
+生产接入中，后端收到 `question` 后，可将表单和业务会话标识通过 WebSocket/SSE 转发给前端；前端向接入后端提交答案，再由后端使用相同的 `sub + session_id` 调用 `/answer`。负责消费原 `/chat` 的任务必须保持存活。
 
 ---
 
@@ -630,7 +587,7 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 | 同一通道的上一轮 `/chat` 结束后发下一条消息 | 正常，沿用该用户、会话的流式历史 |
 | 同一用户换新会话 ID 或换通道 | 隔离流式历史，文件工作区与记忆仍共享 |
 | 不同用户使用相同会话 ID | 按用户隔离 |
-| `x-session-id` 缺失、空值或非规范 UUIDv7 | 返回 `422`（仅 `/chat`、`/chat/status`、`/chat/stop`、`/answer_question`；`/chat_sync` 不需要该头） |
+| `x-session-id` 缺失、空值或非规范 UUIDv7 | 返回 `422`（仅 `/chat`、`/chat/status`、`/chat/stop`、`/answer`；`/chat_sync` 不需要该头） |
 
 请以响应结束作为释放本地会话队列的时机；收到 `token_usage` 后继续读取至 EOF，再发送下一轮。
 
@@ -698,14 +655,14 @@ curl -N --fail-with-body -X POST "$BASE/chat" \
   -F 'session_metadata={"sender_id":"u-123"}'
 ```
 
-如果出现 `question`，保持上面的连接打开，在另一个终端执行同样的变量与 `get_token` 定义后提交答案（字段名应以实际问题为准）：
+收到 `question` 后保持原连接打开，在另一个终端使用同样的变量及 `get_token` 定义，按实际题干提交答案。
 
 ```bash
 TOKEN=$(get_token)
-curl -sS --fail-with-body -X POST "$BASE/answer_question" \
+curl -sS --fail-with-body -X POST "$BASE/answer" \
   -H "Authorization: Bearer $TOKEN" \
   -H "x-session-id: $SESSION_ID" \
-  --data-urlencode 'answer={"service_name":"order-api","environment":"prod","regions":["cn-shanghai"]}'
+  --data-urlencode 'answer=- 本次部署使用哪个环境？ → 测试环境'
 ```
 
 如果出现 `send_file`，使用事件中的实际路径下载：
@@ -766,88 +723,59 @@ async def async_input(prompt: str) -> str:
     return (await asyncio.to_thread(input, prompt)).strip()
 
 
-async def collect_question_answer(question: dict[str, Any]) -> dict[str, Any]:
-    """区分执行确认与表单追问，并组装答案对象。"""
-    print(f"\n[{question.get('title', '需要补充信息')}]")
-    question_type = question.get("type", "form")
-    if question_type == "confirm":
-        if description := question.get("description"):
-            print(description)
-        if tool_name := question.get("tool_name"):
-            print(f"工具：{tool_name}")
-            print(json.dumps(question.get("arguments"), ensure_ascii=False, indent=2))
+async def collect_question_answer(form: dict[str, Any]) -> str:
+    lines = []
+    for question in form["questions"]:
+        print(f"\n{question['question']}")
+        options = question["options"]
+        for index, option in enumerate(options, start=1):
+            print(f"  {index}. {option['label']}（{option['description']}）")
         while True:
-            decision = (await async_input("确认执行？输入 confirm 或 cancel: ")).lower()
-            if decision in {"confirm", "cancel"}:
-                return {"decision": decision}
-            print("请输入 confirm 或 cancel。")
-    if question_type != "form":
-        raise ValueError(f"不支持的问题类型：{question_type}")
-    if subtitle := question.get("subtitle"):
-        print(subtitle)
-
-    answer: dict[str, Any] = {}
-    fields = question.get("fields", [])
-    if not fields:
-        return {"user_customization": await async_input("请输入回答: ")}
-
-    for field in fields:
-        field_type = field["type"]
-        name = field["name"]
-        label = field["label"]
-        placeholder = field.get("placeholder")
-        default_value = field.get("default_value", "")
-        hint = f"（{placeholder}）" if placeholder else ""
-
-        if field_type in {"select", "multi_select"}:
-            options = field.get("options", [])
-            print(f"\n{label}{hint}")
-            for index, option in enumerate(options, start=1):
-                print(f"  {index}. {option['label']} [{option['value']}]")
-
-            while True:
-                suffix = "，多个选项用逗号分隔" if field_type == "multi_select" else ""
-                raw = await async_input(f"请选择序号{suffix}: ")
-                try:
-                    indexes = [int(item.strip()) for item in raw.split(",")]
-                    if field_type == "select" and len(indexes) != 1:
-                        raise ValueError
-                    if not indexes or any(index < 1 or index > len(options) for index in indexes):
-                        raise ValueError
-                except ValueError:
-                    print("输入无效，请重新选择。")
-                    continue
-
-                values = [options[index - 1]["value"] for index in indexes]
-                answer[name] = values if field_type == "multi_select" else values[0]
-                break
-            continue
-
-        prompt = f"{label}{hint}"
-        if default_value:
-            prompt += f" [默认：{default_value}]"
-        if field_type == "date":
-            prompt += " [格式：YYYY-MM-DD]"
-        elif field_type == "datetime":
-            prompt += " [格式：YYYY-MM-DD HH:mm:ss]"
-
-        value = await async_input(f"{prompt}: ")
-        answer[name] = value or default_value
-
-    return answer
+            hint = "，多选用逗号分隔" if question.get("multiSelect") else ""
+            raw = await async_input(f"请选择序号{hint}，留空跳过: ")
+            try:
+                indexes = [int(item.strip()) for item in raw.split(",")] if raw else []
+                if any(index < 1 or index > len(options) for index in indexes):
+                    raise ValueError
+                if len(indexes) > 1 and not question.get("multiSelect"):
+                    raise ValueError
+            except ValueError:
+                print("输入无效，请重新选择。")
+                continue
+            break
+        choice = ", ".join(options[index - 1]["label"] for index in indexes)
+        supplement = await async_input("其他补充（选填）: ")
+        answer = f"{choice}（补充：{supplement}）" if choice and supplement else choice or supplement
+        if answer:
+            lines.append(f"- {question['question']} → {answer}")
+    return "\n".join(lines) or "用户未填写答案。"
 
 
-async def submit_answer(answer: dict[str, Any]) -> None:
+async def collect_execution_confirmation(prompt: dict[str, Any]) -> str:
+    print(f"\n[{prompt.get('title', '执行确认')}]")
+    if description := prompt.get("description"):
+        print(description)
+    if tool_name := prompt.get("tool_name"):
+        print(f"工具：{tool_name}")
+        print(json.dumps(prompt.get("arguments"), ensure_ascii=False, indent=2))
+    while True:
+        decision = (await async_input("确认执行？输入 confirm 或 cancel: ")).lower()
+        if decision in {"confirm", "cancel"}:
+            return decision
+        print("请输入 confirm 或 cancel。")
+
+
+async def submit_answer(answer: str) -> None:
     """使用新 JWT 和相同的用户、会话标识回答当前追问。"""
     headers = {
         "Authorization": f"Bearer {create_token()}",
         "x-session-id": SESSION_ID,
     }
-    data = {"answer": json.dumps(answer, ensure_ascii=False)}
+    data = {"answer": answer}
 
     async with httpx.AsyncClient(timeout=30) as client:
         response = await client.post(
-            f"{BASE_URL}/answer_question",
+            f"{BASE_URL}/answer",
             headers=headers,
             data=data,
         )
@@ -860,7 +788,7 @@ async def submit_answer(answer: dict[str, Any]) -> None:
 
 
 async def run_chat(text: str) -> str:
-    """发起聊天；遇到 question 时回答，然后继续消费原 SSE。"""
+    """发起聊天，在原 SSE 流打开时提交表单回答或执行决策。"""
     headers = {
         "Authorization": f"Bearer {create_token()}",
         "x-session-id": SESSION_ID,
@@ -900,6 +828,8 @@ async def run_chat(text: str) -> str:
                     answer = await collect_question_answer(question)
                     # submit_answer 会新建 HTTP 连接；此时 /chat SSE 仍保持打开。
                     await submit_answer(answer)
+                elif event_type == "execution_confirmation":
+                    await submit_answer(await collect_execution_confirmation(json.loads(context)))
                 elif event_type == "send_file":
                     print(f"\n[文件] {context}")
                 elif event_type == "command":
@@ -938,7 +868,7 @@ export XPEECH_JWT_KID="web_client"
 python xpeech_question_demo.py
 ```
 
-生产环境通常不会在 Xpeech 接入进程中直接等待终端输入。更常见的流程是：接入后端收到 `question` 事件后，将 `context` 和自己的会话标识通过 WebSocket/SSE 转发给前端；前端提交表单到接入后端；接入后端再用已保存的 `user_id + session_id` 调用 Xpeech `/answer_question`。整个过程中，负责消费 `/chat` 的任务必须继续存活，不能提前关闭 SSE。
+生产环境通常不会在 Xpeech 接入进程中直接等待终端输入。更常见的流程是：接入后端收到 `question` 事件后，将 `context` 和自己的会话标识通过 WebSocket/SSE 转发给前端；前端提交表单到接入后端；接入后端再用已保存的 `user_id + session_id` 调用 Xpeech `/answer`。整个过程中，负责消费 `/chat` 的任务必须继续存活，不能提前关闭 SSE。
 
 ---
 
@@ -958,7 +888,7 @@ python xpeech_question_demo.py
 | POST | `/token` | HTTP Basic 通道名与通道密钥 | 表单 `username` 指定用户，换取短期 JWT |
 | POST | `/chat` | 通道 JWT，含用户 `sub` | 发送消息并返回 SSE 事件流 |
 | POST | `/chat_sync` | 通道 JWT，含用户 `sub` | 非交互执行，一次性返回合并后的事件列表；服务端生成独立会话，不需要 `x-session-id`，不占会话并发锁 |
-| POST | `/answer_question` | 通道 JWT，含同一用户 `sub` | 提交当前会话的追问答案 |
+| POST | `/answer` | 通道 JWT，含同一用户 `sub` | 提交追问答案或执行决策 |
 | POST | `/chat/stop` | 通道 JWT，含同一用户 `sub` | 停止指定会话的 SSE 生成，回收大模型并发名额 |
 | GET | `/chat/status` | 通道 JWT，含同一用户 `sub` | 查询指定会话是否仍被请求占用 |
 | GET | `/files?path=...` | 通道 JWT，含同一用户 `sub` | 下载用户工作区文件 |

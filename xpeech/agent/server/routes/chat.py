@@ -1,4 +1,4 @@
-"""User-bound chat and question-answer endpoints."""
+"""User-bound chat and interaction answer endpoints."""
 
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Annotated, Any
@@ -8,7 +8,7 @@ from fastapi.sse import EventSourceResponse
 
 from ....utils.channel_jwt import UserJWTAuth
 from ...execute import execute_chat, execute_chat_stream
-from ...loop import AgentLoop, QuestionEvent
+from ...loop import AgentLoop, PendingAnswer
 from ..auth import require_user_jwt
 from ..chat_streams import CHAT_STREAMS
 from ..dependencies import (
@@ -47,19 +47,20 @@ async def stop_chat(
     return {"stopped": await CHAT_STREAMS.stop(user_id, session_id)}
 
 
-@router.post("/answer_question")
-async def answer_question(
+# Preserve the OpenAPI operation ID used by existing clients.
+@router.post("/answer", operation_id="answer_question_answer_post")
+async def submit_answer(
     user_id: Annotated[str, Depends(authenticated_user_id)],
     session_id: Annotated[str, Depends(session_id_header)],
-    answer: Annotated[str, Form(description="回答内容")],
+    answer: Annotated[str, Form(description="表单回答的 Markdown 原文，或执行确认的纯文本 confirm / cancel")],
 ):
-    """提交用户答案并唤醒正在等待的 Agent 循环。"""
-    question_event: QuestionEvent | None = AgentLoop.SESSION_QUESTION_EVENT.get(
+    """提交用户答复并唤醒正在等待的 Agent 循环。"""
+    pending_answer: PendingAnswer | None = AgentLoop.PENDING_ANSWERS.get(
         (user_id, session_id)
     )
-    if question_event is not None:
-        question_event.answer = answer
-        question_event.event.set()
+    if pending_answer is not None:
+        pending_answer.answer = answer
+        pending_answer.event.set()
         return {"message": "Answer received"}
     return {"message": "Question event not found"}
 

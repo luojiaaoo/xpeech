@@ -12,7 +12,7 @@ from xpeech.agent.loop import AgentLoop
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
-from xpeech.agent.tools.execution_request import ExecutionConfirmation, ExecutionDecision, build_execution_request_tool
+from xpeech.agent.tools.execution_request import ExecutionConfirmationParam, ExecutionDecision, build_execution_request_tool
 from xpeech.provider.schema import ToolCallRequest
 from xpeech.subapp.channel.feishu import conversation as conversation_module
 from xpeech.subapp.channel.feishu import delivery, tools
@@ -333,9 +333,10 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
             {"tool_call_id": "b", "name": "shell", "arguments": {"command": "B"}},
         ])
         for call_id in ["b", "a"]:
-            yield tool_event(ChatEventType.QUESTION, {
-                "type": "confirm", "title": f"确认 {call_id}", "description": "执行命令",
+            yield tool_event(ChatEventType.EXECUTION_CONFIRMATION, {
+                "title": f"确认 {call_id}", "description": "执行命令",
                 "tool_call_id": call_id, "tool_name": "shell",
+                "arguments": {"command": call_id.upper()}, "timeout_seconds": 300,
             })
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
             "tool_call_id": "b", "name": "shell", "result": "RuntimeError: B failed", "success": False, "duration_seconds": 0,
@@ -357,11 +358,11 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
     for update in updates:
         buttons = update.args[1]["body"]["elements"][-1]["columns"]
         assert all(column["elements"][0]["disabled"] for column in buttons)
-    assert bridge.questions.question_cards == {}
+    assert bridge.interactions.interaction_cards == {}
     for call, call_id in zip(channel.send.await_args_list, ["b", "a"], strict=True):
         card = call.args[1]["card"]
         button = card["body"]["elements"][-1]["columns"][0]["elements"][0]
-        assert button["behaviors"][0]["value"]["type"] == "confirm"
+        assert button["behaviors"][0]["value"]["decision"] == "confirm"
         assert button["behaviors"][0]["value"]["tool_call_id"] == call_id
 
 
@@ -566,7 +567,7 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
     monkeypatch.setattr(shell_module.sandbox, "SandboxExecutor", lambda *_args, **_kwargs: sandbox)
     shell = build_execution_request_tool(
         shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-        ExecutionConfirmation(callback=lambda _: ExecutionDecision.ALLOW),
+        ExecutionConfirmationParam(callback=lambda _: ExecutionDecision.ALLOW),
     )
     calls = [
         ToolCallRequest(id=call_id, name="shell", arguments={

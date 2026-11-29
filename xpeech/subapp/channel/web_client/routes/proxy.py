@@ -39,7 +39,7 @@ from ...helper import (
     open_chat_stream,
     proxy_get,
 )
-from ..backend import chat_status, open_chat_sync, stop_chat, submit_question
+from ..backend import chat_status, open_chat_sync, stop_chat, submit_answer
 from ..dao import User
 from ..history import JsonlEventHistoryRepository
 
@@ -372,13 +372,13 @@ def create_proxy_router(
             except RuntimeError:
                 pass
 
-    @router.post("/answer_question")
+    @router.post("/answer")
     async def proxy_answer(
         answer: Annotated[str, Form()],
         session_id: ChatSessionId,
         backend_auth: RequestBackendAuth,
     ):
-        upstream = await submit_question(
+        upstream = await submit_answer(
             backend_auth,
             answer,
             backend_url,

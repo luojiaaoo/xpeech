@@ -162,6 +162,7 @@ export type ChatEventType =
   | 'command'
   | 'send_file'
   | 'question'
+  | 'execution_confirmation'
   | 'token_usage'
   | 'error';
 
@@ -191,13 +192,13 @@ export type ToolCallInfo = {
 export interface ChatMessage {
   key: string;
   turnId: string;
-  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'command' | 'file' | 'question' | 'summary' | 'error';
+  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'command' | 'file' | 'question' | 'execution_confirmation' | 'summary' | 'error';
   content: string;
   streaming?: boolean;
   tokenUsage?: string;
   toolCall?: ToolCallInfo;
   historical?: boolean;
-  questionToolId?: string;
+  confirmationToolId?: string;
 }
 export type ChatCommandChoice = { name: string; description: string; sandbox_filepath?: string };
 export type ChatCommandCatalog = { commands: ChatCommandChoice[]; skills: ChatCommandChoice[] };

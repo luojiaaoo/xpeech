@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 
+from ...utils.answer import QuestionForm
+
 
 class InteractionRequest:
     """需要 Agent 主循环介入的工具返回值基类。
@@ -26,6 +28,6 @@ class SendFileRequest(InteractionRequest):
 
 @dataclass(frozen=True)
 class QuestionRequest(InteractionRequest):
-    """请求向用户展示表单并等待回答，question 为完整表单 JSON 字符串。"""
+    """展示表单并等待用户回答。"""
 
-    question: str
+    question: QuestionForm

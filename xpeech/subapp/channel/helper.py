@@ -13,6 +13,7 @@ from asyncer import asyncify
 from httpx_sse import EventSource
 from yarl import URL
 
+from ...utils.answer import QuestionForm
 from ...utils.channel_jwt import UserTokenParams, create_token
 
 
@@ -147,18 +148,37 @@ async def _iter_sse_payloads(response: httpx.Response) -> AsyncGenerator[dict[st
                 yield payload
 
 
-async def submit_question(
+def format_form_answer(form: QuestionForm, values: dict[str, Any]) -> str:
+    """按表单顺序将已填写的答案组织成 Markdown 无序列表。"""
+    lines = []
+    for index, question in enumerate(form.questions, start=1):
+        choice = values.get(f"question_{index}")
+        supplement = values.get(f"question_{index}_supplement")
+        labels = {
+            f"option{index}_{option_index}": option.label
+            for option_index, option in enumerate(question.options, start=1)
+        }
+        selected = choice if isinstance(choice, list) else [choice]
+        answer = ", ".join(labels[key] for key in selected if isinstance(key, str) and key in labels)
+        if isinstance(supplement, str) and supplement.strip():
+            answer = f"{answer}（补充：{supplement}）" if answer else supplement
+        if answer:
+            item = f"{question.question} → {answer}"
+            lines.append("- " + "\n  ".join(item.splitlines()))
+    return "\n".join(lines) or "用户未填写答案。"
+
+
+async def submit_answer(
     user_id: str,
-    result: Any,
+    answer: str,
     chat_url: str,
     channel: str,
     *,
     session_id: str,
 ) -> httpx.Response:
-    """Submit a question answer and return the backend response without changing its status."""
+    """Submit an interaction answer and return the backend response without changing its status."""
 
-    answer_url = str(URL(chat_url) / "answer_question")
-    answer = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
+    answer_url = str(URL(chat_url) / "answer")
     async with httpx.AsyncClient(timeout=30) as client:
         return await client.post(
             answer_url,
@@ -167,15 +187,15 @@ async def submit_question(
         )
 
 
-async def notify_question(
+async def deliver_answer(
     user_id: str,
-    result: Any,
+    answer: str,
     chat_url: str,
     channel: str,
     *,
     session_id: str,
 ) -> None:
-    response = await submit_question(user_id, result, chat_url, channel, session_id=session_id)
+    response = await submit_answer(user_id, answer, chat_url, channel, session_id=session_id)
     response.raise_for_status()
 
 

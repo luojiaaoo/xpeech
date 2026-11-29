@@ -382,53 +382,116 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 .chat-command-suggestions-hint { padding: 7px 12px; border-top: 1px solid #f0f0f0; color: #8a8f9b; font-size: 11px; }
 .sender-footer { display: flex; min-height: 24px; margin-top: 4px; align-items: center; justify-content: center; gap: 8px; }
 .sender-footer .sender-tip { min-width: 0; font-size: 11px; text-align: left; }
-.question-form { width: 400px; max-width: 100%; padding: 12px; background: #f7f9fc; border-radius: 8px; }
-.question-form > h5.ant-typography { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 6px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
-.question-title-icon { flex: 0 0 auto; margin-top: 3px; }
-.question-form > h5.ant-typography > span:last-child { min-width: 0; }
-.question-form > .ant-typography { margin-bottom: 10px; font-size: 13px; line-height: 1.6; }
-.question-form .ant-form-item { margin-bottom: 12px; }
-.question-form .ant-form-item-label { padding-bottom: 4px; }
-.question-form .ant-form-item-label > label,
-.question-form .ant-input,
-.question-form .ant-select,
-.question-form .ant-picker-input > input,
-.question-form .ant-btn { font-size: 13px; }
+.interaction-card { width: 400px; max-width: 100%; padding: 12px; background: #f7f9fc; border-radius: 8px; }
+.interaction-card > h5.ant-typography { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 6px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.execution-confirmation-title-icon { flex: 0 0 auto; margin-top: 3px; }
+.interaction-card > h5.ant-typography > span:last-child { min-width: 0; }
+.interaction-card > .ant-typography { margin-bottom: 10px; font-size: 13px; line-height: 1.6; }
+.interaction-card .ant-btn { font-size: 13px; }
+.chat-question .ant-bubble-body { flex: 0 1 900px; max-width: 100%; }
+.chat-question .ant-bubble-content { width: 100%; max-width: 100%; padding: 0; }
+.question-pages {
+  width: 100%;
+  padding: 4px 7px 6px;
+  border: 1px solid #e7e9ee;
+  border-radius: 16px;
+  background: #fff;
+  color: #20242b;
+  font-size: 14px;
+}
+.question-pages-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 0 3px 5px 9px;
+}
+.question-pages-prompt { min-width: 0; padding-block: 5px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
+.question-pages-mode { margin-inline-start: 8px; color: #626b78; font-size: 12px; font-weight: 400; }
+.question-pages-nav { display: flex; flex: 0 0 auto; align-items: center; gap: 3px; }
+.question-pages-count { min-width: 28px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; }
+.question-pages button { font: inherit; cursor: pointer; }
+.question-pages-nav button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+}
+.question-pages-nav button:hover:not(:disabled) { background: #f0f2f5; }
+.question-pages-nav button:disabled { color: #a9afb8; cursor: default; }
+.question-pages-option,
+.question-pages-supplement {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 39px;
+  padding: 6px 9px;
+  border: 0;
+  border-bottom: 1px solid #eef0f3;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+}
+.question-pages-option:hover:not(:disabled),
+.question-pages-option:focus-visible,
+.question-pages-option[aria-pressed="true"] { border-radius: 9px; background: #f0f2f5; }
+.question-pages-option:disabled { cursor: default; }
+.question-pages-index {
+  display: grid;
+  flex: 0 0 24px;
+  place-items: center;
+  height: 24px;
+  border-radius: 7px;
+  background: #f1f2f4;
+  color: #404754;
+  font-size: 12px;
+}
+.question-pages-option:hover:not(:disabled) .question-pages-index,
+.question-pages-option[aria-pressed="true"] .question-pages-index { background: #fff; }
+.question-pages-option-text { display: grid; flex: 1; min-width: 0; gap: 1px; line-height: 1.35; overflow-wrap: anywhere; }
+.question-pages-option-description { color: #697383; font-size: 12px; }
+.question-pages-indicator { flex: 0 0 auto; color: #255bd1; }
+.question-pages-arrow { flex: 0 0 auto; color: #626b78; opacity: 0; }
+.question-pages-option:hover .question-pages-arrow,
+.question-pages-option:focus-visible .question-pages-arrow { opacity: 1; }
+.question-pages-supplement input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.question-pages-supplement input::placeholder { color: #697383; }
+.question-pages-supplement:focus-within { border-bottom-color: #6d8fe1; }
+.question-pages button:focus-visible { outline: 2px solid #6d8fe1; outline-offset: -2px; }
+.question-pages-footer { display: flex; justify-content: flex-end; align-items: center; min-height: 41px; padding-top: 7px; }
+.question-pages button.question-pages-skip,
+.question-pages button.question-pages-send {
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #f0f2f5;
+  color: inherit;
+  font-size: 13px;
+}
+.question-pages button.question-pages-send { padding: 0; background: #252c38; color: #fff; }
+.question-pages button.question-pages-send:disabled { opacity: .55; cursor: default; }
+.question-pages-status { padding-inline: 6px; color: #697383; font-size: 12px; }
 .full-width { width: 100%; }
-/* Popup viewports are relative to the iframe, including when portaled to body. */
-.question-date-picker-popup { max-width: calc(100vw - 16px); }
-.question-date-picker-popup .ant-picker-panel-container {
-  max-width: 100%;
-  max-height: calc(100vh - 16px);
-  max-height: calc(100dvh - 16px);
-  overflow: auto;
-}
-.question-date-picker-popup .ant-picker-footer {
-  position: sticky;
-  z-index: 1;
-  bottom: 0;
-  background: var(--ant-color-bg-elevated, #fff);
-}
-@media (max-width: 575px) {
-  .question-date-picker-popup .ant-picker-panel-layout,
-  .question-date-picker-popup .ant-picker-datetime-panel {
-    flex-direction: column;
-  }
-  .question-date-picker-popup .ant-picker-date-panel,
-  .question-date-picker-popup .ant-picker-year-panel,
-  .question-date-picker-popup .ant-picker-month-panel,
-  .question-date-picker-popup .ant-picker-decade-panel {
-    width: min(280px, calc(100vw - 16px));
-  }
-  .question-date-picker-popup .ant-picker-datetime-panel .ant-picker-time-panel {
-    border-inline-start: 0;
-    border-top: 1px solid #f0f0f0;
-  }
-  .question-date-picker-popup .ant-picker-panel .ant-picker-time-panel .ant-picker-content {
-    height: min(144px, 25vh);
-    height: min(144px, 25dvh);
-  }
-}
 .admin-page { height: 100%; overflow: auto; padding: 32px; background: #f7f8fa; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
 .admin-page .ant-table-wrapper { background: #fff; padding: 8px 20px 20px; border-radius: 14px; border: 1px solid #e8e9ed; }
@@ -1390,19 +1453,19 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
   }
 }
 
-.question-confirm { display: flex; flex-direction: column; gap: 10px; border: 1px solid #dce5f0; }
-.question-confirm > h5.ant-typography { margin: 0; }
-.question-confirm .question-confirm-description { margin: 0; font-size: 13px; line-height: 1.6; }
-.question-execution-details { color: #667085; }
-.question-execution-details summary { width: fit-content; cursor: pointer; font-size: 12px; line-height: 1.6; }
-.question-tool-name { margin-top: 8px; font-family: monospace; font-size: 12px; }
-.question-execution-details pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; background: #eef2f7; font-size: 12px; line-height: 1.6; }
-.question-execution-details pre, .question-result { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow: auto; }
-.question-confirm .question-confirm-hint { margin: 0; font-size: 12px; line-height: 1.7; }
-.question-confirm-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 10px; border-top: 1px solid #dce5f0; }
-.question-confirm-actions .ant-btn { min-width: 56px; }
-.question-confirm-footer > .ant-typography { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.question-confirm-failed { background: #fff2f0; border-color: #ffccc7; }
-.question-confirm-failed .ant-typography, .question-result-error { color: #cf1322; }
-.question-confirm-succeeded { background: #f6ffed; border-color: #b7eb8f; }
-.question-confirm-succeeded .ant-typography { color: #389e0d; }
+.execution-confirmation { display: flex; flex-direction: column; gap: 10px; border: 1px solid #dce5f0; }
+.execution-confirmation > h5.ant-typography { margin: 0; }
+.execution-confirmation .execution-confirmation-description { margin: 0; font-size: 13px; line-height: 1.6; }
+.execution-confirmation-details { color: #667085; }
+.execution-confirmation-details summary { width: fit-content; cursor: pointer; font-size: 12px; line-height: 1.6; }
+.execution-confirmation-tool-name { margin-top: 8px; font-family: monospace; font-size: 12px; }
+.execution-confirmation-details pre { margin: 6px 0 0; padding: 8px; border-radius: 6px; background: #eef2f7; font-size: 12px; line-height: 1.6; }
+.execution-confirmation-details pre, .execution-confirmation-result { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflow: auto; }
+.execution-confirmation .execution-confirmation-hint { margin: 0; font-size: 12px; line-height: 1.7; }
+.execution-confirmation-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 10px; border-top: 1px solid #dce5f0; }
+.execution-confirmation-actions .ant-btn { min-width: 56px; }
+.execution-confirmation-footer > .ant-typography { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.execution-confirmation-failed { background: #fff2f0; border-color: #ffccc7; }
+.execution-confirmation-failed .ant-typography, .execution-confirmation-result-error { color: #cf1322; }
+.execution-confirmation-succeeded { background: #f6ffed; border-color: #b7eb8f; }
+.execution-confirmation-succeeded .ant-typography { color: #389e0d; }

@@ -247,7 +247,7 @@ def test_kid_cannot_select_a_different_signing_key(source, kid):
     )
 
     response = TestClient(app).post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -265,7 +265,7 @@ def test_api_rejects_unknown_kid(headers):
     )
 
     response = TestClient(app).post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -285,7 +285,7 @@ def test_api_rejects_channel_token_without_kid(secret_key):
     )
 
     response = TestClient(app).post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -305,7 +305,7 @@ def test_api_accepts_each_configured_channel_jwt(channel, secret_key, session_id
     token = create_token(UserTokenParams(channel, user_id="test"))
 
     response = TestClient(app).post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={
             "Authorization": f"Bearer {token}",
@@ -336,7 +336,7 @@ def test_api_rejects_channel_tokens_with_missing_or_expired_exp(kid, secret_key,
     )
 
     response = TestClient(app).post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={
             "Authorization": f"Bearer {token}",
@@ -349,7 +349,7 @@ def test_api_rejects_channel_tokens_with_missing_or_expired_exp(kid, secret_key,
 def test_api_requires_jwt():
     client = TestClient(app)
 
-    api_response = client.post("/answer_question", data={"answer": "ok"}, headers={})
+    api_response = client.post("/answer", data={"answer": "ok"}, headers={})
 
     assert api_response.status_code == 401
     assert api_response.headers["www-authenticate"] == "Bearer"
@@ -363,7 +363,7 @@ def test_api_rejects_token_signed_with_another_key():
     )
 
     response = client.post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={
             "Authorization": f"Bearer {token}",
@@ -422,7 +422,7 @@ def test_token_endpoint_issues_channel_jwt_for_docs(channel):
     assert claims["sub"] == "test"
 
     api_response = client.post(
-        "/answer_question",
+        "/answer",
         data={"answer": "ok"},
         headers={
             "Authorization": f"Bearer {token}",
@@ -437,7 +437,7 @@ def test_token_endpoint_issues_channel_jwt_for_docs(channel):
     [
         ("POST", "/chat"),
         ("POST", "/chat_sync"),
-        ("POST", "/answer_question"),
+        ("POST", "/answer"),
         ("GET", "/files?path=result.txt"),
         ("GET", "/skills"),
         ("POST", "/skills/import"),

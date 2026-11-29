@@ -25,9 +25,18 @@ from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION
-from xpeech.agent.tools.interactions import ExecutionRequest, QuestionRequest
+from xpeech.agent.tools.ask_user_question import ask_user_question
+from xpeech.agent.tools.interactions import ExecutionRequest
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
+from xpeech.utils.answer import QuestionForm
+
+
+QUESTION_FORM = QuestionForm.model_validate({"questions": [{
+    "question": "是否继续？",
+    "header": "选择",
+    "options": [{"label": "继续", "description": "继续处理"}, {"label": "暂停", "description": "保持当前进度"}],
+}]})
 
 
 def response(*chunks):
@@ -75,9 +84,10 @@ async def saved_turn(agent, message):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirmation", [False, True])
 @pytest.mark.parametrize("insert_before_question", [False, True])
-async def test_inserted_chat_and_question_share_one_loop_and_record(
+async def test_inserted_chat_and_interaction_share_one_loop_and_record(
     turn, monkeypatch, confirmation, insert_before_question, make_openai_sdk_client,
 ):
+    interaction_event = "execution_confirmation" if confirmation else "question"
     agent, message = turn
     monkeypatch.setattr(loop_module, "build_user_prompt", build_user_prompt)
     monkeypatch.setattr(execute, "CHAT_GUARD", SessionChatGuard())
@@ -94,7 +104,7 @@ async def test_inserted_chat_and_question_share_one_loop_and_record(
     contexts, executions, emitted = [], [], []
 
     async def ask():
-        return ExecutionRequest() if confirmation else QuestionRequest(question='{"fields":[]}')
+        return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
 
     async def execute_confirmed():
         executions.append("executed")
@@ -127,7 +137,7 @@ async def test_inserted_chat_and_question_share_one_loop_and_record(
         ) as events:
             async for event in events:
                 emitted.append(event)
-                if event["event"] == "question":
+                if event["event"] == interaction_event:
                     question_received.set()
 
     owner = asyncio.create_task(consume())
@@ -151,7 +161,8 @@ async def test_inserted_chat_and_question_share_one_loop_and_record(
             show_question.set()
             await asyncio.wait_for(question_received.wait(), timeout=2)
             answer = await client.post(
-                "/answer_question", headers=headers, data={"answer": '{"decision":"confirm"}' if confirmation else "yes"},
+                "/answer", headers=headers,
+                data={"answer": "confirm" if confirmation else "- 是否继续？ → yes"},
             )
             assert answer.json() == {"message": "Answer received"}
         await asyncio.wait_for(owner, timeout=2)
@@ -163,14 +174,19 @@ async def test_inserted_chat_and_question_share_one_loop_and_record(
     assert len(contexts) == 2
     assert [msg["role"] for msg in contexts[1][-3:]] == ["assistant", "tool", "user"]
     assert contexts[1][-1]["content"][1]["text"] == "follow-up"
+    if not confirmation:
+        timing, answer = contexts[1][-2]["content"].split("\n\n", 1)
+        assert timing.startswith("【工具调用】发起时间：")
+        assert "；耗时：" in timing
+        assert answer == "- 是否继续？ → yes"
     agent.records.append.assert_awaited_once()
     record = agent.records.append.await_args.args[0]
     assert record.user_question == "hi"
     assert record.model_response == "answer"
-    assert [event["event"] for event in emitted].count("question") == 1
+    assert [event["event"] for event in emitted].count(interaction_event) == 1
     assert [event["event"] for event in emitted].count("tool_call_result") == 1
     assert executions == (["executed"] if confirmation else [])
-    assert (message.user_id, message.session_id) not in AgentLoop.SESSION_QUESTION_EVENT
+    assert (message.user_id, message.session_id) not in AgentLoop.PENDING_ANSWERS
 
 
 @pytest.mark.asyncio
@@ -628,7 +644,8 @@ async def test_interruption_persists_existing_context(turn, exit_kind):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("confirmation", [False, True])
 @pytest.mark.parametrize("exit_kind", ["close", "cancel"])
-async def test_closing_or_cancelling_question_clears_waiter_immediately(turn, confirmation, exit_kind):
+async def test_closing_or_cancelling_interaction_clears_waiter_immediately(turn, confirmation, exit_kind):
+    interaction_event = "execution_confirmation" if confirmation else "question"
     agent, message = turn
     executions = []
     sibling_started = asyncio.Event()
@@ -648,7 +665,7 @@ async def test_closing_or_cancelling_question_clears_waiter_immediately(turn, co
 
     async def ask():
         await sibling_started.wait()
-        return ExecutionRequest() if confirmation else QuestionRequest(question='{"fields":[]}')
+        return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
 
     ask.execution_function = execute
     agent.mapping_tool_call_funcs = {"ask": ask, "slow": slow}
@@ -666,19 +683,19 @@ async def test_closing_or_cancelling_question_clears_waiter_immediately(turn, co
     question_received = asyncio.Event()
     task = None
     other_key = (message.user_id, "018f0000-0000-7000-8000-000000000002")
-    other = loop_module.QuestionEvent(event=asyncio.Event())
-    AgentLoop.SESSION_QUESTION_EVENT[other_key] = other
+    other = loop_module.PendingAnswer(event=asyncio.Event())
+    AgentLoop.PENDING_ANSWERS[other_key] = other
     try:
         if exit_kind == "close":
             async for event in events:
-                if event["event"] == "question":
+                if event["event"] == interaction_event:
                     break
-            assert key in AgentLoop.SESSION_QUESTION_EVENT
+            assert key in AgentLoop.PENDING_ANSWERS
             await events.aclose()
         else:
             async def consume():
                 async for event in events:
-                    if event["event"] == "question":
+                    if event["event"] == interaction_event:
                         question_received.set()
 
             task = asyncio.create_task(consume())
@@ -687,14 +704,14 @@ async def test_closing_or_cancelling_question_clears_waiter_immediately(turn, co
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert key not in AgentLoop.SESSION_QUESTION_EVENT
-        assert AgentLoop.SESSION_QUESTION_EVENT[other_key] is other
+        assert key not in AgentLoop.PENDING_ANSWERS
+        assert AgentLoop.PENDING_ANSWERS[other_key] is other
         assert executions == []
         assert sibling_closed.is_set()
         assert (await saved_turn(agent, message))[0] == {"role": "user", "content": "hi"}
     finally:
-        AgentLoop.SESSION_QUESTION_EVENT.pop(key, None)
-        AgentLoop.SESSION_QUESTION_EVENT.pop(other_key, None)
+        AgentLoop.PENDING_ANSWERS.pop(key, None)
+        AgentLoop.PENDING_ANSWERS.pop(other_key, None)
         if task is not None:
             if not task.done():
                 task.cancel()

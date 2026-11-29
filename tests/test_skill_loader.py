@@ -148,7 +148,7 @@ def test_skill_content_is_frozen_after_creation():
     assert skill.body == "# Original"
 
 
-@pytest.mark.parametrize("skill_name", ["ask-user-question", "memory", "skill-creator"])
+@pytest.mark.parametrize("skill_name", ["memory", "skill-creator"])
 def test_internal_builtin_skills_are_marked(skill_name: str):
     skill_file = skill_module.BUILTIN_SKILLS_DIR / skill_name / "SKILL.md"
     skill = SkillInfo(source="builtin", sandbox_filepath=str(skill_file), content=skill_file.read_text(encoding="utf-8"))
@@ -159,14 +159,13 @@ def test_internal_builtin_skills_are_marked(skill_name: str):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("not_interactive", [False, True])
-async def test_context_filters_builtin_interactive_skill(tmp_path: Path, not_interactive: bool):
+async def test_context_excludes_removed_ask_user_question_skill(tmp_path: Path, not_interactive: bool):
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization=None, not_interactive=not_interactive, token_counts={},
     ))
 
-    assert ("<name>ask-user-question</name>" in prompt) is not not_interactive
-    assert ("### Skill: ask-user-question" in prompt) is not not_interactive
-    assert ("通过 `ask_user_question` 向用户追问" in prompt) is not not_interactive
+    assert "<name>ask-user-question</name>" not in prompt
+    assert "### Skill: ask-user-question" not in prompt
     assert "<name>memory</name>" in prompt
     assert "### Skill: memory" in prompt
 

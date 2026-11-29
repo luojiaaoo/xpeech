@@ -7,7 +7,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.agent.loop import AgentLoop, QuestionEvent
+from xpeech.agent.loop import AgentLoop, PendingAnswer
 from xpeech.agent.server.api import app
 from xpeech.config.settings import settings
 from xpeech.exceptions import PathProtectionError
@@ -47,7 +47,7 @@ def test_user_auth_rejects_missing_or_invalid_subject(subject):
     with pytest.raises(jwt.InvalidTokenError):
         UserJWTAuth(token)
     response = TestClient(app).post(
-        "/answer_question", data={"answer": "yes"},
+        "/answer", data={"answer": "yes"},
         headers={"Authorization": f"Bearer {token}", "x-user-id": "alice", "x-session-id": "00000000-0000-7000-8000-000000000000"},
     )
     assert response.status_code == 401
@@ -60,7 +60,7 @@ def test_signer_rejects_invalid_user_id(user_id):
 
 
 @pytest.mark.parametrize("method, path", [
-    ("POST", "/chat"), ("POST", "/chat/stop"), ("POST", "/chat_sync"), ("POST", "/answer_question"),
+    ("POST", "/chat"), ("POST", "/chat/stop"), ("POST", "/chat_sync"), ("POST", "/answer"),
     ("GET", "/files?path=report.txt"), ("GET", "/skills"), ("POST", "/skills/import"),
 ])
 @pytest.mark.parametrize("user_id", [None, "alice"])
@@ -75,11 +75,11 @@ def test_user_endpoints_reject_channel_only_tokens(method, path, user_id):
 
 
 def test_answer_uses_and_returns_jwt_identity(monkeypatch):
-    alice = QuestionEvent(event=asyncio.Event())
-    bob = QuestionEvent(event=asyncio.Event())
-    monkeypatch.setattr(AgentLoop, "SESSION_QUESTION_EVENT", {("alice", "00000000-0000-7000-8000-000000000000"): alice, ("bob", "00000000-0000-7000-8000-000000000000"): bob})
+    alice = PendingAnswer(event=asyncio.Event())
+    bob = PendingAnswer(event=asyncio.Event())
+    monkeypatch.setattr(AgentLoop, "PENDING_ANSWERS", {("alice", "00000000-0000-7000-8000-000000000000"): alice, ("bob", "00000000-0000-7000-8000-000000000000"): bob})
     response = TestClient(app).post(
-        "/answer_question?user_id=bob", data={"answer": "yes", "user_id": "bob"},
+        "/answer?user_id=bob", data={"answer": "yes", "user_id": "bob"},
         headers={**user_headers(), "x-user-id": "bob"},
     )
     assert response.status_code == 200
@@ -106,7 +106,7 @@ def test_file_download_is_bound_to_subject(tmp_path, monkeypatch):
 
 def test_external_openapi_has_no_user_identity_parameters():
     schema = app.openapi()
-    for path, method in (("/chat", "post"), ("/chat_sync", "post"), ("/answer_question", "post"),
+    for path, method in (("/chat", "post"), ("/chat_sync", "post"), ("/answer", "post"),
                          ("/files", "get"), ("/skills", "get"), ("/skills/import", "post")):
         names = {parameter["name"] for parameter in schema["paths"][path][method].get("parameters", [])}
         assert names.isdisjoint({"user_id", "x-user-id"})

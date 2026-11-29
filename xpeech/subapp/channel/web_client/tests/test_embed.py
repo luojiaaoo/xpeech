@@ -28,7 +28,7 @@ ORIGIN = "https://portal.example.test"
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 NEXT_SESSION_ID = "018f0000-0000-7000-8000-000000000002"
 EMBED_PATHS = [
-    "/api/auth/embed", "/api/chat_sync", "/api/answer_question", "/api/files",
+    "/api/auth/embed", "/api/chat_sync", "/api/answer", "/api/files",
     "/api/history/sessions", f"/api/history/sessions/{SESSION_ID}",
 ]
 
@@ -68,7 +68,7 @@ def bearer(token=None, **extra):
 def send(client, path, headers):
     if path == "/api/chat_sync":
         return client.post(path, headers=headers, data={"content": "[]"})
-    if path == "/api/answer_question":
+    if path == "/api/answer":
         return client.post(path, headers=headers, data={"answer": "yes"})
     return client.get(path, headers=headers, params={"path": "report.txt"} if path == "/api/files" else {})
 
@@ -89,7 +89,7 @@ def test_embed_validation_is_stateless_and_does_not_create_users_or_sessions(cli
     stream = stream_mock(monkeypatch)
     answer = AsyncMock(return_value=httpx.Response(200, content=b"ok"))
     file = AsyncMock(return_value=httpx.Response(200, content=b"file"))
-    monkeypatch.setattr(proxy, "submit_question", answer)
+    monkeypatch.setattr(proxy, "submit_answer", answer)
     monkeypatch.setattr(proxy, "fetch_file", file)
     token = signed_identity("external_visitor")
     headers = bearer(token)
@@ -103,7 +103,7 @@ def test_embed_validation_is_stateless_and_does_not_create_users_or_sessions(cli
     for sender in ("张三", "李四"):
         assert send(client, "/api/chat_sync", {**headers, "x-sender-name": quote(sender, safe="")}).status_code == 200
         assert stream.sync.await_args.args[:2] == (BackendJWTParams(token), sender)
-    assert send(client, "/api/answer_question", headers).status_code == 200
+    assert send(client, "/api/answer", headers).status_code == 200
     assert send(client, "/api/files", headers).status_code == 200
     for mocked in (answer, file):
         assert mocked.await_args.args[0] == BackendJWTParams(token)
@@ -201,11 +201,11 @@ def test_business_jwt_is_forwarded_unchanged_for_chat_answers_and_files(client, 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(**kwargs, transport=httpx.MockTransport(backend)))
     for path in EMBED_PATHS[1:]:
         assert send(client, path, headers).status_code == 200
-    assert [request.url.path for request in calls] == ["/chat_sync", "/answer_question", "/files"]
+    assert [request.url.path for request in calls] == ["/chat_sync", "/answer", "/files"]
     assert unquote(calls[0].headers["x-sender-name"]) == "张三"
 
 
-@pytest.mark.parametrize("path", ["/api/chat_sync", "/api/answer_question"])
+@pytest.mark.parametrize("path", ["/api/chat_sync", "/api/answer"])
 @pytest.mark.parametrize("session_id", [None, "", "default", "invalid", "018f0000-0000-4000-8000-000000000001", SESSION_ID.upper()])
 def test_embedded_requests_require_canonical_uuidv7(client, monkeypatch, path, session_id):
     monkeypatch.setattr(httpx, "AsyncClient", Mock(side_effect=AssertionError("Must not contact backend")))
@@ -338,14 +338,14 @@ def test_local_cookie_login_signs_backend_jwt_with_explicit_session(client, monk
     async_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(**kwargs, transport=httpx.MockTransport(backend)))
     headers = {"x-channel-name": "crm", "x-session-id": session_id}
-    for path in ("/api/chat_sync", "/api/answer_question"):
+    for path in ("/api/chat_sync", "/api/answer"):
         assert send(client, path, headers).status_code == 200
     assert len(calls) == 2
     assert client.post("/api/auth/logout").status_code == 204
     assert client.get("/api/auth/me").status_code == 401
 
 
-@pytest.mark.parametrize("path", ["/api/chat_sync", "/api/answer_question"])
+@pytest.mark.parametrize("path", ["/api/chat_sync", "/api/answer"])
 @pytest.mark.parametrize("session_id", [SESSION_ID, None, "", "not-a-uuid"])
 def test_local_cookie_requests_accept_uuidv7_sessions(client, monkeypatch, path, session_id):
     monkeypatch.setitem(
@@ -354,7 +354,7 @@ def test_local_cookie_requests_accept_uuidv7_sessions(client, monkeypatch, path,
         JWTChannelConfig(secret_key="web-client-test-key-at-least-64-characters-for-sha512-signing-tests"),
     )
     stream_mock(monkeypatch)
-    monkeypatch.setattr(proxy, "submit_question", AsyncMock(return_value=httpx.Response(200, content=b"ok")))
+    monkeypatch.setattr(proxy, "submit_answer", AsyncMock(return_value=httpx.Response(200, content=b"ok")))
     assert client.post("/api/auth/login", json={"user_id": "admin", "password": "admin123456"}).status_code == 200
     expected_status = 200 if session_id == SESSION_ID else 422
     headers = {"x-session-id": session_id} if session_id is not None else {}

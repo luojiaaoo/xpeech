@@ -6,7 +6,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from xpeech.agent.loop import AgentLoop, QuestionEvent
+from xpeech.agent.loop import AgentLoop, PendingAnswer
 from xpeech.agent.server.api import app
 from xpeech.agent.server.dependencies import (
     content,
@@ -14,7 +14,7 @@ from xpeech.agent.server.dependencies import (
     session_id_header,
     settings,
 )
-from xpeech.agent.server.routes.chat import answer_question
+from xpeech.agent.server.routes.chat import submit_answer
 from xpeech.utils.channel_jwt import UserTokenParams, create_token
 
 UUID7_SESSION_ID = "018f0000-0000-7000-8000-000000000001"
@@ -35,7 +35,7 @@ def test_sender_name_header_is_required():
 
 
 def test_session_id_header_is_required_without_a_default_value():
-    for path in ("/chat", "/chat/stop", "/answer_question"):
+    for path in ("/chat", "/chat/stop", "/answer"):
         parameters = app.openapi()["paths"][path]["post"]["parameters"]
         session_id = next(parameter for parameter in parameters if parameter["name"] == "x-session-id")
         assert session_id["in"] == "header"
@@ -119,7 +119,7 @@ def test_chat_initializes_all_tools_for_every_session(
         UUID7_SESSION_ID.replace("-", ""),
     ],
 )
-@pytest.mark.parametrize("path", ["/chat", "/chat/stop", "/answer_question"])
+@pytest.mark.parametrize("path", ["/chat", "/chat/stop", "/answer"])
 @pytest.mark.parametrize("channel", ["web_client", "feishu"])
 def test_chat_rejects_missing_empty_or_invalid_session_ids(session_id, path, channel):
     token = create_token(UserTokenParams(channel, user_id="user"))
@@ -178,14 +178,14 @@ def test_sender_name_header_decodes_and_rejects_blank_values():
 
 @pytest.mark.asyncio
 async def test_answer_wakes_only_the_matching_user_session():
-    first = QuestionEvent(event=asyncio.Event())
-    second = QuestionEvent(event=asyncio.Event())
-    AgentLoop.SESSION_QUESTION_EVENT[("user", "chat-1")] = first
-    AgentLoop.SESSION_QUESTION_EVENT[("user", "chat-2")] = second
+    first = PendingAnswer(event=asyncio.Event())
+    second = PendingAnswer(event=asyncio.Event())
+    AgentLoop.PENDING_ANSWERS[("user", "chat-1")] = first
+    AgentLoop.PENDING_ANSWERS[("user", "chat-2")] = second
     try:
-        response = await answer_question("user", "chat-1", "yes")
+        response = await submit_answer("user", "chat-1", "yes")
     finally:
-        AgentLoop.SESSION_QUESTION_EVENT.clear()
+        AgentLoop.PENDING_ANSWERS.clear()
 
     assert response == {"message": "Answer received"}
     assert first.answer == "yes"

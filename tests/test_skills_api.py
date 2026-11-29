@@ -228,11 +228,11 @@ def test_other_session_routes_reject_unsafe_id(skill_api):
         "/files", params={"path": "example.txt"}, headers=user_headers("../escape"),
     ).status_code == 401
     assert client.post(
-        "/answer_question", data={"answer": "yes"},
+        "/answer", data={"answer": "yes"},
         headers={**user_headers("../escape"), "x-session-id": "00000000-0000-7000-8000-000000000000"},
     ).status_code == 401
     assert client.post(
-        "/answer_question", data={"answer": "yes"},
+        "/answer", data={"answer": "yes"},
         headers={**headers, "x-session-id": "../escape"},
     ).status_code == 422
 
