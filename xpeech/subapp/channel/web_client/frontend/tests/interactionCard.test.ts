@@ -76,7 +76,7 @@ test('the first page shows one question, its option rows and its supplementary i
         options: [{ label: 'PDF', description: '固定版式' }, { label: 'Markdown', description: '纯文本' }] },
     ],
   });
-  assert.ok(html.includes('<input'));
+  assert.equal((html.match(/type="checkbox"/g) || []).length, 2);
   assert.ok(html.includes('想选哪些水果？'));
   assert.ok(html.includes('苹果'));
   assert.ok(html.includes('1/2'));
@@ -114,23 +114,27 @@ test('pagination preserves choices and custom answers and submits them once on t
     return (root.type as (props: unknown) => ReactElement)(root.props);
   };
   const optionsOnPage = () => findElements(render(), node => node.props.className === 'question-pages-option');
+  const checkboxesOnPage = () => findElements(render(), node => node.type === 'input' && node.props.type === 'checkbox');
   const goToPrevious = () => findElements(render(), node => node.props['aria-label'] === '上一题')[0].props.onClick();
   const submitPage = () => render().props.onSubmit({ preventDefault() {} });
   const supplement = (value: string) => {
-    const [input] = findElements(render(), node => node.type === 'input');
+    const [input] = findElements(render(), node => node.props.placeholder === '其他补充…');
     input.props.onChange({ currentTarget: { value } });
   };
 
   optionsOnPage()[0].props.onClick();
   assert.ok(renderToStaticMarkup(render()).includes('2/4'));
-  const multiOptions = optionsOnPage();
-  multiOptions[0].props.onClick();
-  multiOptions[1].props.onClick();
+  checkboxesOnPage()[0].props.onChange();
+  assert.equal(checkboxesOnPage()[0].props.checked, true);
+  checkboxesOnPage()[0].props.onChange();
+  assert.equal(checkboxesOnPage()[0].props.checked, false);
+  checkboxesOnPage()[0].props.onChange();
+  checkboxesOnPage()[1].props.onChange();
   supplement('第一行\n第二行');
   goToPrevious();
   assert.equal(optionsOnPage()[0].props['aria-pressed'], true);
   submitPage();
-  assert.ok(optionsOnPage().every(option => option.props['aria-pressed']));
+  assert.deepEqual(checkboxesOnPage().map(option => option.props.checked), [true, true]);
   submitPage();
   supplement('自定义答案');
   submitPage();

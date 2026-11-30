@@ -439,10 +439,21 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
   color: inherit;
   text-align: start;
 }
-.question-pages-option:hover:not(:disabled),
-.question-pages-option:focus-visible,
-.question-pages-option[aria-pressed="true"] { border-radius: 9px; background: #f0f2f5; }
+button.question-pages-option:hover:not(:disabled),
+button.question-pages-option:focus-visible,
+.question-pages-option[aria-pressed="true"],
+.question-pages-option:has(.question-pages-checkbox:enabled):hover,
+.question-pages-option:has(.question-pages-checkbox:focus-visible) { border-radius: 9px; background: #f0f2f5; }
 .question-pages-option:disabled { cursor: default; }
+.question-pages-option:has(.question-pages-checkbox:enabled),
+.question-pages-checkbox:enabled { cursor: pointer; }
+.question-pages-checkbox {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #20242b;
+}
 .question-pages-index {
   display: grid;
   flex: 0 0 24px;

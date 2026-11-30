@@ -115,16 +115,28 @@ function QuestionPages({ questions, sessionId, readOnly }: {
       <div className="question-pages-options" role="group" aria-label={question.question}>
         {question.options.map((option, index) => {
           const selected = choices.includes(option.label);
+          const optionText = (
+            <span className="question-pages-option-text">
+              <span>{option.label}</span>
+              {option.description && <span className="question-pages-option-description">{option.description}</span>}
+            </span>
+          );
+          if (question.multiSelect) {
+            return (
+              <label key={option.label} className="question-pages-option">
+                <input type="checkbox" className="question-pages-checkbox" checked={selected}
+                  disabled={locked} onChange={() => choose(option.label)} />
+                {optionText}
+              </label>
+            );
+          }
           return (
             <button key={option.label} type="button" className="question-pages-option"
               aria-pressed={selected} disabled={locked} onClick={() => choose(option.label)}>
               <span className="question-pages-index" aria-hidden="true">{index + 1}</span>
-              <span className="question-pages-option-text">
-                <span>{option.label}</span>
-                {option.description && <span className="question-pages-option-description">{option.description}</span>}
-              </span>
+              {optionText}
               {selected ? <CheckOutlined className="question-pages-indicator" aria-hidden />
-                : !question.multiSelect && !locked ? <ArrowRightOutlined className="question-pages-arrow" aria-hidden /> : null}
+                : !locked ? <ArrowRightOutlined className="question-pages-arrow" aria-hidden /> : null}
             </button>
           );
         })}
