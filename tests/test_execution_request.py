@@ -791,7 +791,10 @@ async def test_ask_user_question_passes_structured_form_to_channels_and_returns_
     ]
     arguments = {"questions": questions}
     call = ToolCallRequest(id="1", name="ask_user_question", arguments=arguments)
-    reply = "- 选哪个？ → 自定义答案\n- 选哪些？ → 选项甲, 选项乙（补充：补充内容）"
+    reply = (
+        '1. 选哪个？ → {"choices":[],"supplement":"自定义答案"}\n'
+        '2. 选哪些？ → {"choices":["选项甲","选项乙"],"supplement":"补充内容"}'
+    )
     history = []
     question_shown = result_received = False
     async for event in stream_for(tmp_path, current_provider, [call], history):

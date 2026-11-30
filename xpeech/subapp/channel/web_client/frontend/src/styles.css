@@ -483,6 +483,7 @@ button.question-pages-option:focus-visible,
   font: inherit;
 }
 .question-pages-supplement input::placeholder { color: #697383; }
+.question-pages-saved-supplement { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question-pages-supplement:focus-within { border-bottom-color: #6d8fe1; }
 .question-pages button:focus-visible { outline: 2px solid #6d8fe1; outline-offset: -2px; }
 .question-pages-footer { display: flex; justify-content: flex-end; align-items: center; min-height: 41px; padding-top: 7px; }

@@ -474,8 +474,9 @@ export default function ChatPage({
       } else if (item.role === 'tool' && item.toolCall) {
         content = <ToolCallCard tool={item.toolCall} />;
       } else if (item.role === 'question' || item.role === 'execution_confirmation') {
-        const tool = messages.find(entry => entry.turnId === item.turnId
-          && entry.toolCall?.id === item.confirmationToolId)?.toolCall;
+        const toolId = item.answerToolId;
+        const tool = toolId ? messages.find(entry => entry.turnId === item.turnId
+          && entry.toolCall?.id === toolId)?.toolCall : undefined;
         content = <Suspense fallback={<div>正在加载表单…</div>}>
           <InteractionCard context={item.content} sessionId={sessionId} readOnly={item.historical} tool={tool}
             confirmation={item.role === 'execution_confirmation'} />

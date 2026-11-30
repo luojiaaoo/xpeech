@@ -17,8 +17,8 @@ def ask_user_question(args: QuestionForm) -> QuestionRequest:
     - 题目默认单选。允许用户同时选择多个选项时，将 multiSelect 设为 true。
     - 有推荐选项时，将它放在首位，并在 label 末尾加上 " (Recommended)"。
 
-    工具以 Markdown 无序列表返回答案，每项格式为「题目 → 答案」。多选答案以逗号分隔，
-    补充文字附在对应题目的答案中。
+    工具以 Markdown 有序列表返回答案，每项格式为「题号. 题目 → JSON 对象」。
+    题号从 1 开始，跳过的题省略。choices 是所选选项名称的数组，supplement 是补充文字。
 
     示例
 

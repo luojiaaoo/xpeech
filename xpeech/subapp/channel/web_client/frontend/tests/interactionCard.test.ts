@@ -136,16 +136,47 @@ test('pagination preserves choices and custom answers and submits them once on t
   submitPage();
   assert.deepEqual(checkboxesOnPage().map(option => option.props.checked), [true, true]);
   submitPage();
-  supplement('自定义答案');
   submitPage();
   assert.equal(submissions.length, 0);
   assert.ok(renderToStaticMarkup(render()).includes('4/4'));
+  supplement('自定义答案');
   submitPage();
   await Promise.resolve();
   submitPage();
   assert.deepEqual(submissions, [
-    '- 选哪种格式？ → PDF\n- 要哪些水果？ → 苹果, 香蕉（补充：第一行\n  第二行）\n- 还有别的吗？ → 自定义答案',
+    [
+      '1. 选哪种格式？ → {"choices":["PDF"],"supplement":""}',
+      '2. 要哪些水果？ → {"choices":["苹果","香蕉"],"supplement":"第一行\\n第二行"}',
+      '4. 还有问题吗？ → {"choices":[],"supplement":"自定义答案"}',
+    ].join('\n'),
   ]);
+});
+
+test('history restores checkboxes and supplemental text for the original question index', async () => {
+  const question = { question: '要选哪些？\n1. 可多选', multiSelect: true,
+    options: [{ label: 'A, B' }, { label: 'B' }, { label: 'C' }] };
+  const tool: ToolCallInfo = {
+    id: 'ask-1', name: 'ask_user_question', input: {}, status: 'completed', success: true, durationSeconds: 1,
+    output: '2. 要选哪些？\n   1. 可多选 → {"choices":["A, B","C"],"supplement":"第一行\\n- 第二行"}',
+  };
+  let page: number;
+  let hook: number;
+  const InteractionCard = await loadInteractionCard({
+    useState: (initial: unknown) => [hook++ === 0 ? page : typeof initial === 'function' ? initial() : initial, () => {}],
+    submitAnswer: async () => assert.fail('historical forms must stay read-only'),
+  });
+  const root = InteractionCard({ context: JSON.stringify({ questions: [question, question] }), sessionId, readOnly: true, tool });
+  const renderPage = (index: number) => {
+    page = index;
+    hook = 0;
+    return (root.type as (props: unknown) => ReactElement)(root.props);
+  };
+  const checkboxes = (tree: ReactElement) => findElements(tree, node => node.type === 'input' && node.props.type === 'checkbox');
+  assert.deepEqual(checkboxes(renderPage(0)).map(input => input.props.checked), [false, false, false]);
+  const restored = renderPage(1);
+  assert.deepEqual(checkboxes(restored).map(input => input.props.checked), [true, false, true]);
+  assert.ok(checkboxes(restored).every(input => input.props.disabled));
+  assert.ok(renderToStaticMarkup(restored).includes('第一行\n- 第二行'));
 });
 
 test('archived legacy forms show question labels as read-only text', async () => {

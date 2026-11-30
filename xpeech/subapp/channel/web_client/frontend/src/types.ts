@@ -198,7 +198,7 @@ export interface ChatMessage {
   tokenUsage?: string;
   toolCall?: ToolCallInfo;
   historical?: boolean;
-  confirmationToolId?: string;
+  answerToolId?: string;
 }
 export type ChatCommandChoice = { name: string; description: string; sandbox_filepath?: string };
 export type ChatCommandCatalog = { commands: ChatCommandChoice[]; skills: ChatCommandChoice[] };

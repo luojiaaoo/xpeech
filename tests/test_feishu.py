@@ -212,7 +212,7 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
     assert batches[3][0].content == [TextData(text="third")]
     deliver_answer.assert_awaited_once_with(
         "E1001",
-        "- 请选择？ → yes",
+        '1. 请选择？ → {"choices":[],"supplement":"yes"}',
         bridge.chat_url,
         "feishu",
         session_id=DEFAULT_SESSION_ID,
@@ -723,7 +723,8 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
 
     deliver_answer.assert_awaited_once_with(
         "E1001",
-        "- 请选择？ → 自定义答案\n- 请选择多项？ → A-B 带空格, 中文&符号（补充：第一行\n  第二行）",
+        '1. 请选择？ → {"choices":[],"supplement":"自定义答案"}\n'
+        '2. 请选择多项？ → {"choices":["A-B 带空格","中文&符号"],"supplement":"第一行\\n第二行"}',
         "http://backend.test",
         "feishu",
         session_id=DEFAULT_SESSION_ID,

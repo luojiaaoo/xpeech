@@ -33,30 +33,55 @@ interface QuestionAnswer {
   supplement: string;
 }
 
+function answerPrefix(question: ChoiceQuestion, number: number): string {
+  const marker = `${number}. `;
+  const prompt = question.question.split(/\r\n|\r|\n/).join('\n' + ' '.repeat(marker.length));
+  return `${marker}${prompt} → `;
+}
+
 function formatFormAnswer(questions: ChoiceQuestion[], answers: QuestionAnswer[]): string {
   return questions.flatMap((question, index) => {
-    const { choices, supplement } = answers[index];
-    const choice = choices.join(', ');
-    const answer = supplement.trim()
-      ? choice ? choice + '（补充：' + supplement + '）' : supplement
-      : choice;
-    if (!answer) return [];
-    const item = question.question + ' → ' + answer;
-    return ['- ' + item.split(/\r\n|\r|\n/).join('\n  ')];
+    const { choices, supplement: text } = answers[index];
+    const supplement = text.trim() ? text : '';
+    if (!choices.length && !supplement) return [];
+    return [answerPrefix(question, index + 1) + JSON.stringify({ choices, supplement })];
   }).join('\n') || '用户未填写答案。';
 }
 
-function QuestionPages({ questions, sessionId, readOnly }: {
+function restoreFormAnswers(questions: ChoiceQuestion[], answer: string): QuestionAnswer[] {
+  const entries = answer.split(/\n(?=\d+\. )/);
+  return questions.map((question, index) => {
+    const prefix = answerPrefix(question, index + 1);
+    for (const entry of entries) {
+      if (!entry.startsWith(prefix)) continue;
+      try {
+        const saved: unknown = JSON.parse(entry.slice(prefix.length));
+        if (saved && typeof saved === 'object'
+          && 'choices' in saved && Array.isArray(saved.choices) && 'supplement' in saved && typeof saved.supplement === 'string') {
+          const labels = new Set(question.options.map(option => option.label));
+          const choices = saved.choices.filter((choice): choice is string => typeof choice === 'string' && labels.has(choice));
+          return { choices: question.multiSelect ? choices : choices.slice(0, 1), supplement: saved.supplement };
+        }
+      } catch {
+        // A result outside the structured format has no saved selection.
+      }
+    }
+    return { choices: [], supplement: '' };
+  });
+}
+
+function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
   questions: ChoiceQuestion[];
   sessionId: string;
   readOnly: boolean;
+  savedAnswers?: QuestionAnswer[];
 }) {
   const [page, setPage] = useState(0);
   const [answers, setAnswers] = useState<QuestionAnswer[]>(() => questions.map(() => ({ choices: [], supplement: '' })));
   const [submitting, setSubmitting] = useState(false);
   const [outcome, setOutcome] = useState<'submitted' | 'cancelled'>();
   const question = questions[page];
-  const { choices, supplement } = answers[page];
+  const { choices, supplement } = savedAnswers?.[page] ?? answers[page];
   const lastPage = page === questions.length - 1;
   const locked = readOnly || submitting || Boolean(outcome);
 
@@ -140,14 +165,19 @@ function QuestionPages({ questions, sessionId, readOnly }: {
             </button>
           );
         })}
-        <label className="question-pages-supplement">
+        {readOnly && supplement ? (
+          <div className="question-pages-supplement" role="group" aria-label="其他补充">
+            <span className="question-pages-index" aria-hidden="true"><EditOutlined /></span>
+            <span className="question-pages-saved-supplement">{supplement}</span>
+          </div>
+        ) : <label className="question-pages-supplement">
           <span className="question-pages-index" aria-hidden="true"><EditOutlined /></span>
           <input aria-label={'其他补充 ' + question.question} placeholder="其他补充…" value={supplement} disabled={locked}
             onChange={(event) => {
               const value = event.currentTarget.value;
               setAnswers(current => current.map((answer, index) => index === page ? { ...answer, supplement: value } : answer));
             }} />
-        </label>
+        </label>}
       </div>
       <div className="question-pages-footer">
         {readOnly || outcome ? (
@@ -268,7 +298,11 @@ export default function InteractionCard({ context, sessionId, readOnly = false, 
   const rawQuestions = Array.isArray(form?.questions) ? form.questions
     : readOnly && Array.isArray(form?.fields) ? form.fields : [];
   const questions = rawQuestions.filter(question => typeof question?.question === 'string' && Array.isArray(question.options));
-  if (questions.length) return <QuestionPages questions={questions} sessionId={sessionId} readOnly={readOnly} />;
+  if (questions.length) {
+    const savedAnswers = readOnly && tool?.status === 'completed' && tool.success && typeof tool.output === 'string'
+      ? restoreFormAnswers(questions, tool.output) : undefined;
+    return <QuestionPages questions={questions} sessionId={sessionId} readOnly={readOnly} savedAnswers={savedAnswers} />;
+  }
 
   const historicalLabels = readOnly ? rawQuestions.flatMap((field: unknown) => field && typeof field === 'object'
     && 'label' in field && typeof field.label === 'string' ? [field.label] : []) : [];

@@ -149,7 +149,7 @@ async def _iter_sse_payloads(response: httpx.Response) -> AsyncGenerator[dict[st
 
 
 def format_form_answer(form: QuestionForm, values: dict[str, Any]) -> str:
-    """按表单顺序将已填写的答案组织成 Markdown 无序列表。"""
+    """将已填写的答案组织成保留原题号的 Markdown 有序列表。"""
     lines = []
     for index, question in enumerate(form.questions, start=1):
         choice = values.get(f"question_{index}")
@@ -159,12 +159,17 @@ def format_form_answer(form: QuestionForm, values: dict[str, Any]) -> str:
             for option_index, option in enumerate(question.options, start=1)
         }
         selected = choice if isinstance(choice, list) else [choice]
-        answer = ", ".join(labels[key] for key in selected if isinstance(key, str) and key in labels)
-        if isinstance(supplement, str) and supplement.strip():
-            answer = f"{answer}（补充：{supplement}）" if answer else supplement
-        if answer:
-            item = f"{question.question} → {answer}"
-            lines.append("- " + "\n  ".join(item.splitlines()))
+        choices = [labels[key] for key in selected if isinstance(key, str) and key in labels]
+        supplement = supplement if isinstance(supplement, str) and supplement.strip() else ""
+        if choices or supplement:
+            answer = json.dumps(
+                {"choices": choices, "supplement": supplement},
+                ensure_ascii=False, separators=(",", ":"),
+            )
+            marker = f"{index}. "
+            prompt = question.question.replace("\r\n", "\n").replace("\r", "\n")
+            prompt = prompt.replace("\n", "\n" + " " * len(marker))
+            lines.append(f"{marker}{prompt} → {answer}")
     return "\n".join(lines) or "用户未填写答案。"
 
 

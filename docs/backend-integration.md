@@ -482,11 +482,13 @@ answer=<回答内容>
 | `x-session-id` | 必须与正在等待的 `/chat` 相同 |
 | `answer` | 必填表单字符串。回复 `question` 时填写 Markdown，回复 `execution_confirmation` 时填写 `confirm` 或 `cancel` |
 
-表单回答以 Markdown 无序列表提交。题目使用事件中的题干，多选答案以逗号分隔。
+表单回答以 Markdown 有序列表提交。行首编号是题目在表单中的序号，从 1 开始。每项使用事件中的题干，箭头后接单行 JSON 对象。
+`choices` 是所选选项的 `label` 数组，单选也使用数组。`supplement` 是补充文字，未填写时使用空字符串。
+跳过的题目省略，后续题目保留原序号。只填写补充文字时，`choices` 使用空数组。
 
 ```markdown
-- 本次部署使用哪个环境？ → 测试环境
-- 需要部署到哪些区域？ → 上海, 北京（补充：先发布上海）
+1. 本次部署使用哪个环境？ → {"choices":["测试环境"],"supplement":""}
+2. 需要部署到哪些区域？ → {"choices":["上海","北京"],"supplement":"先发布上海"}
 ```
 
 成功响应（HTTP `200`）：
@@ -662,7 +664,7 @@ TOKEN=$(get_token)
 curl -sS --fail-with-body -X POST "$BASE/answer" \
   -H "Authorization: Bearer $TOKEN" \
   -H "x-session-id: $SESSION_ID" \
-  --data-urlencode 'answer=- 本次部署使用哪个环境？ → 测试环境'
+  --data-urlencode 'answer=1. 本次部署使用哪个环境？ → {"choices":["测试环境"],"supplement":""}'
 ```
 
 如果出现 `send_file`，使用事件中的实际路径下载：
@@ -725,7 +727,7 @@ async def async_input(prompt: str) -> str:
 
 async def collect_question_answer(form: dict[str, Any]) -> str:
     lines = []
-    for question in form["questions"]:
+    for question_index, question in enumerate(form["questions"], start=1):
         print(f"\n{question['question']}")
         options = question["options"]
         for index, option in enumerate(options, start=1):
@@ -743,11 +745,17 @@ async def collect_question_answer(form: dict[str, Any]) -> str:
                 print("输入无效，请重新选择。")
                 continue
             break
-        choice = ", ".join(options[index - 1]["label"] for index in indexes)
+        choices = [options[index - 1]["label"] for index in indexes]
         supplement = await async_input("其他补充（选填）: ")
-        answer = f"{choice}（补充：{supplement}）" if choice and supplement else choice or supplement
-        if answer:
-            lines.append(f"- {question['question']} → {answer}")
+        if choices or supplement:
+            answer = json.dumps(
+                {"choices": choices, "supplement": supplement},
+                ensure_ascii=False, separators=(",", ":"),
+            )
+            marker = f"{question_index}. "
+            prompt = question["question"].replace("\r\n", "\n").replace("\r", "\n")
+            prompt = prompt.replace("\n", "\n" + " " * len(marker))
+            lines.append(f"{marker}{prompt} → {answer}")
     return "\n".join(lines) or "用户未填写答案。"
 
 

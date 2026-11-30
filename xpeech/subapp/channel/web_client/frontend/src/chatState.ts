@@ -81,6 +81,13 @@ function applyToolEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[
       ...toolCall, status: 'completed', output: payload.result,
       durationSeconds: payload.duration_seconds, success: payload.success,
     } };
+    if (toolCall.name !== 'ask_user_question' || toolCall.status === 'completed') return next;
+    // The turn waits for the answer before advancing, while another socket can acknowledge queued messages.
+    const questionIndex = next.findLastIndex((item) => item.role !== 'command');
+    const question = next[questionIndex];
+    if (question?.role === 'question' && !question.answerToolId) {
+      next[questionIndex] = { ...question, answerToolId: payload.tool_call_id };
+    }
     return next;
   }
   if (!Array.isArray(payload) || !payload.every((call) => call && typeof call.tool_call_id === 'string'
@@ -194,17 +201,17 @@ function appendTurnEvent(next: ChatMessage[], event: ChatEvent): ChatMessage[] {
   if (event.event === 'command') return [...next, { key: key('command'), turnId, role: 'command', content: event.context }];
   let role: ChatEvent['event'] | 'file' = event.event === 'send_file' ? 'file' : event.event;
   if (role !== 'file' && role !== 'question' && role !== 'execution_confirmation' && role !== 'error') return next;
-  let confirmationToolId: string | undefined;
+  let answerToolId: string | undefined;
   if (role === 'question' || role === 'execution_confirmation') {
     try {
       const payload = JSON.parse(event.context);
       if (role === 'execution_confirmation' || payload?.type === 'confirm') {
         role = 'execution_confirmation';
-        if (typeof payload?.tool_call_id === 'string') confirmationToolId = payload.tool_call_id;
+        if (typeof payload?.tool_call_id === 'string') answerToolId = payload.tool_call_id;
       }
     } catch { /* Invalid payloads have no associated tool. */ }
   }
   return [...finishStreams(next), { key: key(role), turnId, role, content: event.context,
-    ...(confirmationToolId ? { confirmationToolId } : {}),
+    ...(answerToolId ? { answerToolId } : {}),
   }];
 }

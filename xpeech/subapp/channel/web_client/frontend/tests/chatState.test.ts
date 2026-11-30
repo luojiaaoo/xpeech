@@ -360,6 +360,26 @@ test('continues a restored conversation without merging its final turn into the 
   assert.equal(next.at(-1)?.historical, undefined);
 });
 
+test('history associates each question with its own tool result', () => {
+  const prompt = JSON.stringify({ questions: [{ question: '选哪些？', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] }] });
+  const first = '1. 选哪些？ → {"choices":["A","B"],"supplement":""}';
+  const second = '1. 选哪些？ → {"choices":["B"],"supplement":""}';
+  const firstResult = toolResult({ tool_call_id: 'a', name: 'ask_user_question', result: first, duration_seconds: 1, success: true });
+  const messages = chatMessagesFromEvents([
+    tools('tool_call', [['a', 'ask_user_question', {}], ['b', 'ask_user_question', {}], ['other', 'read_file', {}]]),
+    event('question', prompt),
+    event('user', '追加说明'), event('command', '这条消息将用于引导后续回复'),
+    firstResult,
+    toolResult({ tool_call_id: 'other', name: 'read_file', result: 'ok', duration_seconds: 0, success: true }),
+    event('question', prompt),
+    firstResult,
+    toolResult({ tool_call_id: 'b', name: 'ask_user_question', result: second, duration_seconds: 2, success: true }),
+  ]);
+  const questions = messages.filter(item => item.role === 'question');
+  assert.deepEqual(questions.map(question => question.answerToolId), ['a', 'b']);
+  assert.deepEqual(questions.map(question => messages.find(item => item.toolCall?.id === question.answerToolId)?.toolCall?.output), [first, second]);
+});
+
 test('associates execution confirmation events with pending calls and preserves success flags', () => {
   const messages = apply([
     tools('tool_call', [['a', 'shell', {}], ['b', 'shell', {}]]),
@@ -367,7 +387,7 @@ test('associates execution confirmation events with pending calls and preserves 
     event('execution_confirmation', '{"title":"运行命令","tool_name":"shell","tool_call_id":"b"}'),
     toolResult({ tool_call_id: 'b', name: 'shell', result: 'RuntimeError: failed', duration_seconds: 0, success: false }),
   ]);
-  assert.equal(messages.find(item => item.role === 'execution_confirmation')?.confirmationToolId, 'b');
+  assert.equal(messages.find(item => item.role === 'execution_confirmation')?.answerToolId, 'b');
   assert.equal(messages.find(item => item.toolCall?.id === 'a')?.toolCall?.success, true);
   assert.equal(messages.find(item => item.toolCall?.id === 'b')?.toolCall?.success, false);
 });
@@ -384,7 +404,7 @@ test('explicit tool IDs associate confirmation cards and out-of-order results wi
     toolResult({ tool_call_id: 'b', name: 'shell', result: 'B', duration_seconds: 0, success: false }),
     toolResult({ tool_call_id: 'a', name: 'shell', result: 'A', duration_seconds: 1, success: true }),
   ]);
-  assert.deepEqual(messages.filter(item => item.role === 'execution_confirmation').map(item => item.confirmationToolId), ['b', 'a']);
+  assert.deepEqual(messages.filter(item => item.role === 'execution_confirmation').map(item => item.answerToolId), ['b', 'a']);
   assert.deepEqual(messages.filter(item => item.toolCall).map(item => [item.toolCall?.id, item.toolCall?.output, item.toolCall?.success]), [
     ['a', 'A', true], ['b', 'B', false],
   ]);
