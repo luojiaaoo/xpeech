@@ -420,8 +420,16 @@ function positionPanel() {
   panel.style.top = clamp(top, 12, window.innerHeight - height - 12) + "px";
 }
 function moveLauncher(left, top) {
-  host.style.right = window.innerWidth - clamp(left, 12, window.innerWidth - 58) - 46 + "px";
-  host.style.bottom = window.innerHeight - clamp(top, 12, window.innerHeight - 58) - 46 + "px";
+  var rect = host.getBoundingClientRect();
+  var style = window.getComputedStyle(host);
+  var right = parseFloat(style.right);
+  var bottom = parseFloat(style.bottom);
+  // Derive the fixed-position containing block from the current geometry. It can
+  // be narrower than innerWidth when the page reserves space for a scrollbar.
+  var width = rect.right + right;
+  var height = rect.bottom + bottom;
+  host.style.right = right + rect.left - clamp(left, 12, width - rect.width - 12) + "px";
+  host.style.bottom = bottom + rect.top - clamp(top, 12, height - rect.height - 12) + "px";
   positionPanel();
 }
 function keepInViewport() {

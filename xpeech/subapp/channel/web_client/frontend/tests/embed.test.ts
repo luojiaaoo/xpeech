@@ -58,7 +58,11 @@ async function runtime(
     addEventListener(type: string, handler: Function) { this.events[type] = handler; }
     focus() {}
     getBoundingClientRect() {
-      if (!this.geometry) return { left: 958, top: 702, right: 1004, bottom: 748, width: 46, height: 46 };
+      if (!this.geometry) {
+        const left = window.innerWidth - window.scrollbarWidth - (Number.parseFloat(this.style.right) || 20) - 46;
+        const top = window.innerHeight - (Number.parseFloat(this.style.bottom) || 20) - 46;
+        return { left, top, right: left + 46, bottom: top + 46, width: 46, height: 46 };
+      }
       const left = Number.parseFloat(this.style.left) || this.geometry.left;
       const top = Number.parseFloat(this.style.top) || this.geometry.top;
       return { left, top, right: left + this.offsetWidth, bottom: top + this.offsetHeight, width: this.offsetWidth, height: this.offsetHeight };
@@ -69,7 +73,8 @@ async function runtime(
   }
   const hosts: Element[] = [];
   const window: any = {
-    innerWidth: 1024, innerHeight: 768,
+    innerWidth: 1024, innerHeight: 768, scrollbarWidth: 0,
+    getComputedStyle(element: Element) { return { right: element.style.right || '20px', bottom: element.style.bottom || '20px' }; },
     location: { href: 'https://portal.test/page', origin: 'https://portal.test' },
     user_id: 'unrelated-website-state',
     addEventListener(type: string, handler: Function) {
@@ -322,6 +327,21 @@ test('preview messages do not change the user-selected window mode', async () =>
   assert.equal(panel.classes.has('maximized'), true);
   app.message({ type: 'xpeech:interaction-unavailable', session_id: 'one' });
   assert.equal(panel.classes.has('maximized'), true);
+  app.api.destroy();
+});
+
+test('window resizing keeps the launcher anchored when a scrollbar occupies space', async () => {
+  const app = await runtime();
+  app.window.scrollbarWidth = 15;
+  app.api.init(jwtFor(), 'Alice');
+  await tick();
+  const host = app.hosts[0];
+  for (const width of [1014, 1004, 994, 1004]) {
+    app.window.innerWidth = width;
+    app.listeners.get('resize')!.forEach(handler => handler());
+    assert.equal(host.style.right, '20px');
+    assert.equal(host.getBoundingClientRect().right, width - 15 - 20);
+  }
   app.api.destroy();
 });
 
