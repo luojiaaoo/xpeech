@@ -3,6 +3,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from ....config.settings import OAuth2ProviderKey
+
 from .dao import User
 
 USER_ID_PATTERN = r"^[\w@+-][\w.@+-]*$"
@@ -45,7 +47,7 @@ class WebConfig:
     session_history_path: Path | None = None
     max_history_days: int = 30
     cookie_name: str = "xpeech_session"
-    oauth2: tuple[OAuth2WebConfig, ...] = field(default_factory=tuple)
+    oauth2: dict[str, OAuth2WebConfig] = field(default_factory=dict)
     inject_prompt: InjectPromptWebConfig = field(default_factory=InjectPromptWebConfig)
 
 
@@ -60,7 +62,7 @@ class PasswordChangeBody(BaseModel):
 
 
 class OAuth2CreateBody(BaseModel):
-    provider_name: str = Field(min_length=1, max_length=32)
+    provider_key: OAuth2ProviderKey
     channel: str | None = None
     state: str | None = Field(
         default=None,

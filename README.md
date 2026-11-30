@@ -1086,12 +1086,11 @@ Web 客户端支持同时配置多个通用 OAuth2 Authorization Code 登录服�
 成功后都会自动登录原页面。授权请求默认使用 PKCE 和 `state`，授权链接有效期为 5 分钟。
 
 当某个服务商的 `display_type = "link"` 时，未登录用户可以通过
-`/?oauth2provider=<provider_name>` 直接进入授权流程，跳过登录界面。`oauth2provider` 参数会
-忽略首尾空格和大小写，但必须与配置的 `provider_name` 匹配；参数缺失或不匹配时仍显示普通
-登录页。例如 `provider_name = "飞书"` 时，可以使用：
+`/?oauth2provider=<服务商键>` 直接进入授权流程，跳过登录界面。参数与配置字典中的键精确匹配，
+区分大小写。参数缺失或不匹配时仍显示普通登录页。以下链接对应 `[web_client.oauth2.feishu]`：
 
 ```text
-https://assistant.example.com/?oauth2provider=飞书
+https://assistant.example.com/?oauth2provider=feishu
 ```
 
 页面会先创建一次性 OAuth2 授权链接，再将当前页面重定向到服务商授权页；创建失败时会显示
@@ -1130,7 +1129,7 @@ https://assistant.example.com/?state=fR7p2mN9kL4qT8vX
 需要直接进入指定 OAuth2 服务商时，同时传入 `oauth2provider`：
 
 ```text
-https://assistant.example.com/?oauth2provider=飞书&state=fR7p2mN9kL4qT8vX
+https://assistant.example.com/?oauth2provider=feishu&state=fR7p2mN9kL4qT8vX
 ```
 
 账号密码登录成功后，Web 客户端会直接使用当前地址中的 `state` 请求提示词。回调定位登录记录后，链接登录只把原始入口 `state`
@@ -1154,9 +1153,9 @@ https://assistant.example.com/?oauth2provider=飞书&state=fR7p2mN9kL4qT8vX
 ### OAuth2 配置
 
 ```toml
-[[web_client.oauth2]]
+[web_client.oauth2.feishu]
 enabled = true
-provider_name = "XX"
+provider_name = "飞书"
 display_type = "qrcode" # qrcode 或 link
 client_id = "your-client-id"
 client_secret = "your-client-secret"
@@ -1189,8 +1188,10 @@ userinfo_filter = 'select(.data.department == "R&D")'
 限制作用。表达式在启动时校验合法性，配置无效会直接启动失败；求值过程中出现
 运行时错误（如对 null 迭代）也会拒绝登录。
 
-需要配置多个服务商时，重复整个 `[[web_client.oauth2]]` 数组表。各服务商的
-`provider_name` 必须唯一（忽略首尾空格和大小写），前端和创建授权请求时用它选择对应配置。
+每个服务商使用一个独立的 `[web_client.oauth2.<服务商键>]` 表。迁移旧配置时，为每个
+`[[web_client.oauth2]]` 数组项选定一个唯一键并修改表头。`provider_name` 用于登录页显示。
+`GET /api/config` 的 `oauth2` 字段按键返回已启用的服务商，`POST /api/auth/oauth2/qr`
+通过 `provider_key` 选择服务商。
 
 需要在 OAuth2 服务商后台将 `redirect_uri` 注册为回调地址。服务端会用
 `user_id_claim` 指定的用户信息字段查找本地用户的 `user_id`。默认

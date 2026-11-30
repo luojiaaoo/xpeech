@@ -13,7 +13,7 @@ async function appHarness(search: string, currentUser: any = null, configError?:
   let effects: Function[] = [];
   let lazyIndex = 0;
   const channel = initialURL.searchParams.get('channel') ?? 'web_client';
-  const config = { system_name: channel === 'crm' ? '客户服务助手' : '默认助手', channel, recommended_questions: channel === 'crm' ? ['查询客户'] : null, oauth2: [], inject_prompt: { enabled: false } };
+  const config = { system_name: channel === 'crm' ? '客户服务助手' : '默认助手', channel, recommended_questions: channel === 'crm' ? ['查询客户'] : null, oauth2: {}, inject_prompt: { enabled: false } };
   const user = { id: 1, user_id: 'admin', username: 'Admin', channel: 'crm', is_admin: false };
   const document = { title: '' };
   const context = vm.createContext({
@@ -190,5 +190,8 @@ test('login and OAuth2 send the selected channel while embedded config omits log
   assert.equal(JSON.parse(String(calls[2].init.body)).channel, 'crm');
   const oauthCalls = calls.filter(call => call.url === '/api/auth/oauth2/qr');
   assert.equal(oauthCalls.length, 2);
-  assert.deepEqual(oauthCalls.map(call => JSON.parse(String(call.init.body)).channel), ['crm', 'erp']);
+  assert.deepEqual(oauthCalls.map(call => JSON.parse(String(call.init.body))), [
+    { provider_key: 'test', channel: 'crm' },
+    { provider_key: 'test', channel: 'erp' },
+  ]);
 });

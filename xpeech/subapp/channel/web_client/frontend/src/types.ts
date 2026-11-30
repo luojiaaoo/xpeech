@@ -21,7 +21,7 @@ export interface AppConfig {
   inject_prompt: {
     enabled: boolean;
   };
-  oauth2: OAuth2Provider[];
+  oauth2: Record<string, OAuth2Provider>;
 }
 
 export interface OAuth2QrLogin {
