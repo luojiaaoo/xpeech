@@ -18,7 +18,7 @@ export interface AppConfig {
   system_name: string;
   channel: string;
   recommended_questions: string[] | null;
-  oauth2: OAuth2Provider[];
+  oauth2: Record<string, OAuth2Provider>;
 }
 
 export interface OAuth2QrLogin {

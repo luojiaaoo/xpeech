@@ -147,7 +147,7 @@ def test_enabled_oauth2_extra_source_requires_shared_username_claim():
         userinfo_url="https://example.test/userinfo",
     )
     extra = ExtraUserInfoConfig(command_extra_user_info_template="lookup $user_id")
-    config = settings.model_copy(update={"web_client": WebClientConfig(oauth2=[provider]), "extra_user_info": extra})
+    config = settings.model_copy(update={"web_client": WebClientConfig(oauth2={"test": provider}), "extra_user_info": extra})
     with pytest.raises(ValueError, match=r"extra_user_info\.username_claim"):
         config.validate_username_source()
     extra.username_claim = ".name"
@@ -285,16 +285,16 @@ def test_oauth_login_creates_local_account_by_default(
         backend_url="http://backend.test", static_dir=tmp_path / "missing", system_name="Test",
         session_history_path=tmp_path / "history",
         fallback_username=fallback_username,
-        oauth2=(OAuth2WebConfig(
+        oauth2={"test": OAuth2WebConfig(
             provider_name="Test", client_id="client", client_secret="secret", display_type=display_type,
             authorization_url="https://example.test/auth", token_url="https://example.test/token",
             userinfo_url="https://example.test/userinfo", redirect_uri=None, scopes=(),
             user_id_claim=".sub", username_claim=local_claim, username_source=username_source, use_pkce=False,
             token_auth_method="client_secret_post", extra_authorization_params={},
-        ),),
+        )},
     ))
     with TestClient(app) as client:
-        attempt = client.post("/api/auth/oauth2/qr", json={"provider_name": "Test"}).json()
+        attempt = client.post("/api/auth/oauth2/qr", json={"provider_key": "test"}).json()
         state = parse_qs(urlsplit(attempt["authorization_url"]).query)["state"][0]
         callback = client.get(
             "/api/auth/oauth2/callback", params={"state": state, "code": "code"}, follow_redirects=False,

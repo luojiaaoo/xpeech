@@ -79,12 +79,12 @@ function injectPrompt(state: string) {
   return pending;
 }
 
-function createOAuth2Qr(providerName: string, state?: string, channel?: string) {
+function createOAuth2Qr(providerKey: string, state?: string, channel?: string) {
   const create = () => request<OAuth2QrLogin>('/api/auth/oauth2/qr', {
     method: 'POST',
-    body: JSON.stringify({ provider_name: providerName, ...(state ? { state } : {}), ...(channel ? { channel } : {}) }),
+    body: JSON.stringify({ provider_key: providerKey, ...(state ? { state } : {}), ...(channel ? { channel } : {}) }),
   });
-  const requestKey = JSON.stringify([providerName, state ?? null, channel ?? null]);
+  const requestKey = JSON.stringify([providerKey, state ?? null, channel ?? null]);
 
   const existing = oauth2CreateRequests.get(requestKey);
   if (existing) return existing;

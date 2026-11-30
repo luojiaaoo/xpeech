@@ -90,11 +90,11 @@ max_history_days = 30
 cookie_name = "xpeech_session"
 fallback_username = "Unknown" # 所有 OAuth2 服务商共用；未配置此项且无法提取用户名时，登录失败。
 
-# Repeat this array table to configure more OAuth2 providers. provider_name must be unique.
-[[web_client.oauth2]]
+# Add a table with a distinct key for each provider. For link mode, use ?oauth2provider=feishu.
+[web_client.oauth2.feishu]
 enabled = false
-provider_name = "XX"
-# qrcode: display a QR code; link: display a button that opens a new tab.
+provider_name = "飞书"
+# qrcode: display a QR code; link: open the provider authorization page.
 display_type = "qrcode"
 client_id = ""
 client_secret = ""

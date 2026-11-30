@@ -330,6 +330,9 @@ def extract_string_claim(payload: object, expression: str) -> str:
     return outputs[0]
 
 
+OAuth2ProviderKey = Annotated[str, Field(min_length=1)]
+
+
 class OAuth2Config(BaseModel):
     """Optional OAuth2 authorization-code login settings for the web client."""
 
@@ -419,7 +422,7 @@ class WebClientConfig(BaseModel):
         min_length=1,
         pattern=r"^[A-Za-z0-9_-]+$",
     )
-    oauth2: list[OAuth2Config] = Field(default_factory=list)
+    oauth2: dict[OAuth2ProviderKey, OAuth2Config] = Field(default_factory=dict)
     fallback_username: str | None = None
 
     @field_validator("fallback_username")
@@ -431,18 +434,6 @@ class WebClientConfig(BaseModel):
         if not value:
             raise ValueError("web_client.fallback_username cannot be empty")
         return value
-
-    @model_validator(mode="after")
-    def validate_oauth2_provider_names(self) -> "WebClientConfig":
-        provider_names: set[str] = set()
-        for oauth2 in self.oauth2:
-            normalized_name = oauth2.provider_name.casefold()
-            if normalized_name in provider_names:
-                raise ValueError(
-                    f"OAuth2 provider_name must be unique: {oauth2.provider_name}"
-                )
-            provider_names.add(normalized_name)
-        return self
 
 
 class ExtraUserInfoConfig(BaseModel):
@@ -571,7 +562,8 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_username_source(self) -> "Settings":
         if self.extra_user_info.username_claim is None and any(
-            oauth.enabled and oauth.username_source == "extra_user_info" for oauth in self.web_client.oauth2
+            oauth.enabled and oauth.username_source == "extra_user_info"
+            for oauth in self.web_client.oauth2.values()
         ):
             raise ValueError("OAuth2 username_source='extra_user_info' requires extra_user_info.username_claim")
         return self

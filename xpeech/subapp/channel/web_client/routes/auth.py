@@ -117,17 +117,13 @@ def create_auth_router(
             if attempt.expires_at <= now:
                 discard_oauth2_attempt(login_id)
 
-    def resolve_oauth2_provider(provider_name: str) -> OAuth2WebConfig:
+    def resolve_oauth2_provider(provider_key: str) -> OAuth2WebConfig:
         if not config.oauth2:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "OAuth2 登录未启用")
-        normalized_name = provider_name.strip().casefold()
-        for oauth2 in config.oauth2:
-            if oauth2.provider_name.casefold() == normalized_name:
-                return oauth2
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            "OAuth2 登录服务商不存在",
-        )
+        oauth2 = config.oauth2.get(provider_key)
+        if oauth2 is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "OAuth2 登录服务商不存在")
+        return oauth2
 
     async def create_login_session(user: User, response: Response, channel: str = "web_client") -> None:
         """创建登录会话，统一检查账号是否启用。"""
@@ -171,7 +167,7 @@ def create_auth_router(
         body: OAuth2CreateBody,
     ):
         channel = web_channel(body.channel)
-        oauth2 = resolve_oauth2_provider(body.provider_name)
+        oauth2 = resolve_oauth2_provider(body.provider_key)
 
         prune_oauth2_attempts()
         if len(oauth2_attempts) >= OAUTH2_MAX_ATTEMPTS:

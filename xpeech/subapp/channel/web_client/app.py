@@ -150,14 +150,14 @@ def create_app(config: WebConfig) -> FastAPI:
             "system_name": custom.system_name if custom else config.system_name,
             "channel": channel,
             "recommended_questions": custom.recommended_questions if custom else None,
-            "oauth2": [
-                {
+            "oauth2": {
+                provider_key: {
                     "enabled": True,
                     "provider_name": oauth2.provider_name,
                     "display_type": oauth2.display_type,
                 }
-                for oauth2 in config.oauth2
-            ],
+                for provider_key, oauth2 in config.oauth2.items()
+            },
         }
 
     async def current_identity(
@@ -251,8 +251,8 @@ def run(
 
     frontend = Path(__file__).parent / "frontend"
     static_dir = frontend / ("dist" if not dev_frontend else "dist")
-    oauth2_config = tuple(
-        OAuth2WebConfig(
+    oauth2_config = {
+        provider_key: OAuth2WebConfig(
             provider_name=oauth2_settings.provider_name,
             display_type=oauth2_settings.display_type,
             client_id=oauth2_settings.client_id,
@@ -271,9 +271,9 @@ def run(
                 oauth2_settings.extra_authorization_params
             ),
         )
-        for oauth2_settings in settings.web_client.oauth2
+        for provider_key, oauth2_settings in settings.web_client.oauth2.items()
         if oauth2_settings.enabled
-    )
+    }
     config = WebConfig(
         backend_url=backend_url.rstrip("/"),
         session_history_path=settings.web_client.session_history_path.resolve(),

@@ -89,13 +89,13 @@ def organization_client(configured_channels, monkeypatch, tmp_path, oauth_displa
     app = web.create_app(web.WebConfig(
         backend_url="http://backend.test", static_dir=tmp_path / "static", system_name="默认助手",
         session_history_path=tmp_path / "history",
-        oauth2=(web.OAuth2WebConfig(
+        oauth2={"test": web.OAuth2WebConfig(
             provider_name="test", display_type=oauth_display_type, client_id="client", client_secret="secret",
             authorization_url="https://oauth.test/authorize", token_url="https://oauth.test/token",
             userinfo_url="https://oauth.test/user", redirect_uri=None, scopes=(),
             user_id_claim=".sub", username_claim=".name", use_pkce=True,
             token_auth_method="client_secret_post", extra_authorization_params={},
-        ),),
+        )},
     ))
     with TestClient(app) as client:
         yield client, dao, lookup
@@ -136,7 +136,7 @@ def test_organization_filter_checks_oauth_callback_and_poll(organization_client,
     provider.post.return_value = httpx.Response(200, json={"access_token": "token"})
     provider.get.return_value = httpx.Response(200, json={"sub": "admin", "name": "Admin"})
     monkeypatch.setattr(oauth.httpx, "AsyncClient", lambda **kwargs: provider)
-    qr = client.post("/api/auth/oauth2/qr", json={"provider_name": "test", "channel": "crm"}).json()
+    qr = client.post("/api/auth/oauth2/qr", json={"provider_key": "test", "channel": "crm"}).json()
     state = parse_qs(urlsplit(qr["authorization_url"]).query)["state"][0]
     response = client.get("/api/auth/oauth2/callback", params={"state": state, "code": "ok"}, follow_redirects=False)
     if not allowed and oauth_display_type == "link":
@@ -171,13 +171,13 @@ def channel_client(postgres_database, configured_channels, monkeypatch, tmp_path
     app = web.create_app(web.WebConfig(
         backend_url="http://backend.test", static_dir=static, system_name="默认助手",
         session_history_path=tmp_path / "history",
-        oauth2=(web.OAuth2WebConfig(
+        oauth2={"test": web.OAuth2WebConfig(
             provider_name="test", display_type=oauth_display_type, client_id="client", client_secret="secret",
             authorization_url="https://oauth.test/authorize", token_url="https://oauth.test/token",
             userinfo_url="https://oauth.test/user", redirect_uri=None, scopes=(),
             user_id_claim=".sub", username_claim=".name", use_pkce=True,
             token_auth_method="client_secret_post", extra_authorization_params={},
-        ),),
+        )},
     ))
     with TestClient(app) as client:
         yield client
@@ -249,7 +249,7 @@ def test_web_login_rejects_channels_outside_the_allowlist(channel_client, channe
         "user_id": "admin", "password": "admin123456", "channel": channel,
     }).status_code == 422
     assert channel_client.post("/api/auth/oauth2/qr", json={
-        "provider_name": "test", "channel": channel,
+        "provider_key": "test", "channel": channel,
     }).status_code == 422
 
 
@@ -312,7 +312,7 @@ def test_oauth2_binds_channel_to_attempt_and_preserves_it_after_callback(channel
             return httpx.Response(200, json={"sub": "admin", "name": "Admin"})
 
     monkeypatch.setattr(oauth.httpx, "AsyncClient", OAuthClient)
-    body = {"provider_name": "test", "channel": "crm"}
+    body = {"provider_key": "test", "channel": "crm"}
     if entry_state is not None:
         body["state"] = entry_state
     qr_response = channel_client.post("/api/auth/oauth2/qr", json=body)

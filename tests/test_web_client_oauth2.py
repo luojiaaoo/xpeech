@@ -6,9 +6,8 @@ from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 from fastapi.testclient import TestClient
-
-pytestmark = pytest.mark.usefixtures("postgres_database")
 
 web_client_app = import_module("xpeech.subapp.channel.web_client.app")
 oauth_routes = import_module("xpeech.subapp.channel.web_client.routes.auth")
@@ -54,20 +53,16 @@ def test_oauth2_ignores_removed_userinfo_filter_setting():
     assert "userinfo_filter" not in config.model_dump()
 
 
-def test_web_client_oauth2_settings_are_a_list_with_unique_provider_names(
-    tmp_path: Path,
-):
-    config = WebClientSettingsConfig(
-    )
-    assert config.oauth2 == []
+def test_web_client_oauth2_settings_are_keyed_independently_of_display_names():
+    assert WebClientSettingsConfig().oauth2 == {}
 
-    with pytest.raises(ValueError, match="provider_name must be unique"):
-        WebClientSettingsConfig(
-            oauth2=[
-                OAuth2SettingsConfig(provider_name="Provider", username_claim=".name"),
-                OAuth2SettingsConfig(provider_name=" provider ", username_claim=".name"),
-            ],
-        )
+    provider = {"provider_name": "宁盾", "username_claim": ".name"}
+    config = WebClientSettingsConfig(oauth2={"ningdun": provider, "ningdun_backup": provider})
+    assert list(config.oauth2) == ["ningdun", "ningdun_backup"]
+    assert config.oauth2["ningdun"].provider_name == config.oauth2["ningdun_backup"].provider_name == "宁盾"
+
+    with pytest.raises(ValueError, match="valid dictionary"):
+        WebClientSettingsConfig(oauth2=[provider])
 
 
 @pytest.mark.asyncio
@@ -86,6 +81,7 @@ async def test_injected_prompt_redis_has_no_length_limit(monkeypatch):
 
 
 @pytest.mark.parametrize("display_type", ["link", "qrcode"])
+@pytest.mark.usefixtures("postgres_database")
 def test_oauth2_login_maps_to_an_existing_web_user(
     tmp_path: Path,
     monkeypatch,
@@ -128,8 +124,8 @@ def test_oauth2_login_maps_to_an_existing_web_user(
             static_dir=tmp_path / "missing-static",
             system_name="Test Assistant",
             cookie_name="xpeech_session_oauth",
-            oauth2=(
-                OAuth2WebConfig(
+            oauth2={
+                "xx": OAuth2WebConfig(
                     provider_name="XX",
                     display_type=display_type,
                     client_id="oauth-client",
@@ -145,19 +141,19 @@ def test_oauth2_login_maps_to_an_existing_web_user(
                     token_auth_method="client_secret_post",
                     extra_authorization_params={"prompt": "login"},
                 ),
-            ),
+            },
         )
     )
 
     with TestClient(app) as client:
         public_config = client.get("/api/config").json()
-        assert public_config["oauth2"] == [
-            {
+        assert public_config["oauth2"] == {
+            "xx": {
                 "enabled": True,
                 "provider_name": "XX",
                 "display_type": display_type,
-            }
-        ]
+            },
+        }
         assert "redis" not in public_config
 
         assert client.post(
@@ -182,13 +178,13 @@ def test_oauth2_login_maps_to_an_existing_web_user(
         monkeypatch.setattr(prompt_routes, "Redis", MagicMock(return_value=prompt_client))
         qr_response = client.post(
             "/api/auth/oauth2/qr",
-            json={"provider_name": "XX", "state": entry_state},
+            json={"provider_key": "xx", "state": entry_state},
         )
         assert qr_response.status_code == 200
         qr_login = qr_response.json()
         repeated_qr_login = client.post(
             "/api/auth/oauth2/qr",
-            json={"provider_name": "XX", "state": entry_state},
+            json={"provider_key": "xx", "state": entry_state},
         ).json()
         assert repeated_qr_login["login_id"] != qr_login["login_id"]
         assert repeated_qr_login["authorization_url"] != qr_login["authorization_url"]
@@ -271,11 +267,11 @@ def test_oauth2_login_maps_to_an_existing_web_user(
 
         assert client.post(
             "/api/auth/oauth2/qr",
-            json={"provider_name": "XX", "state": "x" * 129},
+            json={"provider_key": "xx", "state": "x" * 129},
         ).status_code == 422
         assert client.post(
             "/api/auth/oauth2/qr",
-            json={"provider_name": "XX", "state": "state+token-1234567890"},
+            json={"provider_key": "xx", "state": "state+token-1234567890"},
         ).status_code == 422
 
     token_request = oauth_requests[0]
@@ -343,34 +339,36 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
             extra_authorization_params={},
         )
 
-    monkeypatch.setattr(web_client_app, "PBKDF2_ITERATIONS", 1)
+    dao = MagicMock(initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock())
+    monkeypatch.setattr(web_client_app, "WebClientDAO", lambda engine: dao)
     monkeypatch.setattr(oauth_routes.httpx, "AsyncClient", FakeOAuthClient)
     app = create_app(
         WebConfig(
             backend_url="http://backend.test",
             static_dir=tmp_path / "missing-static",
             system_name="Test Assistant",
-            oauth2=(
-                provider("First", "first-client", "https://first.example.test"),
-                provider("Second", "second-client", "https://second.example.test"),
-            ),
+            oauth2={
+                "first": provider("宁盾", "first-client", "https://first.example.test"),
+                "second": provider("宁盾", "second-client", "https://second.example.test"),
+            },
         )
     )
 
     with TestClient(app) as client:
-        assert client.get("/api/config").json()["oauth2"] == [
-            {"enabled": True, "provider_name": "First", "display_type": "qrcode"},
-            {"enabled": True, "provider_name": "Second", "display_type": "qrcode"},
-        ]
+        assert client.get("/api/config").json()["oauth2"] == {
+            "first": {"enabled": True, "provider_name": "宁盾", "display_type": "qrcode"},
+            "second": {"enabled": True, "provider_name": "宁盾", "display_type": "qrcode"},
+        }
         assert client.post("/api/auth/oauth2/qr", json={}).status_code == 422
-        assert client.post(
-            "/api/auth/oauth2/qr",
-            json={"provider_name": "missing"},
-        ).status_code == 404
+        for unknown_key in ("missing", "宁盾", "Second", " second "):
+            assert client.post(
+                "/api/auth/oauth2/qr",
+                json={"provider_key": unknown_key},
+            ).status_code == 404
 
         create_response = client.post(
             "/api/auth/oauth2/qr",
-            json={"provider_name": " second "},
+            json={"provider_key": "second"},
         )
         assert create_response.status_code == 200
         oauth2_login = create_response.json()
@@ -399,8 +397,10 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("postgres_database")
 def test_oauth2_endpoints_are_hidden_when_disabled(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(web_client_app, "PBKDF2_ITERATIONS", 1)
+    monkeypatch.setattr(prompt_routes, "Redis", FakeRedis)
     app = create_app(
         WebConfig(
             backend_url="http://backend.test",
@@ -410,10 +410,10 @@ def test_oauth2_endpoints_are_hidden_when_disabled(tmp_path: Path, monkeypatch):
     )
 
     with TestClient(app) as client:
-        assert client.get("/api/config").json()["oauth2"] == []
+        assert client.get("/api/config").json()["oauth2"] == {}
         assert client.post(
             "/api/auth/oauth2/qr",
-            json={"provider_name": "XX"},
+            json={"provider_key": "xx"},
         ).status_code == 404
         assert client.post(
             "/api/auth/login",

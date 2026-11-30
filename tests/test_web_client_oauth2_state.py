@@ -20,14 +20,14 @@ def test_oauth2_state_is_independent_and_unique_for_each_login(entry_state):
         scopes=(), user_id_claim=".sub", use_pkce=True,
         token_auth_method="client_secret_post", extra_authorization_params={},
     )
-    config = WebConfig(backend_url="http://backend", static_dir=Path("."), system_name="Test", oauth2=(oauth,))
+    config = WebConfig(backend_url="http://backend", static_dir=Path("."), system_name="Test", oauth2={"test": oauth})
 
     def current_user():
         return MagicMock()
 
     app = FastAPI()
     app.include_router(create_auth_router(config, MagicMock(), current_user, MagicMock(), MagicMock()))
-    body = {"provider_name": "test"}
+    body = {"provider_key": "test"}
     if entry_state is not None:
         body["state"] = entry_state
     with TestClient(app) as api:

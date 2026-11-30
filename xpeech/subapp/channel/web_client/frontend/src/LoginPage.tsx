@@ -10,8 +10,8 @@ import { Alert, Button, Form, Input, QRCode, Skeleton, Spin, Tabs, Typography, m
 import { authApi } from './api';
 import type { AppConfig, OAuth2Provider, OAuth2QrLogin, User } from './types';
 
-function oauth2LoginKey(providerName: string) {
-  return `oauth2:${providerName}`;
+function oauth2LoginKey(providerKey: string) {
+  return `oauth2:${providerKey}`;
 }
 
 export default function LoginPage({
@@ -32,31 +32,26 @@ export default function LoginPage({
   const [qrRefreshKey, setQrRefreshKey] = useState(0);
 
   const searchParams = new URLSearchParams(window.location.search);
-  const requestedOAuth2Provider = searchParams.get('oauth2provider')?.trim().toLowerCase();
+  const requestedProviderKey = searchParams.get('oauth2provider');
   const stateParam = searchParams.get('state');
   const injectPromptState = stateParam?.trim() ? stateParam : undefined;
-  const oauth2Providers = oauth2.filter((provider) => provider.enabled);
+  const oauth2Providers = Object.entries(oauth2).filter(([, provider]) => provider.enabled);
 
-  // 带 oauth2provider=<provider_name> 参数访问时，跳过登录界面直接跳转授权链接。
-  const autoRedirectProvider = oauth2Providers.find((provider) => (
-    provider.display_type === 'link'
-      && Boolean(requestedOAuth2Provider)
-      && requestedOAuth2Provider === provider.provider_name.trim().toLowerCase()
-  ));
-  const selectedOAuth2Provider = oauth2Providers.find(
-    (provider) => oauth2LoginKey(provider.provider_name) === loginMethod,
-  );
+  const autoRedirectProviderKey = oauth2Providers.find(
+    ([key, provider]) => key === requestedProviderKey && provider.display_type === 'link',
+  )?.[0];
+  const selectedProviderKey = oauth2Providers.find(([key]) => oauth2LoginKey(key) === loginMethod)?.[0];
 
   const redirectToProvider = useCallback(async () => {
-    if (!autoRedirectProvider) return;
+    if (!autoRedirectProviderKey) return;
     setQrError(undefined);
     try {
-      const qr = await authApi.createOAuth2Qr(autoRedirectProvider.provider_name, injectPromptState, channel);
+      const qr = await authApi.createOAuth2Qr(autoRedirectProviderKey, injectPromptState, channel);
       window.location.replace(qr.authorization_url);
     } catch (error) {
       setQrError(String(error));
     }
-  }, [autoRedirectProvider, injectPromptState, channel]);
+  }, [autoRedirectProviderKey, injectPromptState, channel]);
 
   async function submit(values: { user_id: string; password: string }) {
     setSubmitting(true);
@@ -70,18 +65,17 @@ export default function LoginPage({
   }
 
   useEffect(() => {
-    if (autoRedirectProvider || !selectedOAuth2Provider) return;
-    const selectedProviderName = selectedOAuth2Provider.provider_name;
+    if (autoRedirectProviderKey || !selectedProviderKey) return;
 
     let cancelled = false;
     let pollTimer: number | undefined;
 
-    async function beginOAuth2Login() {
+    const beginOAuth2Login = async () => {
       setQrLogin(undefined);
       setQrError(undefined);
       try {
         const qr = await authApi.createOAuth2Qr(
-          selectedProviderName,
+          selectedProviderKey,
           injectPromptState,
           channel,
         );
@@ -106,22 +100,22 @@ export default function LoginPage({
       } catch (error) {
         if (!cancelled) setQrError(String(error));
       }
-    }
+    };
 
     void beginOAuth2Login();
     return () => {
       cancelled = true;
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
     };
-  }, [autoRedirectProvider, injectPromptState, channel, onLogin, qrRefreshKey, selectedOAuth2Provider]);
+  }, [autoRedirectProviderKey, injectPromptState, channel, onLogin, qrRefreshKey, selectedProviderKey]);
 
   useEffect(() => {
-    if (!autoRedirectProvider) return;
+    if (!autoRedirectProviderKey) return;
 
     void redirectToProvider();
-  }, [autoRedirectProvider, redirectToProvider]);
+  }, [autoRedirectProviderKey, redirectToProvider]);
 
-  if (autoRedirectProvider) {
+  if (autoRedirectProviderKey) {
     return (
       <main className="login-page oauth2-auto-redirect">
         {qrError ? (
@@ -134,7 +128,7 @@ export default function LoginPage({
             </div>
           </section>
         ) : (
-          <Spin size="large" tip={`正在前往 ${autoRedirectProvider.provider_name} 授权…`}>
+          <Spin size="large" tip={`正在前往 ${oauth2[autoRedirectProviderKey].provider_name} 授权…`}>
             <div className="oauth2-auto-redirect-placeholder" />
           </Spin>
         )}
@@ -257,8 +251,8 @@ export default function LoginPage({
               centered
               items={[
                 { key: 'password', label: '账号密码', children: passwordLogin },
-                ...oauth2Providers.map((provider) => ({
-                  key: oauth2LoginKey(provider.provider_name),
+                ...oauth2Providers.map(([key, provider]) => ({
+                  key: oauth2LoginKey(key),
                   label: `${provider.provider_name}登录`,
                   children: oauth2Login(provider),
                 })),
