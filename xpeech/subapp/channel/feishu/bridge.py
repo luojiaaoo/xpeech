@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from lark_channel import DedupConfig, Events, InboundMessage, OutboundConfig, PolicyConfig, RetryConfig, SafetyConfig
 from loguru import logger
 
@@ -67,7 +69,14 @@ class FeishuBridge:
                 try:
                     messages.append(await self.inbound.parse_message(source))
                 except UnsupportedFeishuMessageError as exc:
-                    logger.warning(str(exc))
+                    logger.warning("{}; raw_json={}", exc, json.dumps(source.raw, ensure_ascii=False, default=str))
+                except Exception:
+                    logger.exception(
+                        "Failed to parse Feishu message message_id={}; raw_json={}",
+                        source.message_id,
+                        json.dumps(source.raw, ensure_ascii=False, default=str),
+                    )
+                    raise
             if messages:
                 await self.consume(messages)
         finally:
