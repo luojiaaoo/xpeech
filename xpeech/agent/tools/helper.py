@@ -13,6 +13,7 @@ from ...exceptions import PathProtectionError
 from ...utils.helper import dynamic_import, resolve_path_without_symlinks
 from ...utils.security import sandbox
 from ..skills.skill import BUILTIN_SKILLS_DIR
+from ..server.context import get_user_id
 
 
 async def get_mime_type(path: Path) -> str | None:
@@ -58,6 +59,16 @@ def safe_resolve_workspace_path(
     """Resolve a workspace path, including read-only sandbox mount mappings."""
     workspace = workspace.resolve()
     path = _expand_sandbox_home_path(user_path, workspace)
+
+    if path.is_absolute() and path.parts[:2] == ("/", "tmp") and not path.is_relative_to(workspace):
+        user_id = get_user_id()
+        if user_id is None:
+            raise PathProtectionError("A user identity is required to access sandbox /tmp")
+        tmp_root = sandbox.get_sandbox_tmp(user_id)
+        mapped = resolve_path_without_symlinks(tmp_root.joinpath(*path.parts[2:]))
+        if not mapped.is_relative_to(tmp_root):
+            raise PathProtectionError("Path escapes sandbox /tmp")
+        return mapped
 
     # 先确保用户输入没有逃离工作区。
     resolved_path = resolve_path_without_symlinks(workspace / path)

@@ -21,6 +21,14 @@ from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
 
+@pytest.fixture(autouse=True)
+def sandbox_test_user(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    token = user_id_var.set("test-user")
+    yield
+    user_id_var.reset(token)
+
+
 
 def test_existing_tool_configs_keep_the_default_sandbox_lifetime():
     assert ToolConfig().shell.sandbox_idle_timeout_seconds == 600
@@ -395,6 +403,7 @@ linux_sandbox = pytest.mark.skipif(
 @pytest_asyncio.fixture
 async def manager(tmp_path, mock_builtin_skill_dirs, monkeypatch, request):
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "config-home")
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     mock_builtin_skill_dirs([])
     if hasattr(request, "param"):
         monkeypatch.setattr(settings.tool.shell, "sandbox_idle_timeout_seconds", request.param)
@@ -509,7 +518,11 @@ async def test_real_sandbox_reuses_namespaces_tmp_and_background_processes_acros
     assert result.stdout == again.stdout
     other = tmp_path / "bob"
     other.mkdir()
-    isolated = await manager.run("test ! -f /tmp/state; readlink /proc/self/ns/net", other, 2_000, skills_loader=SkillsLoader(other, channel="web_client"))
+    token = user_id_var.set("other-user")
+    try:
+        isolated = await manager.run("test ! -f /tmp/state; readlink /proc/self/ns/net", other, 2_000, skills_loader=SkillsLoader(other, channel="web_client"))
+    finally:
+        user_id_var.reset(token)
     assert isolated.returncode == 0
     assert isolated.stdout != result.stdout.splitlines(keepends=True)[0]
 
@@ -618,5 +631,5 @@ async def test_real_idle_expiry_stops_detached_background_processes(tmp_path, ma
     heartbeat = (workspace / "heartbeat").read_bytes()
     await asyncio.sleep(0.1)
     assert (workspace / "heartbeat").read_bytes() == heartbeat
-    after = await manager.run("test ! -f /tmp/state && test -s heartbeat", workspace, 2_000, skills_loader=SkillsLoader(workspace, channel="web_client"))
+    after = await manager.run('test "$(cat /tmp/state)" = volatile && test -s heartbeat', workspace, 2_000, skills_loader=SkillsLoader(workspace, channel="web_client"))
     assert after.returncode == 0

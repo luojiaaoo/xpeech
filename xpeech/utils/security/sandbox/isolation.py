@@ -11,6 +11,8 @@ from ....agent.server.context import get_user_id
 from ....agent.skills.skill import SkillsLoader
 from ....config.settings import settings
 from ...file_io import ensure_path
+from ...helper import resolve_path_without_symlinks
+from ...ids import validate_user_id
 
 _DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 SANDBOX_EXECUTABLES = ("bwrap", "bash")
@@ -28,6 +30,14 @@ def get_sandbox_home(workspace: Path) -> Path:
     if home.is_symlink():
         raise ValueError(f"Sandbox home must not be a symlink: {home}")
     return ensure_path(home).resolve()
+
+
+def get_sandbox_tmp(user_id: str) -> Path:
+    """Create and validate the user's shared sandbox temporary directory."""
+    root = resolve_path_without_symlinks(settings.path.cache_path / "tmp")
+    directory = resolve_path_without_symlinks(root / validate_user_id(user_id))
+    ensure_path(directory)
+    return directory
 
 
 def _sandbox_path(home: Path) -> str:
@@ -73,6 +83,9 @@ async def wrap_sandbox_command(
     config_home = home / ".config"
     user_id = get_user_id()
     workspace_skills = workspace / "skills"
+    if user_id is None:
+        raise ValueError("User ID is required for the sandbox")
+    sandbox_tmp = get_sandbox_tmp(user_id)
 
     args: list[str] = []
     if network_isolation:
@@ -142,7 +155,7 @@ async def wrap_sandbox_command(
         [
             *("--proc", "/proc"),
             *("--dev", "/dev"),
-            *("--tmpfs", "/tmp"),
+            *("--bind", str(sandbox_tmp), "/tmp"),
             *("--tmpfs", str(workspace.parent)),
             *("--dir", str(workspace)),
             *("--bind", str(workspace), str(workspace)),
