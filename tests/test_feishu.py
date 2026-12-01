@@ -463,15 +463,34 @@ async def test_on_message_logs_raw_json_when_post_parsing_fails(monkeypatch: pyt
     bridge = _bridge_with_channel(SimpleNamespace())
     log_exception = MagicMock()
     monkeypatch.setattr(feishu_bridge, "logger", SimpleNamespace(exception=log_exception))
-    inbound = _inbound_message(PostContent(post={"content_v2": [[{"tag": "code_block"}]]}))
+    inbound = _inbound_message(PostContent(post={"content_v2": [[{"tag": "unknown"}]]}))
     inbound.raw = {"message": {"content": "原始内容", "type": "post"}}
 
-    with pytest.raises(ValueError, match="Unknown tag: code_block"):
+    with pytest.raises(ValueError, match="Unknown tag: unknown"):
         await bridge._on_message(inbound)
 
     args = log_exception.call_args.args
     assert args[1] == inbound.message_id
     assert json.loads(args[2]) == inbound.raw
+
+
+@pytest.mark.asyncio
+async def test_parse_post_preserves_code_block_and_following_text():
+    bridge = _bridge_with_channel(SimpleNamespace())
+    code = "curl -sS -X POST 'http://example.com/upload' \\\n  -F 'file=@./customer-skill.zip'\n"
+    post = PostContent(post={"content_v2": [
+        [{"tag": "code_block", "language": "BASH", "text": code}],
+        [{"tag": "text", "text": "这个是文件上传，你搞个skill上传测试下"}],
+        [{"tag": "code_block", "text": "```nested```"}],
+    ]})
+
+    async with AsyncExitStack() as resources:
+        message = await bridge.inbound.parse_message(_inbound_message(post), resources)
+
+    assert message.content == [TextData(text=(
+        f"```BASH\n{code}```\n这个是文件上传，你搞个skill上传测试下\n"
+        "````\n```nested```\n````"
+    ))]
 
 
 @pytest.mark.asyncio

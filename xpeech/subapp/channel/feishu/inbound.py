@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from contextlib import AsyncExitStack
 from itertools import chain
 from pathlib import Path
@@ -171,6 +172,16 @@ class FeishuInbound:
                         continue
                     if tag == "a":
                         text_buffer.append(f"[{item['text']}]({item['href']})")
+                        continue
+                    if tag == "code_block":
+                        code = item.get("text") or ""
+                        language = item.get("language") or ""
+                        # A longer fence keeps backticks in the original code intact.
+                        longest = max((len(match) for match in re.findall(r"`+", code)), default=0)
+                        fence = "`" * max(3, longest + 1)
+                        language = re.sub(r"[^\w+.#-]", "", language)
+                        separator = "" if code.endswith("\n") else "\n"
+                        text_buffer.append(f"{fence}{language}\n{code}{separator}{fence}")
                         continue
 
                     if text_buffer:
