@@ -545,7 +545,7 @@ async def test_real_sandbox_survives_command_timeout_and_cancellation(tmp_path, 
     )
     await wait_for_command_file(workspace / "sibling.started", sibling)
     sent = asyncio.Event()
-    session = manager.sessions[(None, workspace)]
+    session = manager.sessions[("test-user", workspace)]
     send = session.send
 
     async def observe_send(request):
@@ -602,7 +602,7 @@ async def test_shared_transport_loss_finishes_all_requests_without_replaying_the
     if termination == "shutdown":
         await asyncio.wait_for(manager.close(), 5)
     else:
-        process = manager.sessions[(None, workspace)].process
+        process = manager.sessions[("test-user", workspace)].process
         process.kill()
     results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
     assert all(isinstance(result, SandboxConnectionError) for result in results)
