@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from lark_channel import (
     ChatQueueConfig,
     DedupConfig,
@@ -90,8 +92,15 @@ class FeishuBridge:
                 try:
                     message = await self.inbound.parse_message(source, resources)
                 except UnsupportedFeishuMessageError as exc:
-                    logger.warning(str(exc))
+                    logger.warning("{}; raw_json={}", exc, json.dumps(source.raw, ensure_ascii=False, default=str))
                     continue
+                except Exception:
+                    logger.exception(
+                        "Failed to parse Feishu message message_id={}; raw_json={}",
+                        source.message_id,
+                        json.dumps(source.raw, ensure_ascii=False, default=str),
+                    )
+                    raise
                 if message.content:
                     messages.append(message)
             if messages:

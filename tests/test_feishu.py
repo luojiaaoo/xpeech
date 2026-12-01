@@ -452,9 +452,26 @@ async def test_on_message_ignores_unsupported_message(monkeypatch: pytest.Monkey
     await bridge._on_message(inbound_message)
 
     bridge.channel.unblock_batch_scope.assert_not_called()
-    warning.assert_called_once_with(
-        "Unsupported Feishu message: chat_type=group, content_type=TextContent, message_id=om_message",
-    )
+    warning.assert_called_once()
+    args = warning.call_args.args
+    assert str(args[1]) == "Unsupported Feishu message: chat_type=group, content_type=TextContent, message_id=om_message"
+    assert json.loads(args[2]) == inbound_message.raw
+
+
+@pytest.mark.asyncio
+async def test_on_message_logs_raw_json_when_post_parsing_fails(monkeypatch: pytest.MonkeyPatch):
+    bridge = _bridge_with_channel(SimpleNamespace())
+    log_exception = MagicMock()
+    monkeypatch.setattr(feishu_bridge, "logger", SimpleNamespace(exception=log_exception))
+    inbound = _inbound_message(PostContent(post={"content_v2": [[{"tag": "code_block"}]]}))
+    inbound.raw = {"message": {"content": "原始内容", "type": "post"}}
+
+    with pytest.raises(ValueError, match="Unknown tag: code_block"):
+        await bridge._on_message(inbound)
+
+    args = log_exception.call_args.args
+    assert args[1] == inbound.message_id
+    assert json.loads(args[2]) == inbound.raw
 
 
 @pytest.mark.asyncio
