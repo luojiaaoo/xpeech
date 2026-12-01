@@ -23,6 +23,7 @@ from .research import build_research_tools
 from .schedule import feishu_schedule_cancel, feishu_schedule_cron, feishu_schedule_list, feishu_schedule_once
 from .sessions import build_session_tools
 from .shell import build_shell_tools
+from .sleep import sleep
 from .skills import build_read_skill_tool
 from .web import baidu_search, bing_search, web_fetch
 
@@ -89,6 +90,7 @@ async def register_tools(
     )
     provider.register_function_tool(build_document_tool(workspace=workspace))
     provider.register_function_tool(build_file_message_tools(workspace=workspace))
+    provider.register_function_tool(sleep)
 
     # fragment 是空操作；由工具描述要求模型只在用户明确请求时调用。
     provider.register_function_tool(fragment)

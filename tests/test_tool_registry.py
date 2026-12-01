@@ -403,6 +403,7 @@ async def test_registers_supported_default_and_mcp_tools(
         "browser_preview",
         "read_doc_file",
         "send_file",
+        "sleep",
         "fragment",
         "ask_user_question",
         "list_sessions",

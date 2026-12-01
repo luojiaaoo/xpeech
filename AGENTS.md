@@ -892,6 +892,7 @@ Xpeech 提供以下内置工具：
 | `edit_file` | 编辑工作区内的文件 |
 | `list_dir` | 列出工作区或内置技能目录内容 |
 | `shell` | 执行 Bash 命令（带显式拦截规则和 bwrap 沙盒） |
+| `sleep` | 异步等待指定秒数，`seconds` 为 1 到 30 的整数，适合轮询前短暂等待 |
 | `web_fetch` | 使用 requests 抓取网页、Trafilatura 提取正文和评论并输出 Markdown，保留链接和表格；模型可通过 include_images 选择保留图片信息；支持 HTTP 重定向，不启动浏览器、不执行 JavaScript |
 | `baidu_search` | 使用百度搜索中文网页，返回标题、链接、摘要；支持条数限制，不支持时间过滤 |
 | `bing_search` | 使用必应 RSS 搜索网页，返回标题、链接、摘要；支持条数限制，不支持时间过滤 |
