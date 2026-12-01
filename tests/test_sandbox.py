@@ -98,7 +98,8 @@ async def test_sandbox_can_share_host_network_without_rootlesskit(tmp_path, mock
     assert ("/etc/resolv.conf", "/etc/resolv.conf") in _option_pairs(args, "--ro-bind-try")
     assert args[args.index("--cap-drop") + 1] == "ALL"
     assert args[args.index("--cap-add") + 1] == "CAP_DAC_OVERRIDE"
-    assert _option_pairs(args, "--bind") == [(str(tmp_path), str(tmp_path))]
+    assert (str(settings.path.cache_path / "tmp/test-user"), "/tmp") in _option_pairs(args, "--bind")
+    assert (str(tmp_path), str(tmp_path)) in _option_pairs(args, "--bind")
     assert dict(_option_pairs(args, "--setenv"))["HOME"] == str(tmp_path / "home")
 
 
@@ -119,7 +120,7 @@ async def test_sandbox_workspace_does_not_expand_the_backend_home(tmp_path: Path
     environment = dict(_option_pairs(args, "--setenv"))
     assert environment["HOME"] == str(workspace / "home")
     assert environment["XDG_CONFIG_HOME"] == str(workspace / "home/.config")
-    assert _option_pairs(args, "--bind") == [(str(workspace), str(workspace))]
+    assert (str(workspace), str(workspace)) in _option_pairs(args, "--bind")
     assert args[args.index("--chdir") + 1] == str(workspace)
     assert not backend_home.exists()
 
@@ -293,7 +294,7 @@ async def test_sandbox_command_uses_private_home_and_maps_mirror_configs(
     assert "/usr/local/go/bin" in environment["PATH"].split(":")
     assert environment["SHELL_USER_ID"] == user_id
     assert environment["PATH"].startswith(f"{home / '.local/bin'}:{home / '.npm-global/bin'}:")
-    assert writable_binds == {(str(workspace), str(workspace))}
+    assert writable_binds == {(str(workspace), str(workspace)), (str(settings.path.cache_path / "tmp" / user_id), "/tmp")}
     assert {
         (str(config_home / relative_path), str(home / relative_path)) for relative_path in config_files
     } <= read_only_binds

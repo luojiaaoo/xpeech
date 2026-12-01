@@ -197,3 +197,31 @@ async def test_read_file_decodes_one_snapshot_even_if_file_is_replaced(tmp_path,
     assert await _read_file_tool(tmp_path)(ReadFileArgs(path=path.name)) == (
         "1| old\n\n(End of file — 1 lines total)"
     )
+
+@pytest.mark.asyncio
+async def test_sandbox_tmp_is_shared_and_isolated_by_user(tmp_path, monkeypatch):
+    from xpeech.agent.server.context import user_id_var
+    from xpeech.config.settings import settings
+    from xpeech.agent.tools.helper import safe_resolve_workspace_path
+
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    _, _, read_file, write_file, _ = build_file_tools(workspace)
+    token = user_id_var.set("alice")
+    try:
+        await write_file(WriteFileArgs(path="/tmp/file.txt", content="shared"))
+        assert (tmp_path / "cache/tmp/alice/file.txt").read_text() == "shared"
+        assert "shared" in await read_file(ReadFileArgs(path="/tmp/file.txt"))
+        with pytest.raises(PathProtectionError):
+            safe_resolve_workspace_path(Path("/tmp/../bob/file.txt"), workspace)
+        (tmp_path / "cache/tmp/alice/link").symlink_to(tmp_path, target_is_directory=True)
+        with pytest.raises(PathProtectionError):
+            safe_resolve_workspace_path(Path("/tmp/link/file"), workspace)
+    finally:
+        user_id_var.reset(token)
+    token = user_id_var.set("bob")
+    try:
+        assert not safe_resolve_workspace_path(Path("/tmp/file.txt"), workspace).exists()
+    finally:
+        user_id_var.reset(token)

@@ -339,6 +339,7 @@ linux_sandbox = pytest.mark.skipif(
 @pytest_asyncio.fixture
 async def manager(tmp_path, mock_builtin_skill_dirs, monkeypatch, request):
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "config-home")
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     mock_builtin_skill_dirs([])
     if hasattr(request, "param"):
         monkeypatch.setattr(settings.tool.shell, "sandbox_idle_timeout_seconds", request.param)
@@ -450,7 +451,7 @@ async def test_real_sandbox_reuses_namespaces_tmp_and_background_processes_acros
     assert result.stdout == again.stdout
     other = tmp_path / "bob"
     other.mkdir()
-    isolated = await manager.run("test ! -f /tmp/state; readlink /proc/self/ns/net", other, 2_000, skills_loader=SkillsLoader(other, channel="web_client", user_id="test-user"))
+    isolated = await manager.run("test ! -f /tmp/state; readlink /proc/self/ns/net", other, 2_000, skills_loader=SkillsLoader(other, channel="web_client", user_id="other-user"))
     assert isolated.returncode == 0
     assert isolated.stdout != result.stdout.splitlines(keepends=True)[0]
 
@@ -559,5 +560,5 @@ async def test_real_idle_expiry_stops_detached_background_processes(tmp_path, ma
     heartbeat = (workspace / "heartbeat").read_bytes()
     await asyncio.sleep(0.1)
     assert (workspace / "heartbeat").read_bytes() == heartbeat
-    after = await manager.run("test ! -f /tmp/state && test -s heartbeat", workspace, 2_000, skills_loader=SkillsLoader(workspace, channel="web_client", user_id="test-user"))
+    after = await manager.run('test "$(cat /tmp/state)" = volatile && test -s heartbeat', workspace, 2_000, skills_loader=SkillsLoader(workspace, channel="web_client", user_id="test-user"))
     assert after.returncode == 0
