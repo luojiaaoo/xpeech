@@ -22,6 +22,7 @@ from .research import build_research_tools
 from .schedule import feishu_schedule_cancel, feishu_schedule_cron, feishu_schedule_list, feishu_schedule_once
 from .sessions import build_session_tools
 from .shell import build_shell_tools
+from .sleep import sleep
 from .skills import build_read_skill_tool
 from .web import baidu_search, bing_search, web_fetch
 
@@ -81,6 +82,7 @@ async def register_tools(
     )
     provider.register_function_tool(build_document_tool(workspace=workspace))
     provider.register_function_tool(build_file_message_tools(workspace=workspace))
+    provider.register_function_tool(sleep)
     if not not_interactive:
         provider.register_function_tool(ask_user_question)
     for tool in build_session_tools(
