@@ -85,7 +85,7 @@ async def wrap_sandbox_command(
     workspace_skills = workspace / "skills"
     if user_id is None:
         raise ValueError("User ID is required for the sandbox")
-    sandbox_tmp = get_sandbox_tmp(user_id)
+    sandbox_tmp = await anyio.to_thread.run_sync(get_sandbox_tmp, user_id)
 
     args: list[str] = []
     if network_isolation:
