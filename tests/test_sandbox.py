@@ -26,6 +26,14 @@ from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES, SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.session import SandboxManager
 
+@pytest.fixture(autouse=True)
+def sandbox_test_user(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    token = user_id_var.set("test-user")
+    yield
+    user_id_var.reset(token)
+
+
 
 @pytest_asyncio.fixture(autouse=True)
 async def shell_sessions(monkeypatch):
@@ -40,6 +48,39 @@ async def shell_sessions(monkeypatch):
 def _option_pairs(args: list[str], option: str) -> list[tuple[str, str]]:
     return [(args[index + 1], args[index + 2]) for index, value in enumerate(args) if value == option]
 
+
+
+@pytest.mark.asyncio
+async def test_sandbox_tmp_is_created_off_event_loop(tmp_path, monkeypatch):
+    import threading
+    from xpeech.utils.security.sandbox import isolation
+
+    event_loop_thread = threading.get_ident()
+    original = isolation.get_sandbox_tmp
+    worker_threads = []
+
+    def prepare(user_id):
+        worker_threads.append(threading.get_ident())
+        return original(user_id)
+
+    monkeypatch.setattr(isolation, "get_sandbox_tmp", prepare)
+    await sandbox.wrap_sandbox_command(
+        "true", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
+    )
+    assert (tmp_path / "cache" / "tmp" / "test-user").is_dir()
+    assert worker_threads and worker_threads[0] != event_loop_thread
+
+
+@pytest.mark.asyncio
+async def test_sandbox_requires_user_identity(tmp_path):
+    token = user_id_var.set(None)
+    try:
+        with pytest.raises(ValueError, match="User ID is required"):
+            await sandbox.wrap_sandbox_command(
+                "true", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
+            )
+    finally:
+        user_id_var.reset(token)
 
 def test_sandbox_homes_are_created_inside_each_workspace(tmp_path: Path) -> None:
     first_workspace = tmp_path / "first-workspace"

@@ -21,6 +21,14 @@ from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
 
+@pytest.fixture(autouse=True)
+def sandbox_test_user(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    token = user_id_var.set("test-user")
+    yield
+    user_id_var.reset(token)
+
+
 
 def test_existing_tool_configs_keep_the_default_sandbox_lifetime():
     assert ToolConfig().shell.sandbox_idle_timeout_seconds == 600
@@ -451,7 +459,11 @@ async def test_real_sandbox_reuses_namespaces_tmp_and_background_processes_acros
     assert result.stdout == again.stdout
     other = tmp_path / "bob"
     other.mkdir()
-    isolated = await manager.run("test ! -f /tmp/state; readlink /proc/self/ns/net", other, 2_000, skills_loader=SkillsLoader(other, channel="web_client", user_id="other-user"))
+    token = user_id_var.set("other-user")
+    try:
+        isolated = await manager.run("test ! -f /tmp/state; readlink /proc/self/ns/net", other, 2_000, skills_loader=SkillsLoader(other, channel="web_client", user_id="other-user"))
+    finally:
+        user_id_var.reset(token)
     assert isolated.returncode == 0
     assert isolated.stdout != result.stdout.splitlines(keepends=True)[0]
 
@@ -474,7 +486,7 @@ async def test_real_sandbox_survives_command_timeout_and_cancellation(tmp_path, 
     )
     await wait_for_command_file(workspace / "sibling.started", sibling)
     sent = asyncio.Event()
-    session = manager.sessions[(None, workspace)]
+    session = manager.sessions[("test-user", workspace)]
     send = session.send
 
     async def observe_send(request):
@@ -531,7 +543,7 @@ async def test_shared_transport_loss_finishes_all_requests_without_replaying_the
     if termination == "shutdown":
         await asyncio.wait_for(manager.close(), 5)
     else:
-        process = manager.sessions[(None, workspace)].process
+        process = manager.sessions[("test-user", workspace)].process
         process.kill()
     results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 5)
     assert all(isinstance(result, SandboxConnectionError) for result in results)
