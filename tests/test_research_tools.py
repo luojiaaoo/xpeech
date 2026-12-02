@@ -7,9 +7,12 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from xpeech.agent.server.context import user_id_var
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import research
+from xpeech.agent.tools.file_message import FilePathArgs, build_file_message_tools
 from xpeech.agent.tools.research import ArxivDownloadArgs, ArxivSearchArgs, build_research_tools
+from xpeech.config.settings import settings
 from xpeech.exceptions import PathProtectionError
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -111,21 +114,37 @@ async def test_search_empty_and_network_failure(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_download_normalizes_ids_saves_and_reuses_pdf(tmp_path, monkeypatch, article, pdf_client):
+@pytest.mark.parametrize("download_dir", ["papers", "~/papers", "/tmp/papers"])
+async def test_download_normalizes_ids_saves_and_reuses_pdf(tmp_path, monkeypatch, article, pdf_client, download_dir):
     def client_results(self, *, search):
         assert search.id_list == ["2103.03404v2"]
         return iter([article])
 
     monkeypatch.setattr(research.arxiv.Client, "results", client_results)
-    _, download = build_research_tools(tmp_path)
-    args = ArxivDownloadArgs(id_list=[" arXiv:2103.03404v2 ", "2103.03404v2"], download_dir="papers")
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
+    workspace = tmp_path / "alice"
+    workspace.mkdir()
+    _, download = build_research_tools(workspace)
+    args = ArxivDownloadArgs(id_list=[" arXiv:2103.03404v2 ", "2103.03404v2"], download_dir=download_dir)
     assert args.id_list == ["2103.03404v2"]
-    result = json.loads(await download(args))
-    target = tmp_path / "papers" / "2103.03404v2.pdf"
-    assert result[0]["pdf_path"] == str(target)
+    token = user_id_var.set("alice")
+    try:
+        result = json.loads(await download(args))
+        source = result[0]["pdf_path"]
+        send_file = build_file_message_tools(workspace)
+        assert send_file(FilePathArgs(source=source)).source == source
+        await download(args)
+    finally:
+        user_id_var.reset(token)
+    target = {
+        "papers": workspace / "papers",
+        "~/papers": workspace / "home/papers",
+        "/tmp/papers": tmp_path / "cache/tmp/alice/papers",
+    }[download_dir] / "2103.03404v2.pdf"
+    assert source == f"{download_dir}/2103.03404v2.pdf"
     assert target.read_bytes() == b"%PDF-1.4 example"
     assert len(list(target.parent.iterdir())) == 1
-    await download(args)
     assert len(pdf_client) == 1
 
 

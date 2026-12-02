@@ -39,7 +39,7 @@ class ArxivDownloadArgs(BaseModel):
         description="arXiv 论文 ID 列表，一次最多 5 篇，例如 2103.03404、2103.03404v2、hep-th/9901001",
     )
     download_dir: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] = Field(
-        description="工作区内的 PDF 保存目录，支持相对路径、绝对路径和 ~/，不存在时自动创建"
+        description="工作区或沙盒 /tmp 内的 PDF 保存目录，支持相对路径、绝对路径和 ~/，不存在时自动创建"
     )
 
     @field_validator("id_list")
@@ -120,8 +120,10 @@ async def _download_pdf(pdf_url: str, target: Path) -> Path:
 async def _download_one(paper_id: str, download_dir: Path, workspace: Path) -> dict[str, Any]:
     payload = await asyncify(_lookup_article)(paper_id)
     safe_name = re.sub(r"[^\w.-]", "_", payload["id"])
-    target = safe_resolve_workspace_path(download_dir / f"{safe_name}.pdf", workspace)
-    payload["pdf_path"] = str(await _download_pdf(payload["pdf_url"], target))
+    path = download_dir / f"{safe_name}.pdf"
+    target = safe_resolve_workspace_path(path, workspace)
+    await _download_pdf(payload["pdf_url"], target)
+    payload["pdf_path"] = str(path)
     return payload
 
 
@@ -144,14 +146,14 @@ def build_research_tools(workspace: Path):
     base = workspace.resolve()
 
     async def arxiv_download(args: ArxivDownloadArgs) -> str:
-        """按 arXiv 论文 ID 下载 PDF 到工作区内指定目录，返回论文元数据和本地路径。一次最多 5 篇；目录不存在时自动创建，单篇失败不影响其他论文。"""
+        """按 arXiv 论文 ID 下载 PDF 到工作区或沙盒 /tmp，返回论文元数据和文件路径。一次最多 5 篇；目录不存在时自动创建，单篇失败不影响其他论文。"""
         download_dir = safe_resolve_workspace_path(Path(args.download_dir), base)
         await anyio.Path(download_dir).mkdir(parents=True, exist_ok=True)
 
         async def collect(paper_id: str) -> dict[str, Any] | str:
             try:
                 async with asyncio.timeout(_DOWNLOAD_TIMEOUT_SECONDS):
-                    return await _download_one(paper_id, download_dir, base)
+                    return await _download_one(paper_id, Path(args.download_dir), base)
             except TimeoutError:
                 return "下载超时"
             except Exception as error:  # noqa: BLE001 - 单篇失败不能取消其他论文下载
