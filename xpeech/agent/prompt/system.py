@@ -81,6 +81,7 @@ def _get_identity(workspace: Path, channel: str) -> str:
                 - Prefer UTF-8.
                 - Use file tools when they are simpler or more reliable than shell commands.
                 - When executing shell, use the command name from PATH (e.g., `cat`, `uv`) instead of absolute paths (e.g., `/usr/bin/cat`, `/usr/local/bin/uv`).
+                - Run Python and pip only through `uv`, for example `uv run python script.py` and `uv pip install package`.
 
                 ## Workspace
                 Your workspace is at: {workspace}
