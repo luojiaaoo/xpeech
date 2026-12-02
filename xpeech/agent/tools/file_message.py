@@ -32,6 +32,8 @@ def build_file_message_tools(workspace: Path):
             raise FileNotFoundError(f"File not found: {path}")
         if not file_path.is_file():
             raise ValueError(f"Not a file: {path}")
+        if file_path.stat().st_size == 0:
+            raise ValueError(f"File is empty: {path}")
         return SendFileRequest(source=args.source)
 
     return send_file
