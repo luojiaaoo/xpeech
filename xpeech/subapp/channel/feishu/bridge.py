@@ -38,6 +38,7 @@ class FeishuBridge:
         app_secret: str,
         *,
         channel: XpeechFeishuChannel | None = None,
+        output_mode: str = "detailed",
     ):
         self.chat_url = chat_url
         self.app_id = app_id
@@ -74,6 +75,7 @@ class FeishuBridge:
             self.formatter,
             self.interactions,
             self.tools,
+            output_mode=output_mode,
         )
         self.channel.on(Events.MESSAGE, self._on_message)
         self.channel.on(Events.CARD_ACTION, self.interactions.handle_action)

@@ -16,7 +16,8 @@ from .config import DEFAULT_SESSION_ID, EMOJI_TYPES
 from .delivery import FeishuDelivery, ensure_send_success
 from .formatting import FeishuEventFormatter
 from .interactions import FeishuInteractions, InteractionCard
-from .tools import FeishuTools, ToolProgress
+from .progress import FeishuProgress
+from .tools import FeishuTools
 
 
 class FeishuConversation:
@@ -30,6 +31,8 @@ class FeishuConversation:
         formatter: FeishuEventFormatter,
         interactions: FeishuInteractions,
         tools: FeishuTools,
+        *,
+        output_mode: str = "detailed",
     ):
         self.chat_url = chat_url
         self.channel = channel
@@ -37,6 +40,7 @@ class FeishuConversation:
         self.formatter = formatter
         self.interactions = interactions
         self.tools = tools
+        self.output_mode = output_mode
 
     async def add_reaction(self, msg: Message) -> None:
         await self.channel.add_reaction(msg.message_id, random.choice(EMOJI_TYPES))
@@ -48,7 +52,9 @@ class FeishuConversation:
         reply_to = message.message_id
         sender_name = message.sender_name
         received_output = False
-        tool_progress = ToolProgress()
+        progress = FeishuProgress(
+            self.tools, self.delivery, self.formatter, mode=self.output_mode,
+        )
         confirmation_cards: dict[str, InteractionCard] = {}
         interaction_message_ids: set[str] = set()
         for source in messages:
@@ -69,10 +75,7 @@ class FeishuConversation:
                 async for event in events:
                     received_output = True
                     if event.event in {ChatEventType.TOOL_CALL, ChatEventType.TOOL_CALL_RESULT}:
-                        if event.event == ChatEventType.TOOL_CALL:
-                            await self.tools.finish_tool_progress(tool_progress)
-                            tool_progress = ToolProgress()
-                        await self.tools.send_tool_progress(chat_id, event, tool_progress)
+                        await progress.send_tool(chat_id, event)
                         if event.event == ChatEventType.TOOL_CALL_RESULT:
                             payload = json.loads(event.context)
                             tool_call_id = payload["tool_call_id"]
@@ -108,6 +111,10 @@ class FeishuConversation:
                             confirmation_cards[tool_call_id] = card
                         continue
 
+                    if event.event == ChatEventType.THINKING:
+                        await progress.send_thinking(chat_id, event, user_id, sender_name)
+                        continue
+
                     formatted = self.formatter._format_chat_event(event)
                     if formatted:
                         message, iter_content = formatted
@@ -141,7 +148,7 @@ class FeishuConversation:
             for message_id in interaction_message_ids:
                 self.interactions.interaction_cards.pop(message_id, None)
             if received_output:
-                await self.tools.finish_tool_progress(tool_progress)
+                await progress.finish()
 
     async def _send_backend_error(
         self,

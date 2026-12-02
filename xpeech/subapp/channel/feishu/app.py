@@ -36,7 +36,10 @@ from .schedule import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    bridge = FeishuBridge(app.state.chat_url, settings.feishu.app_id, settings.feishu.app_secret)
+    bridge = FeishuBridge(
+        app.state.chat_url, settings.feishu.app_id, settings.feishu.app_secret,
+        output_mode=settings.feishu.output_mode,
+    )
     async with AsyncExitStack() as cleanup:
         await cleanup.enter_async_context(redis_pool())
         client = await cleanup.enter_async_context(httpx.AsyncClient())

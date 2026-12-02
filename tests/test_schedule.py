@@ -344,7 +344,12 @@ async def test_channel_lifespan_owns_connection_and_scheduler(tmp_path, monkeypa
         finally:
             stopped.set()
 
-    monkeypatch.setattr(service, "FeishuBridge", lambda *a: SimpleNamespace(start=start, channel=SimpleNamespace()))
+    def make_bridge(_chat_url, _app_id, _app_secret, *, output_mode):
+        assert output_mode == "brief"
+        return SimpleNamespace(start=start, channel=SimpleNamespace())
+
+    monkeypatch.setattr(service.settings.feishu, "output_mode", "brief")
+    monkeypatch.setattr(service, "FeishuBridge", make_bridge)
     monkeypatch.setattr(service, "get_database_engine", lambda: engine)
     monkeypatch.setattr(service.app.state, "chat_url", "http://backend.test", raising=False)
     try:

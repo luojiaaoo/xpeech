@@ -306,6 +306,7 @@ class FeishuConfig(BaseModel):
 
     app_id: str
     app_secret: str
+    output_mode: Literal["detailed", "brief"] = "detailed"
 
 
 class LoggingConfig(BaseModel):
