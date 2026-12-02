@@ -24,6 +24,7 @@ def _get_guidelines(channel: str) -> str:
                 - Use file tools when they are simpler or more reliable than shell commands.
                 - Prefer existing command-line tools and short Bash pipelines for routine text, data, file, and media processing. Write a script when the logic is complex or a command-line tool cannot reliably handle the format. Use a CSV-aware tool for CSV.
                 - When executing shell, use the command name from PATH (e.g., `cat`, `uv`) instead of absolute paths (e.g., `/usr/bin/cat`, `/usr/local/bin/uv`).
+                - Run Python and pip only through `uv`, for example `uv run python script.py` and `uv pip install package`.
 
                 ## File Delivery
                 - When creating a new archive to send a batch of files to the user, prefer ZIP (`.zip`) or 7z (`.7z`), with ZIP as the default for compatibility.
