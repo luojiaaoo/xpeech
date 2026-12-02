@@ -11,26 +11,32 @@ const event = (type: ChatEvent['event'], context = ''): ChatEvent => ({ event: t
 const tools = (type: 'tool_call', rows: unknown[][]) => event(type, JSON.stringify(rows));
 const toolResult = (result: ToolCallResult) => event('tool_call_result', JSON.stringify(result));
 
-test('folds a running turn into one process item until its final reply is known', () => {
+test('keeps the latest assistant reply visible until another reply arrives', () => {
   const initial = startChatTurn([], '读取文件');
   const placeholder = chatDisplayItems(initial, true);
   assert.deepEqual(placeholder.map(item => item.role), ['user', 'process']);
-  const messages = apply([
+  const firstReply = apply([
     event('thinking', '先分析'), event('thinking_end'),
     event('assistant', '我先读取文件'), event('assistant_end'),
     tools('tool_call', [['a', 'read_file', {}]]),
     toolResult({ id: 'a', name: 'read_file', result: 'ok', duration_seconds: 1 }),
-    event('assistant', '读取完成'),
   ], initial);
+  const waiting = chatDisplayItems(firstReply, true);
+  assert.deepEqual(waiting.map(item => item.role), ['user', 'process', 'assistant']);
+  assert.equal(waiting[2].role === 'assistant' && waiting[2].content, '我先读取文件');
+  assert.deepEqual(waiting[1].role === 'process' && waiting[1].messages.map(item => item.role), ['thinking', 'tool']);
+
+  const messages = appendChatEvent(firstReply, event('assistant', '读取完成'));
   const before = structuredClone(messages);
   const items = chatDisplayItems(messages, true);
-  assert.deepEqual(items.map(item => item.role), ['user', 'process']);
+  assert.deepEqual(items.map(item => item.role), ['user', 'process', 'assistant']);
   const process = items[1];
   assert.equal(process.key, placeholder[1].key);
   assert.equal(process.role, 'process');
   if (process.role !== 'process') throw new Error('Expected process item');
   assert.equal(process.running, true);
-  assert.deepEqual(process.messages.map(item => item.role), ['thinking', 'assistant', 'tool', 'assistant']);
+  assert.deepEqual(process.messages.map(item => item.role), ['thinking', 'assistant', 'tool']);
+  assert.equal(items[2].role === 'assistant' && items[2].content, '读取完成');
 
   const finished = chatDisplayItems(finishChatTurn(messages));
   assert.deepEqual(finished.map(item => item.role), ['user', 'process', 'assistant', 'summary']);

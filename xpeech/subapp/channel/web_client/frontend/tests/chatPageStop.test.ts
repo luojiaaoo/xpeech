@@ -173,8 +173,9 @@ test('the process receives its running state and usage while the final answer an
     { event: 'assistant', context: '最终回复' },
     { event: 'token_usage', context: '{"总 Token":100,"会话时长":"2秒"}' },
   ]) stream.receive(event);
-  assert.deepEqual(Array.from(page.items(), (item: any) => item.role), ['user', 'process', 'summary']);
+  assert.deepEqual(Array.from(page.items(), (item: any) => item.role), ['user', 'process', 'assistant', 'summary']);
   assert.equal(page.items()[1].key, initialProcess.key);
+  assert.equal(page.items()[2].content.props.children.props.content, '最终回复');
   stream.finish();
   await tick();
 

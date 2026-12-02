@@ -127,8 +127,8 @@ export function chatDisplayItems(messages: ChatMessage[], running = false): Chat
     while (end < messages.length && messages[end].role !== 'user') end++;
     const turn = messages.slice(start, end);
     const active = running && end === messages.length;
-    // The last assistant message is only known when the request has ended.
-    const finalReply = active ? undefined : turn.findLast((item) => item.role === 'assistant');
+    // Keep the latest reply visible until another assistant message replaces it.
+    const finalReply = turn.findLast((item) => item.role === 'assistant');
     const process = turn.filter((item) => item !== finalReply && (
       item.role === 'assistant' || item.role === 'thinking' || item.role === 'tool' || item.role === 'status'
     ));
