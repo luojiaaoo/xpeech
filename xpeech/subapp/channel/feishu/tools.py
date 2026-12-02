@@ -124,8 +124,9 @@ BRIEF_TOOL_LIST_MAX_CHARS = 3000
 class FeishuBriefTools:
     """Maintain the single brief tool card for one request."""
 
-    def __init__(self, channel: XpeechFeishuChannel):
+    def __init__(self, channel: XpeechFeishuChannel, formatter: FeishuEventFormatter):
         self.channel = channel
+        self.formatter = formatter
         self.card_id: str | None = None
         self.sequence = 0
         self.text = ""
@@ -145,12 +146,7 @@ class FeishuBriefTools:
         new_text = self.text
         if not self.truncated:
             for call in calls:
-                arguments = call["arguments"]
-                if not isinstance(arguments, str):
-                    arguments = json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
-                arguments = arguments.replace("\r", "\\r").replace("\n", "\\n")
-                name = str(call["name"]).replace("\r", "\\r").replace("\n", "\\n")
-                line = f"{name} {arguments}"
+                line = self.formatter._format_tool_title(call, single_line=True)
                 candidate = f"{new_text}\n{line}" if new_text else line
                 if len(candidate) > BRIEF_TOOL_LIST_MAX_CHARS:
                     prefix = candidate[:BRIEF_TOOL_LIST_MAX_CHARS - 1]
