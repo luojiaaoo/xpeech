@@ -35,7 +35,10 @@ from .schedule import (
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    bridge = FeishuBridge(app.state.chat_url, settings.feishu.app_id, settings.feishu.app_secret)
+    bridge = FeishuBridge(
+        app.state.chat_url, settings.feishu.app_id, settings.feishu.app_secret,
+        output_mode=settings.feishu.output_mode,
+    )
     async with httpx.AsyncClient() as client:
         runtime = FeishuScheduleRuntime(app.state.chat_url, client, bridge.channel)
         await ensure_async(start_background_scheduler)(
