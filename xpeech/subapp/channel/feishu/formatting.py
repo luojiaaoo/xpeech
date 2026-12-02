@@ -239,12 +239,17 @@ class FeishuEventFormatter:
             return text
         return text[: max(0, max_chars - 1)] + "…"
 
-    def _format_tool_title(self, call: dict[str, Any]) -> str:
-        """所有工具统一显示函数名和原始参数。"""
+    def _format_tool_title(self, call: dict[str, Any], *, single_line: bool = False) -> str:
+        """显示函数名和参数预览。"""
+        name = str(call["name"])
         arguments = call["arguments"]
         text = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False, separators=(",", ":"))
+        if single_line:
+            name = name.replace("\r", "\\r").replace("\n", "\\n")
+            text = text.replace("\r", "\\r").replace("\n", "\\n")
         text = self._truncate(text, OUTPUT_EVENT_TYPES[ChatEventType.TOOL_CALL].get("max_argument_chars"))
-        return f'{call["name"]} {text}'
+        separator = " · " if single_line else " "
+        return f"{name}{separator}{text}"
 
     def _format_tool_result(self, result: Any) -> str:
         """展开普通工具调用只显示输出。"""

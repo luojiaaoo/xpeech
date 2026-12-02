@@ -27,7 +27,7 @@ class FeishuProgress:
         self.formatter = formatter
         self.mode = mode
         self.progress = ToolProgress()
-        self.brief_tools = FeishuBriefTools(tools.channel)
+        self.brief_tools = FeishuBriefTools(tools.channel, formatter)
 
     async def send_thinking(self, to: str, event: ChatEvent, user_id: str, sender_name: str) -> None:
         if self.mode == "brief":

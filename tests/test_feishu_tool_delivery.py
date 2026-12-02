@@ -565,6 +565,7 @@ async def test_brief_mode_consumes_thinking_and_combines_tool_calls(monkeypatch)
     bridge.conversation.output_mode = "brief"
     bridge.delivery.channel_send = AsyncMock()
     consumed = []
+    long_content = "<svg>" + "图" * 3_000 + "</svg>"
 
     async def thinking():
         consumed.append("start")
@@ -581,15 +582,19 @@ async def test_brief_mode_consumes_thinking_and_combines_tool_calls(monkeypatch)
             "id": "one", "result": "private result",
         })
         yield tool_event(ChatEventType.TOOL_CALL, [
+            ("write", "write_file", {"content": long_content, "path": "poster.svg"}),
             ("two", "read_file", {}),
             ("three", "another_tool", {}),
         ])
+        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "write", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "two", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "three", "result": ""})
         yield ChatEvent(event=ChatEventType.COMMAND, context="done")
 
-    first_entry = 'shell {"command":"`echo` **text** [link](example) <&>"}'
-    summary = f"{first_entry}\nread_file {{}}\nanother…"
+    first_entry = 'shell · {"command":"`echo` **text** [link](example) <&>"}'
+    argument_prefix = '{"content":"<svg>'
+    preview = argument_prefix + "图" * (159 - len(argument_prefix)) + "…"
+    summary = f"{first_entry}\nwrite_file · {preview}\nread_file · {{}}\nanother…"
     monkeypatch.setattr(conversation_module, "iter_chat_events", events)
     monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(tools, "BRIEF_TOOL_LIST_MAX_CHARS", len(summary))
