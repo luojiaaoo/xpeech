@@ -330,35 +330,60 @@ async def health() -> dict[str, bool]:
     return {"ok": True}
 
 
+async def _start_device_authorization(user_id: str, scopes: list[str]) -> dict[str, Any]:
+    """Create or reuse a device code while the caller holds the user's lock."""
+    existing = store.authorization(user_id, pending_only=True, valid_at=int(time.time()))
+    if existing and set(existing.scope.split()) == set(scopes):
+        authorization = existing
+    else:
+        data = await _request_device_code(scopes)
+        now = int(time.time())
+        authorization = DeviceAuthorization(
+            user_id=user_id,
+            device_code=data["device_code"],
+            user_code=data.get("user_code", ""),
+            verification_uri=data.get("verification_uri", ""),
+            verification_uri_complete=data.get("verification_uri_complete") or data.get("verification_uri", ""),
+            scope=" ".join(scopes),
+            interval_seconds=max(1, int(data.get("interval", 5))),
+            expires_at=now + max(1, int(data.get("expires_in", data.get("expire_in", 240)))),
+            updated_at=now,
+        )
+        store.save_authorization(authorization)
+    _schedule_poll(user_id)
+    return {
+        "status": "pending",
+        "authorization_url": authorization.verification_uri_complete or authorization.verification_uri,
+        "verification_uri": authorization.verification_uri,
+        "user_code": authorization.user_code,
+        "expires_at": authorization.expires_at,
+        "scopes": scopes,
+    }
+
+
 @app.post("/v1/authorization/start")
 async def authorization_start(payload: StartRequest) -> dict[str, Any]:
     async with store.lock(payload.user_id):
         scopes = store.scopes(payload.user_id, payload.scopes)
-        now = int(time.time())
-        existing = store.authorization(payload.user_id, pending_only=True, valid_at=now)
-        if existing and set(existing.scope.split()) == set(scopes):
-            _schedule_poll(payload.user_id)
-            return {"status": "pending", "authorization_url": existing.verification_uri_complete or existing.verification_uri, "verification_uri": existing.verification_uri, "user_code": existing.user_code, "expires_at": existing.expires_at, "scopes": scopes}
-        data = await _request_device_code(scopes)
-        expires_in = max(1, int(data.get("expires_in", data.get("expire_in", 240))))
-        now = int(time.time())
-        # The device authorization endpoint owns the lifetime.  Do not add a
-        # second deployment-specific timeout that can disagree with Feishu.
-        expires_at = now + expires_in
-        interval = max(1, int(data.get("interval", 5)))
-        store.save_authorization(DeviceAuthorization(
-            user_id=payload.user_id,
-            device_code=data["device_code"],
-            user_code=data.get("user_code", ""),
-            verification_uri=data.get("verification_uri", ""),
-            verification_uri_complete=data.get("verification_uri_complete", data.get("verification_uri", "")),
-            scope=" ".join(scopes),
-            interval_seconds=interval,
-            expires_at=expires_at,
-            updated_at=now,
-        ))
-    _schedule_poll(payload.user_id)
-    return {"status": "pending", "authorization_url": data.get("verification_uri_complete") or data.get("verification_uri"), "verification_uri": data.get("verification_uri", ""), "user_code": data.get("user_code", ""), "expires_at": expires_at, "scopes": scopes}
+        row = store.row(payload.user_id)
+        if row and set(scopes) - {"offline_access"} <= set(row.scope.split()):
+            now = int(time.time())
+            if (
+                row.refresh_token and row.refresh_expires_at > now
+                and (not row.access_token or row.access_expires_at <= now + 30)
+                and await _refresh(row)
+            ):
+                # A refresh can return a narrower scope than the stored grant.
+                row = store.row(payload.user_id)
+            now = int(time.time())
+            if row and row.access_token and row.access_expires_at > now + 30:
+                # Offline access requires a usable refresh token.
+                granted = set(row.scope.split()) - {"offline_access"}
+                if row.refresh_token and row.refresh_expires_at > now:
+                    granted.add("offline_access")
+                if granted.issuperset(scopes):
+                    return {"status": "authorized", "scopes": sorted(granted)}
+        return await _start_device_authorization(payload.user_id, scopes)
 
 
 @app.post("/v1/token/resolve")
@@ -380,7 +405,7 @@ async def token_resolve(payload: ResolveRequest) -> dict[str, Any]:
         if row.refresh_token and row.refresh_expires_at > now and required <= granted and await _refresh(row):
             row = store.row(payload.user_id)
             return {"access_token": row.access_token, "expires_at": row.access_expires_at, "scope": row.scope}
-    start = await authorization_start(StartRequest(user_id=payload.user_id, scopes=payload.scopes))
+        start = await _start_device_authorization(payload.user_id, store.scopes(payload.user_id, payload.scopes))
     raise HTTPException(status_code=428, detail={"type": "authorization_required", **start})
 
 

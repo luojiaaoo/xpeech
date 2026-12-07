@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator, Iterator
 from html import escape
 from typing import Any, NotRequired, TypedDict
 
+from ....agent.server.schema import CommandReply
 from ..schema import ChatEvent, ChatEventType
 
 
@@ -165,8 +166,6 @@ class FeishuEventFormatter:
         content = event.context
         if event.event == ChatEventType.ASSISTANT:
             return "输出中..."
-        if event.event == ChatEventType.COMMAND:
-            return f"**[命令]** {content}"
         if event.event == ChatEventType.THINKING:
             return "思考中..."
         if event.event == ChatEventType.ERROR:
@@ -188,16 +187,27 @@ class FeishuEventFormatter:
 
         output = OUTPUT_EVENT_TYPES[event.event]
         content = output["content"]
-        text = content if isinstance(content, str) else self._format_chat_event_content(event)
-        raw_text = text
-        text = ensure_markdown(text, output.get("max_chars"))
-        element = {
-            "tag": "markdown",
-            "margin": "0px 0px 0px 0px",
-            "content": text,
+        command = None
+        if event.event == ChatEventType.COMMAND and isinstance(event.context, str):
+            command = CommandReply.from_context(event.context)
+        is_raw = command is not None and command.type == "raw"
+        text_style = {
             "text_size": output.get("text_size", "normal"),
             "text_align": output.get("text_align", "left"),
         }
+        if command is not None:
+            prefix = "[命令]" if is_raw else "**[命令]**"
+            raw_text = f"{prefix} {command.content}"
+        else:
+            raw_text = content if isinstance(content, str) else self._format_chat_event_content(event)
+        format_text = self._truncate if is_raw else ensure_markdown
+        text = format_text(raw_text, output.get("max_chars"))
+        if is_raw:
+            text_element = {**plain_text(text), **text_style}
+            element = {"tag": "div", "text": text_element}
+        else:
+            text_element = element = {"tag": "markdown", "content": text, **text_style}
+        element["margin"] = "0px 0px 0px 0px"
         if output.get("icon") is not None:
             element["icon"] = output["icon"]
 
@@ -224,7 +234,7 @@ class FeishuEventFormatter:
         # 折叠与展开标题均会计入卡片体积，长 Unicode 标题时为其预留正文空间。
         excess_bytes = len(json.dumps(message, ensure_ascii=False).encode("utf-8")) - 29_999
         if excess_bytes > 0:
-            element["content"] = ensure_markdown(raw_text, max(0, len(text) - excess_bytes))
+            text_element["content"] = format_text(raw_text, max(0, len(text) - excess_bytes))
         return message, iter_content
 
     def _format_token_usage(self, context: str) -> str:

@@ -19,6 +19,7 @@ from ..provider.schema import LLMResponse, ToolCallRequest
 from ..utils.answer import USER_TIMEOUT, build_execution_confirmation
 from ..utils.database import get_async_database_engine
 from ..utils.helper import token_counter
+from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
 from .helper import strip_internal_message_metadata
 from .history import YamlHistoryRepository
@@ -33,7 +34,7 @@ from .prompt.helper import (
 from .prompt.system import build_system_prompt
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
-from .server.schema import InboundMessage, InputText
+from .server.schema import CommandReply, InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .tool_executor import ToolExecutor
 from .token_usage import TokenUsage
@@ -362,31 +363,21 @@ class AgentLoop:
         if not not_interactive and (command := message.command_text()) is not None:
             command_parts = command.split(maxsplit=1)
             command_name = command_parts[0]
-            continuation = command_parts[1].strip() if len(command_parts) == 2 else ""
-            if command_name == "/help":
-                yield {"event": "command", "context": "/new -> 开始一个新会话\n/clear -> 清空上下文（不进行记忆总结）"}
-                return
-            elif command_name == "/new":
-                history = await self.history.load(message.user_id, message.session_id, channel=message.channel)
-                result = await self.memory_consolidator.consolidate(history)
-                await self.history.delete(message.user_id, message.session_id, channel=message.channel)
-                yield {"event": "command", "context": f"新会话, {result.message}"}
-                if not continuation:
-                    return
-            elif command_name == "/clear":
-                await self.history.delete(message.user_id, message.session_id, channel=message.channel)
-                yield {"event": "command", "context": "上下文已清空"}
-                if not continuation:
-                    return
+            handler = CHAT_COMMANDS.get(command_name)
+            if handler is None:
+                reply = CommandReply(
+                    type="raw",
+                    content=f"Oops! I don't recognize {command}. Try entering /help for a list of commands.",
+                )
             else:
-                yield {
-                    "event": "command",
-                    "context": f"Oops! I don't recognize {command}. Try entering /help for a list of commands.",
-                }
+                reply = await handler.execute(self, message)
+
+            yield {"event": "command", "context": reply.model_dump_json()}
+            if handler is None or not handler.accepts_prompt or len(command_parts) == 1:
                 return
 
             # 将命令后的内容作为清空上下文后的第一条用户消息。
-            message.content[0].text = continuation
+            message.content[0].text = command_parts[1].strip()
 
         messages_yaml: list[dict] = (
             []
@@ -430,7 +421,8 @@ class AgentLoop:
             for loop_count in count():
                 # 判断是否需要压缩
                 if await self.compressor.should_compress(messages_yaml):
-                    yield {"event": "command", "context": "♻️ 压缩上下文中，请稍等..."}
+                    reply = CommandReply(type="raw", content="♻️ 压缩上下文中，请稍等...")
+                    yield {"event": "command", "context": reply.model_dump_json()}
                     await self.memory_consolidator.consolidate(messages_yaml)
                     messages_yaml = await self.compressor.compress(messages_yaml)
 

@@ -170,11 +170,15 @@ test('keeps commands, interactive questions, files and errors visible even witho
 });
 
 test('all command replies keep their timing panel and remain visible outside it live and in history', () => {
-  for (const [command, response] of [
-    ['/help', '/new -> 开始一个新会话\n/clear -> 清空上下文（不进行记忆总结）'],
-    ['/new', '新会话'], ['/clear', '上下文已清空'], ['/unknown', '未知命令'],
+  for (const [command, response, type] of [
+    ['/help', '/new -> 开始一个新会话\n/clear -> 清空上下文（不进行记忆总结）', 'raw'],
+    ['/new', '新会话', 'raw'],
+    ['/clear', '上下文已清空', 'raw'],
+    ['/unknown', '**未知命令**', null],
+    ['/feishu-auth', '[打开授权页面](https://example.test/device)', 'markdown'],
   ]) {
-    const events = [event('user', command), event('command', response)];
+    const context = type ? JSON.stringify({ type, content: response }) : response;
+    const events = [event('user', command), event('command', context)];
     const live = appendChatEvent(startChatTurn([], command), events[1]);
     const active = chatDisplayItems(live, running);
     assert.deepEqual(active.map(item => item.role), ['user', 'process', 'command']);
@@ -182,6 +186,7 @@ test('all command replies keep their timing panel and remain visible outside it 
       const items = chatDisplayItems(messages);
       assert.deepEqual(items.map(item => item.role), ['user', 'process', 'command']);
       assert.equal(items[2].role === 'command' && items[2].content, response);
+      assert.equal(items[2].role === 'command' && items[2].commandType, type ?? 'raw');
       assert.ok(items[1].role === 'process' && !items[1].running);
       assert.deepEqual(items[1].messages, []);
     }

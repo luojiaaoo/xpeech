@@ -1,4 +1,6 @@
+import json
 import os
+import time
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 
@@ -7,12 +9,18 @@ import anyio
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlmodel import create_engine
 
+from xpeech.agent.commands import feishu as feishu_auth
+from xpeech.agent.loop import AgentLoop
 from xpeech.agent.server.api import app
 from xpeech.config.settings import settings
+from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
+from xpeech.subapp.channel.schema import ChatEvent
 from xpeech.subapp.channel.web_client.dao import User
 from xpeech.subapp.channel.web_client.history import JsonlEventHistoryRepository
 from xpeech.subapp.channel.web_client.routes import proxy
+from xpeech.subapp.lark_token_manager import app as token_manager
 from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
 
 
@@ -35,11 +43,93 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
     response = client.get("/chat_command", headers=headers, params={"user_id": "bob"})
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
-    assert {item["name"] for item in response.json()["commands"]} == {"help", "new", "clear"}
+    assert {item["name"] for item in response.json()["commands"]} == {"help", "new", "clear", "feishu-auth"}
     assert response.json()["skills"] == [{
         "name": "demo", "description": "Describe demo", "sandbox_filepath": str(workspace / "skills/demo/SKILL.md"),
     }]
     assert client.get("/chat_command").status_code == 401
+
+
+@pytest.mark.parametrize("prior_grant", [
+    "missing", "partial", "expired", "authorized", "refreshable", "revoked", "reduced_scopes",
+    "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
+])
+def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tmp_path, monkeypatch, prior_grant):
+    client, _, headers = chat_command_client
+    scopes = feishu_auth.FEISHU_AUTH_SCOPES
+    assert len(scopes) == len(set(scopes)) == 228
+    engine = create_engine(f"sqlite:///{tmp_path / 'lark.db'}")
+    try:
+        token_manager.DeviceAuthorization.metadata.create_all(engine)
+        store = token_manager.TokenStore(engine)
+        monkeypatch.setattr(token_manager, "store", store)
+        now = int(time.time())
+        if prior_grant != "missing":
+            valid_access = prior_grant in {
+                "authorized", "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
+            }
+            expired_refresh = prior_grant in {"expired", "expired_refresh_with_valid_access"}
+            store.update_session("alice", {
+                "scope": " ".join(scopes if prior_grant != "partial" else scopes[:-1]),
+                "access_token": "access",
+                "refresh_token": None if prior_grant == "missing_refresh_with_valid_access" else "refresh",
+                "access_expires_at": now + (3600 if valid_access else -60),
+                "refresh_expires_at": now + (-60 if expired_refresh else 3600),
+                "status": "authorized",
+            }, create=True)
+        refreshed_scopes = scopes[:-1] if prior_grant == "reduced_scopes" else scopes
+        refresh_post = AsyncMock(return_value={
+            "access_token": "new-access", "refresh_token": "new-refresh",
+            "scope": " ".join(refreshed_scopes),
+        })
+        if prior_grant == "revoked":
+            refresh_post.side_effect = RuntimeError("invalid_grant")
+        monkeypatch.setattr(token_manager, "_form_post", refresh_post)
+        url = "https://accounts.feishu.cn/device?code=(ABCD)"
+        link = "[打开飞书授权页面](https://accounts.feishu.cn/device?code=%28ABCD%29)"
+        device_code = AsyncMock(return_value={
+            "device_code": "private", "verification_uri_complete": url, "user_code": "ABCD",
+        })
+        monkeypatch.setattr(token_manager, "_request_device_code", device_code)
+        monkeypatch.setattr(token_manager, "_schedule_poll", lambda user_id: None)
+        manager_client = httpx.AsyncClient(transport=httpx.ASGITransport(app=token_manager.app))
+        monkeypatch.setattr(feishu_auth.httpx, "AsyncClient", lambda **kwargs: manager_client)
+        monkeypatch.setenv("XPEECH_TOKEN_MANAGER_URL", "http://token-manager:7883/")
+        model_chat = AsyncMock(side_effect=AssertionError("Authorization must bypass the model"))
+        monkeypatch.setattr(AgentLoop, "chat", model_chat)
+
+        response = client.post("/chat", headers={
+            **headers,
+            "x-session-id": "00000000-0000-7000-8000-000000000000",
+            "x-sender-name": "Alice",
+            "x-user-id": "bob",
+        }, data={"content": json.dumps([{"text": " /feishu-auth\n授权给 bob"}])})
+
+        assert response.status_code == 200
+        user, command = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        assert user["event"] == "user"
+        assert user["turn_id"] == command["turn_id"]
+        assert command["event"] == "command"
+        assert set(command) == {"event", "context", "turn_id"}
+        assert store.row("bob") is None
+        model_chat.assert_not_awaited()
+        if prior_grant in {"refreshable", "revoked", "reduced_scopes"}:
+            refresh_post.assert_awaited_once()
+        else:
+            refresh_post.assert_not_awaited()
+        if prior_grant in {"authorized", "refreshable"}:
+            device_code.assert_not_awaited()
+            assert json.loads(command["context"]) == {"type": "raw", "content": "已授权全部预设飞书权限。"}
+        else:
+            device_code.assert_awaited_once_with(sorted(scopes))
+            content = f"{link} 如有提示，请输入验证码 ABCD。"
+            assert json.loads(command["context"]) == {"type": "markdown", "content": content}
+            card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(command))
+            [element] = card["card"]["body"]["elements"]
+            assert element["tag"] == "markdown"
+            assert content in element["content"]
+    finally:
+        engine.dispose()
 
 
 def test_skill_catalog_orders_filtered_builtins_then_workspace_then_public_builtins(chat_command_client, mock_builtin_skill_dirs, tmp_path, monkeypatch):

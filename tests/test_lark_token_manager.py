@@ -1,6 +1,7 @@
 import hashlib
 import time
 import uuid
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -125,6 +126,29 @@ def _insert_authorized_session(manager, user_id: str, *, access_token: str, refr
         "refresh_expires_at": refresh_expires_at,
         "status": "authorized",
     })
+
+
+@pytest.mark.asyncio
+async def test_token_resolve_returns_device_link_when_refresh_fails(isolated_token_manager, monkeypatch):
+    manager = isolated_token_manager
+    now = int(time.time())
+    _insert_authorized_session(
+        manager, "employee-1", access_token="expired", refresh_token="refresh",
+        access_expires_at=now - 60, refresh_expires_at=now + 3600,
+    )
+    refresh = AsyncMock(return_value=False)
+    monkeypatch.setattr(manager, "_refresh", refresh)
+    url = "https://feishu.cn/device?code=ABCD"
+    device_code = AsyncMock(return_value={"device_code": "device", "verification_uri_complete": url})
+    monkeypatch.setattr(manager, "_request_device_code", device_code)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
+        response = await client.post("/v1/token/resolve", json={"user_id": "employee-1"})
+
+    assert response.status_code == 428
+    assert response.json()["detail"]["authorization_url"] == url
+    refresh.assert_awaited_once()
+    device_code.assert_awaited_once_with(["offline_access"])
 
 
 @pytest.mark.asyncio

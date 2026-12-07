@@ -1,8 +1,22 @@
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, Field, RootModel, ValidationError
+
+
+class CommandReply(BaseModel):
+    """JSON payload carried in the context string of a command event."""
+
+    type: Literal["raw", "markdown"]
+    content: str
+
+    @classmethod
+    def from_context(cls, context: str) -> "CommandReply":
+        try:
+            return cls.model_validate_json(context)
+        except ValidationError:
+            return cls(type="raw", content=context)
 
 
 # ------------------ 输入内容块 ------------------

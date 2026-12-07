@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
 from ....utils.channel_jwt import UserJWTAuth
+from ...commands import CHAT_COMMANDS
 from ..auth import require_user_jwt
 from ..dependencies import authenticated_user_id
 from .skills import list_skills
@@ -21,9 +22,8 @@ async def chat_command_choices(
     skills = await list_skills(auth, user_id)
     return JSONResponse({
         "commands": [
-            {"name": "help", "description": "查看可用指令"},
-            {"name": "new", "description": "总结记忆并清空上下文，可在指令后继续提问"},
-            {"name": "clear", "description": "清空上下文，不进行记忆总结"},
+            {"name": name.removeprefix("/"), "description": command.description}
+            for name, command in CHAT_COMMANDS.items()
         ],
         "skills": [
             {"name": skill.metadata.name, "description": skill.metadata.description, "sandbox_filepath": skill.sandbox_filepath}

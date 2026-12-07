@@ -194,6 +194,7 @@ export interface ChatMessage {
   turnId: string;
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'command' | 'file' | 'question' | 'execution_confirmation' | 'summary' | 'error';
   content: string;
+  commandType?: 'raw' | 'markdown';
   streaming?: boolean;
   tokenUsage?: string;
   toolCall?: ToolCallInfo;

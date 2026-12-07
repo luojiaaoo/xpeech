@@ -362,11 +362,13 @@ test('command replies render outside the collapsed process and preserve help lin
   page.render().onSubmit('/help');
   page.streams[0].receive({ event: 'user', context: '/help' });
   const help = '/new -> 开始一个新会话\n/clear -> 清空上下文（不进行记忆总结）';
-  page.streams[0].receive({ event: 'command', context: help });
+  page.streams[0].receive({ event: 'command', context: JSON.stringify({ type: 'raw', content: help }) });
   const command = page.items().find((item: any) => item.role === 'command');
   assert.equal(command.content.props.className, 'chat-command-text');
   assert.equal(command.content.props.children[0].type, 'CodeOutlined');
-  assert.equal(command.content.props.children[1].props.children, help);
+  const text = command.content.props.children[1];
+  assert.equal(text.type, 'span');
+  assert.equal(text.props.children, help);
   assert.deepEqual(Array.from(page.items(), (item: any) => item.role), ['user', 'process', 'command']);
   assert.equal(page.items()[1].content.props.running, true);
   page.streams[0].finish();
@@ -374,6 +376,21 @@ test('command replies render outside the collapsed process and preserve help lin
   assert.deepEqual(Array.from(page.items(), (item: any) => item.role), ['user', 'process', 'command']);
   assert.equal(page.items()[1].content.props.running, false);
   page.cleanupHistory();
+});
+
+test('the Feishu command renders the Markdown authorization link and code', async () => {
+  const page = await chatPage(async () => ({ stopped: true }));
+  page.render().onSubmit('/feishu-auth');
+  page.streams[0].receive({ event: 'user', context: '/feishu-auth' });
+  const url = 'https://accounts.feishu.cn/device?code=ABCD';
+  const content = `[打开飞书授权页面](${url}) 如有提示，请输入验证码 ABCD。`;
+  page.streams[0].receive({ event: 'command', context: JSON.stringify({ type: 'markdown', content }) });
+  const command = page.items().find((item: any) => item.role === 'command');
+  const markdown = command.content.props.children[1].props.children;
+  assert.equal(markdown.type, 'Lazy');
+  assert.equal(markdown.props.content, content);
+  page.streams[0].finish();
+  await tick();
 });
 
 test('the composer stop action waits for server acknowledgement, closes its stream and preserves partial messages', async () => {
@@ -439,30 +456,34 @@ test('typing during a reply enables sending and queued streams do not finish the
   const initialProcess = page.items()[1];
   page.streams[0].receive({ event: 'assistant', context: 'before insertion' });
   assert.equal(page.render().loading, true);
-  page.render().onChange('second');
+  const insertedText = '![note](https://example.test/a)';
+  page.render().onChange(insertedText);
   assert.equal(page.render().loading, false);
-  page.render().onSubmit('second');
+  page.render().onSubmit(insertedText);
   assert.equal(page.streams.length, 2);
   assert.equal(page.render().loading, true);
-  page.streams[1].receive({ event: 'user', context: 'second' });
+  page.streams[1].receive({ event: 'user', context: insertedText });
   const items = page.items();
   assert.deepEqual(Array.from(items, (item: any) => item.role), ['user', 'user', 'process', 'assistant']);
   assert.equal(items[2].key, initialProcess.key);
   assert.equal(items[2].content.props.running, true);
   assert.equal(items[3].content.props.children.props.content, 'before insertion');
   page.streams[0].receive({ event: 'assistant', context: ' still streaming' });
-  page.streams[1].receive({ event: 'command', context: '这条消息将用于引导后续回复：「second」' });
+  const queued = `这条消息将用于引导后续回复：「${insertedText}」`;
+  page.streams[1].receive({ event: 'command', context: JSON.stringify({ type: 'raw', content: queued }) });
   page.streams[1].finish();
   await tick();
   const acknowledgement = page.items().find((item: any) => item.role === 'command');
-  assert.equal(acknowledgement.content.props.children[1].props.children, '这条消息将用于引导后续回复：「second」');
+  const preview = acknowledgement.content.props.children[1];
+  assert.equal(preview.type, 'span');
+  assert.equal(preview.props.children, queued);
   assert.equal(page.render().loading, true);
   assert.deepEqual(page.running, [true]);
   const replying = page.items().find((item: any) => item.role === 'assistant');
   assert.equal(replying.content.props.children.props.streaming.hasNextChunk, true);
   page.streams[0].receive({ event: 'assistant', context: ' after insertion' });
   assert.deepEqual(Array.from(page.messages().filter((item: any) => ['user', 'assistant'].includes(item.role)),
-    (item: any) => item.content), ['first', 'second', 'before insertion still streaming after insertion']);
+    (item: any) => item.content), ['first', insertedText, 'before insertion still streaming after insertion']);
   assert.equal(page.items().find((item: any) => item.role === 'assistant').key, items[3].key);
   page.streams[0].finish();
   await tick();

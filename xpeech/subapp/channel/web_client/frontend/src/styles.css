@@ -290,6 +290,7 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 .chat-command-text { display: flex; align-items: flex-start; gap: 6px; color: #526075; font-size: 13px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .chat-command-icon { flex: 0 0 auto; margin-top: 4px; }
 .chat-command-text > span:last-child { min-width: 0; }
+.chat-command-text > .markdown-content { font: inherit; color: inherit; white-space: normal; }
 .chat-file-card { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; width: 400px; max-width: 100%; padding: 10px 12px; border: 1px solid #dce5f0; border-radius: 8px; background: #fff; box-sizing: border-box; }
 .chat-file-icon { flex: 0 0 auto; padding: 8px; border-radius: 6px; background: #eef4ff; color: #3370ff; font-size: 18px; }
 .chat-file-info { display: flex; flex: 1; flex-direction: column; gap: 2px; min-width: 100px; }

@@ -15,7 +15,7 @@ from ..utils.file_io import save_to_workspace
 from ..utils.ids import generate_session_id, validate_session_id
 from .runner import AgentRunner
 from .server.chat_streams import CHAT_STREAMS
-from .server.schema import InboundMessage, InputContent
+from .server.schema import CommandReply, InboundMessage, InputContent
 from .server.session_guard import CHAT_GUARD
 
 
@@ -112,7 +112,8 @@ async def execute_chat_stream(
 
         async def acknowledge():
             yield user_event
-            yield {"event": "command", "context": acknowledgement, "turn_id": inbox.turn_id}
+            reply = CommandReply(type="raw", content=acknowledgement)
+            yield {"event": "command", "context": reply.model_dump_json(), "turn_id": inbox.turn_id}
 
         async with aclosing(acknowledge()) as events:
             yield events

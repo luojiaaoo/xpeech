@@ -153,10 +153,10 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
             ), timeout=2)
             assert queued.status_code == 200
             turn_id = emitted[0]["turn_id"]
-            assert [json.loads(line[6:]) for line in queued.text.splitlines() if line.startswith("data: ")] == [
-                {"event": "user", "context": "follow-up", "turn_id": turn_id},
-                {"event": "command", "context": "这条消息将用于引导后续回复：「follow-up」", "turn_id": turn_id},
-            ]
+            user, ack = [json.loads(line[6:]) for line in queued.text.splitlines() if line.startswith("data: ")]
+            assert user == {"event": "user", "context": "follow-up", "turn_id": turn_id}
+            assert ack["event"] == "command" and ack["turn_id"] == turn_id
+            assert json.loads(ack["context"]) == {"type": "raw", "content": "这条消息将用于引导后续回复：「follow-up」"}
             agent.records.append.assert_not_awaited()
             show_question.set()
             await asyncio.wait_for(question_received.wait(), timeout=2)
@@ -266,7 +266,9 @@ async def test_chat_inserts_each_queued_message_before_next_model_call(
                 [user, ack] = [json.loads(line[6:]) for line in queued.text.splitlines() if line.startswith("data: ")]
                 displayed = f"{text.strip()}\n📎 note.txt" if files else text
                 assert user == {"event": "user", "context": displayed, "turn_id": ack["turn_id"]}
-                assert ack == {"event": "command", "context": acknowledgement, "turn_id": user["turn_id"]}
+                assert ack["event"] == "command"
+                assert ack["turn_id"] == user["turn_id"]
+                assert json.loads(ack["context"]) == {"type": "raw", "content": acknowledgement}
                 queued_events.extend((user, ack))
         resume.set()
         events = await asyncio.wait_for(owner, timeout=2)

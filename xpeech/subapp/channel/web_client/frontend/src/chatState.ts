@@ -64,6 +64,16 @@ function isToolCallResult(payload: unknown): payload is ToolCallResult {
     && 'success' in payload && typeof payload.success === 'boolean';
 }
 
+function parseCommandReply(context: string): Pick<ChatMessage, 'commandType' | 'content'> {
+  try {
+    const payload = JSON.parse(context);
+    if ((payload?.type === 'raw' || payload?.type === 'markdown') && typeof payload.content === 'string') {
+      return { commandType: payload.type, content: payload.content };
+    }
+  } catch { /* Legacy command events carry plain text. */ }
+  return { commandType: 'raw', content: context };
+}
+
 function applyToolEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[] {
   let payload: unknown;
   try {
@@ -198,7 +208,9 @@ function appendTurnEvent(next: ChatMessage[], event: ChatEvent): ChatMessage[] {
   }
   if (event.event === 'tool_call' || event.event === 'tool_call_result') return applyToolEvent(next, event);
   if (event.event === 'token_usage') return summarize(finishStreams(next), turnId, event.context);
-  if (event.event === 'command') return [...next, { key: key('command'), turnId, role: 'command', content: event.context }];
+  if (event.event === 'command') {
+    return [...next, { key: key('command'), turnId, role: 'command', ...parseCommandReply(event.context) }];
+  }
   let role: ChatEvent['event'] | 'file' = event.event === 'send_file' ? 'file' : event.event;
   if (role !== 'file' && role !== 'question' && role !== 'execution_confirmation' && role !== 'error') return next;
   let answerToolId: string | undefined;

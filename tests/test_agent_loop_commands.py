@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -94,7 +95,8 @@ async def test_context_commands_continue_with_trailing_prompt(
 
     events = [event async for event in agent_loop.run(message)]
 
-    assert events[0] == {"event": "command", "context": command_result}
+    assert events[0]["event"] == "command"
+    assert json.loads(events[0]["context"]) == {"type": "raw", "content": command_result}
     assert {"event": "assistant", "context": "continued result"} in events
     agent_loop.history.delete.assert_awaited_once_with("session-1", "chat-1", channel="test")
     if consolidates_memory:

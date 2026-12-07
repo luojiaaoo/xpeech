@@ -484,7 +484,16 @@ export default function ChatPage({
       } else if (item.role === 'file') {
         content = <FileCard path={item.content} active={active} />;
       } else if (item.role === 'command') {
-        content = <div className="chat-command-text"><CodeOutlined className="chat-command-icon" aria-hidden /><span>{item.content}</span></div>;
+        content = (
+          <div className="chat-command-text">
+            <CodeOutlined className="chat-command-icon" aria-hidden />
+            {item.commandType === 'markdown' ? (
+              <Suspense fallback={<span>{item.content}</span>}>
+                <MarkdownContent content={item.content} config={{ breaks: true }} />
+              </Suspense>
+            ) : <span>{item.content}</span>}
+          </div>
+        );
       } else if (item.role === 'error') {
         content = <Alert type="error" showIcon message="本次回复未能完成" description={item.content} />;
       } else if (item.role === 'summary') {

@@ -134,12 +134,18 @@ def test_truncation_preserves_literal_ampersands_inside_code_and_complete_entiti
 def test_non_streaming_card_escapes_dynamic_markup_and_preserves_markdown(event_type):
     formatter = FeishuEventFormatter()
     raw = '**标题**\n[链接](https://example.test)\n<rss>甲 &amp; 乙</rss>'
-    context = json.dumps({"上下文使用率": raw}) if event_type == ChatEventType.TOKEN_USAGE else raw
+    if event_type == ChatEventType.TOKEN_USAGE:
+        context = json.dumps({"上下文使用率": raw})
+    elif event_type == ChatEventType.COMMAND:
+        context = json.dumps({"type": "markdown", "content": raw})
+    else:
+        context = raw
     event = ChatEvent(event=event_type, context=context)
     message, _ = formatter._format_chat_event(event)
     content = message["card"]["body"]["elements"][0]["content"]
     assert "<" not in content and ">" not in content
-    assert unescape(content) == formatter._format_chat_event_content(event)
+    expected = f"**[命令]** {raw}" if event_type == ChatEventType.COMMAND else formatter._format_chat_event_content(event)
+    assert unescape(content) == expected
     assert "**标题**" in content and "[链接](https://example.test)" in content
 
 

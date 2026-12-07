@@ -1374,7 +1374,7 @@ async def test_stop_is_a_direct_channel_api_call_without_parsing_an_agent_messag
         to="oc_chat", message=command_message, opts={"reply_to": "om_message"},
     )
     element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
-    assert element["content"] == f"**[命令]** {expected}"
+    assert element["text"]["content"] == f"[命令] {expected}"
     assert element["icon"]["token"] == "command_outlined"
 
 
@@ -1388,7 +1388,7 @@ async def test_stop_identity_lookup_failure_never_calls_the_backend(monkeypatch)
     await bridge._on_message(_inbound_message(TextContent(text="/stop")))
     stop_chat.assert_not_awaited()
     element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
-    assert element["content"] == "**[命令]** 停止失败，请稍后重试。"
+    assert element["text"]["content"] == "[命令] 停止失败，请稍后重试。"
 
 
 @pytest.mark.asyncio
@@ -1429,7 +1429,9 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
         if name == "first":
             yield ChatEvent(event=ChatEventType.QUESTION, context=json.dumps(QUESTION_FORM))
         if name == "queued":
-            yield ChatEvent(event=ChatEventType.COMMAND, context="这条消息将用于引导后续回复：「queued」")
+            yield ChatEvent(event=ChatEventType.COMMAND, context=json.dumps({
+                "type": "raw", "content": "这条消息将用于引导后续回复：「**queued**」",
+            }))
         else:
             yield ChatEvent(event=ChatEventType.ASSISTANT, context=chunks(name))
 
@@ -1445,7 +1447,8 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
         await asyncio.wait_for(started.wait(), timeout=1)
         await asyncio.wait_for(bridge.consume([message("queued")]), timeout=1)
         element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
-        assert element["content"] == "**[命令]** 这条消息将用于引导后续回复：「queued」"
+        assert element["tag"] == "div" and element["text"]["tag"] == "plain_text"
+        assert element["text"]["content"] == "[命令] 这条消息将用于引导后续回复：「**queued**」"
         assert not first.done()
         assert "question" in bridge.interactions.interaction_cards
 
