@@ -276,7 +276,8 @@ lark-token-manager 会按 session 绑定飞书用户。令牌数据库持久化�
 后台任务每分钟扫描并在过期前刷新，refresh token 按单次轮换原子保存。
 飞书授权使用设备码流程，无需配置 `redirect_uri` 或暴露 callback 端口。lark-token-manager 使用飞书
 返回的 device code 有效期在后台轮询；lark-token-manager 只在 Xpeech 内部网络提供 session 级接口。
-访问令牌固定在过期前 5 分钟刷新，manager 每 60 秒扫描一次，这两项无需配置。
+访问令牌在剩余有效期不超过 15 分钟时尝试刷新，manager 每 60 秒扫描一次，这两项无需配置。
+refresh token 的有效期以飞书返回值为准，缺少有效值时按 7 天计算。
 
 业务命令首次触发透明授权时只建立 `offline_access`；业务权限必须通过
 `lark-cli-auth login` 显式传入本次任务所需的 `--scope` 或 `--domain`。

@@ -85,13 +85,14 @@ class FeishuBridge:
         async with stack_ensure_aclosing() as resources:
             messages: list[Message] = []
             for source in inbound_message.batched_sources or [inbound_message]:
-                if (
-                    source.chat_type == "p2p"
-                    and isinstance(source.content, TextContent)
-                    and source.content.text.strip() == "/stop"
-                ):
-                    await self._stop(source)
-                    continue
+                if source.chat_type == "p2p" and isinstance(source.content, TextContent):
+                    command = source.content.text.strip()
+                    if command == "/stop":
+                        await self._stop(source)
+                        continue
+                    if command == "/schedule":
+                        await self.interactions.send_quick_schedule_card(source)
+                        continue
                 try:
                     message = await self.inbound.parse_message(source, resources)
                 except UnsupportedFeishuMessageError as exc:

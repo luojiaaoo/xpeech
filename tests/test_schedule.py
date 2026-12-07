@@ -2,9 +2,9 @@
 
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs
 
 import httpx
@@ -12,6 +12,16 @@ import pytest
 import pytest_asyncio
 from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from lark_channel import (
+    CardActionEvent,
+    CardActionPayload,
+    Conversation,
+    EventOperator,
+    Identity,
+    InboundMessage,
+    SendResult,
+    TextContent,
+)
 from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect, text
 
@@ -32,6 +42,7 @@ from xpeech.agent.tools.schedule.tool_args import (
 )
 from xpeech.subapp.channel.feishu import app as service
 from xpeech.subapp.channel.feishu import schedule
+from xpeech.subapp.channel.feishu.bridge import FeishuBridge
 from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
 from xpeech.utils.internal_jwt import create_internal_access_token
 
@@ -280,6 +291,80 @@ async def test_sync_execution_identity_and_result(running):
     args = running.channel.send.await_args.kwargs
     assert args["to"] == "ou_alice"
     assert "final result" in str(args["message"])
+
+
+@pytest.mark.asyncio
+async def test_quick_schedule_card_creates_daily_job_and_only_contacts_backend_when_due(running, monkeypatch):
+    delay = Mock(return_value=0)
+    monkeypatch.setattr(schedule.random, "uniform", delay)
+    bridge = FeishuBridge("http://backend.test", "cli_test", "secret")
+    bridge.channel.send = AsyncMock(return_value=SendResult(success=True, message_id="om_card"))
+    bridge.channel.update_card = AsyncMock(return_value=SendResult(success=True))
+    bridge.inbound.get_user_identity = AsyncMock(return_value=("alice", "alice@example.com"))
+    bridge.inbound.parse_message = AsyncMock(side_effect=AssertionError("Unexpected chat message"))
+    bridge.consume = AsyncMock(side_effect=AssertionError("Unexpected backend chat"))
+    requests = []
+    delivered = asyncio.Event()
+
+    async def respond(request):
+        requests.append(request)
+        return httpx.Response(200, json=[{"event": "assistant", "context": "已完成"}])
+
+    async def send_result(**kwargs):
+        delivered.set()
+        return SendResult(success=True)
+
+    running.channel.send.side_effect = send_result
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        monkeypatch.setattr(
+            schedule, "_runtime", schedule.FeishuScheduleRuntime("http://backend.test", client, running.channel),
+        )
+        await bridge._on_message(InboundMessage(
+            id="om_command", create_time=0, conversation=Conversation(chat_id="oc_chat", chat_type="p2p"),
+            sender=Identity(open_id="ou_alice", display_name="Alice"), content=TextContent(text="  /schedule\n"),
+        ))
+        bridge.inbound.get_user_identity.assert_not_awaited()
+        scheduler = schedule.get_background_scheduler()
+        form = bridge.channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
+        assert [element["name"] for element in form["elements"]] == ["daily_time", "prompt", "submit_schedule"]
+        assert form["elements"][0]["tag"] == "picker_time"
+        assert str(scheduler.timezone) in form["elements"][0]["placeholder"]["content"]
+        assert bridge.channel.send.await_args.kwargs["opts"] == {"reply_to": "om_command"}
+
+        action = CardActionPayload(tag="button", form_value={"daily_time": "24:00", "prompt": "任务"})
+        event = CardActionEvent("om_card", "oc_chat", EventOperator(open_id="ou_alice"), action)
+        await bridge.interactions.handle_action(event)
+        assert bridge.channel.send.await_args.kwargs["message"] == {"text": "请选择每天的执行时间。"}
+        assert schedule.list_scheduled_tasks("alice") == []
+
+        action.form_value = {"daily_time": "09:07 +0800", "prompt": "任务\n第二行"}
+        await bridge.interactions.handle_action(
+            CardActionEvent("om_card", "oc_chat", EventOperator(open_id="ou_other"), action),
+        )
+        assert schedule.list_scheduled_tasks("alice") == []
+        await asyncio.gather(*(bridge.interactions.handle_action(event) for _ in range(2)))
+        await bridge.interactions.handle_action(event)
+        bridge.inbound.get_user_identity.assert_awaited_once_with("ou_alice")
+        bridge.channel.update_card.assert_awaited_once()
+        assert requests == []
+        task, = schedule.list_scheduled_tasks("alice")
+        assert (task.schedule_type, task.schedule_value) == ("cron", "7 9 * * *")
+        next_run = datetime.fromisoformat(task.next_run_time).astimezone(scheduler.timezone)
+        assert next_run.strftime("%H:%M") == "09:07"
+        assert stored_task(running.engine, task.job_id)["prompt"] == "任务\n第二行"
+
+        scheduler.modify_job(task.job_id, next_run_time=datetime.now(timezone.utc))
+        await asyncio.wait_for(delivered.wait(), timeout=2)
+        assert scheduler.get_job(task.job_id).next_run_time > datetime.now(timezone.utc)
+        delay.assert_called_once_with(0, schedule.MAX_BACKGROUND_TASK_DELAY_SECONDS)
+        request, = requests
+        assert request.url.path == "/chat_sync"
+        auth = UserJWTAuth(request.headers["authorization"].removeprefix("Bearer "))
+        assert (auth.user_id, auth.channel) == ("alice", "feishu")
+        data = parse_qs(request.content.decode())
+        assert json.loads(data["content"][0])[0]["text"].endswith("任务\n第二行")
+        assert running.channel.send.await_args.kwargs["to"] == "ou_alice"
+        bridge.consume.assert_not_awaited()
 
 
 @pytest.mark.asyncio

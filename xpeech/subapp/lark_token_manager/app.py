@@ -30,8 +30,8 @@ TENANT_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/inter
 # Feishu user tokens are short-lived; keep refresh behaviour predictable and
 # independent of deployment configuration.
 DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 2 * 60 * 60
-DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 60 * 60
-REFRESH_SKEW_SECONDS = 300
+DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
+REFRESH_SKEW_SECONDS = 15 * 60
 REFRESH_SCAN_INTERVAL_SECONDS = 60
 
 

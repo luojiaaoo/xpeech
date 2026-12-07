@@ -202,7 +202,15 @@ async def test_refresh_handles_business_error_code_in_http_200(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_refresh_rotates_both_tokens_and_uses_returned_ttls(monkeypatch):
+@pytest.mark.parametrize(
+    ("refresh_expiry_fields", "expected_refresh_days"),
+    [
+        ({"refresh_token_expires_in": 30 * 86400}, 30),
+        ({"refresh_expires_in": 14 * 86400}, 14),
+        ({}, 7),
+    ],
+)
+async def test_refresh_rotates_both_tokens_and_updates_expiry(monkeypatch, refresh_expiry_fields, expected_refresh_days):
     import xpeech.subapp.lark_token_manager.app as manager
 
     session = "refresh-success-" + uuid.uuid4().hex
@@ -221,7 +229,7 @@ async def test_refresh_rotates_both_tokens_and_uses_returned_ttls(monkeypatch):
             "access_token": "new-access",
             "refresh_token": "new-refresh",
             "expires_in": 7200,
-            "refresh_token_expires_in": 30 * 86400,
+            **refresh_expiry_fields,
         }
 
     monkeypatch.setattr(manager, "_form_post", return_rotated_tokens)
@@ -231,7 +239,8 @@ async def test_refresh_rotates_both_tokens_and_uses_returned_ttls(monkeypatch):
     assert row.access_token == "new-access"
     assert row.refresh_token == "new-refresh"
     assert before + 7200 <= row.access_expires_at <= int(time.time()) + 7200
-    assert before + 30 * 86400 <= row.refresh_expires_at <= int(time.time()) + 30 * 86400
+    expected_refresh_ttl = expected_refresh_days * 86400
+    assert before + expected_refresh_ttl <= row.refresh_expires_at <= int(time.time()) + expected_refresh_ttl
 
 
 @pytest.mark.asyncio
@@ -273,10 +282,11 @@ async def test_token_invalidate_only_invalidates_matching_current_token():
 async def test_refresh_scan_refreshes_only_due_sessions(isolated_token_manager, monkeypatch):
     manager = isolated_token_manager
     now = int(time.time())
+    monkeypatch.setattr(manager.time, "time", lambda: now)
     for user_id, access_expiry, refresh_expiry in (
         ("expired", now - 10, now - 1),
-        ("due", now + 10, now + 3600),
-        ("fresh", now + 3600, now + 7200),
+        ("due", now + 900, now + 7200),
+        ("fresh", now + 901, now + 7200),
     ):
         _insert_authorized_session(
             manager, user_id, access_token=f"{user_id}-access", refresh_token=f"{user_id}-refresh",
