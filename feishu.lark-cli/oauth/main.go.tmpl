@@ -66,33 +66,37 @@ func run(args []string) int {
     switch command {
     case "login", "authorize":
         var result struct { AuthorizationURL string `json:"authorization_url"`; VerificationURI string `json:"verification_uri"`; UserCode string `json:"user_code"`; Scopes []string `json:"scopes"`; Status string `json:"status"` }
-        code := request(endpoint+"/v1/authorization/start", map[string]any{"user_id": session, "scopes": requestedScopes}, &result)
+        code := request(endpoint+"/v1/authorization/start", map[string]any{"user_id": session, "scopes": requestedScopes}, &result, 35*time.Second)
         if code != 0 { return code }
+        if result.Status == "authorized" {
+            fmt.Println("已授权所请求的飞书权限。")
+            return 0
+        }
         fmt.Println(result.AuthorizationURL)
         if result.UserCode != "" { fmt.Fprintf(os.Stderr, "如未自动带入验证码，请输入：%s\n", result.UserCode) }
         fmt.Fprintf(os.Stderr, "请打开以上飞书设备授权链接。授权完成后即可继续执行原命令。scope: %s\n", strings.Join(result.Scopes, " "))
         return 0
     case "status":
         var result map[string]any
-        code := request(endpoint+"/v1/status?user_id="+urlEscape(session), nil, &result)
+        code := request(endpoint+"/v1/status?user_id="+urlEscape(session), nil, &result, 10*time.Second)
         if code != 0 { return code }
         data, _ := json.MarshalIndent(result, "", "  ")
         fmt.Println(string(data))
         return 0
     case "logout":
-        return request(endpoint+"/v1/logout", map[string]any{"user_id": session}, &struct{}{})
+        return request(endpoint+"/v1/logout", map[string]any{"user_id": session}, &struct{}{}, 10*time.Second)
     default:
         fmt.Fprintf(os.Stderr, "lark-cli-auth: unknown command %q (use login, status, or logout)\n", command); return 2
     }
 }
 
-func request(endpoint string, payload any, target any) int {
+func request(endpoint string, payload any, target any, timeout time.Duration) int {
     var body io.Reader
     method := http.MethodGet
     if payload != nil { data, _ := json.Marshal(payload); body = bytes.NewReader(data); method = http.MethodPost }
     req, err := http.NewRequest(method, endpoint, body); if err != nil { fmt.Fprintln(os.Stderr, err); return 1 }
     if payload != nil { req.Header.Set("Content-Type", "application/json") }
-    client := &http.Client{Timeout: 10 * time.Second}; response, err := client.Do(req); if err != nil { fmt.Fprintf(os.Stderr, "lark-cli-auth: token manager unavailable: %v\n", err); return 1 }; defer response.Body.Close()
+    client := &http.Client{Timeout: timeout}; response, err := client.Do(req); if err != nil { fmt.Fprintf(os.Stderr, "lark-cli-auth: token manager unavailable: %v\n", err); return 1 }; defer response.Body.Close()
     if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(target); err != nil { fmt.Fprintf(os.Stderr, "lark-cli-auth: invalid manager response: %v\n", err); return 1 }
     if response.StatusCode >= 300 { fmt.Fprintf(os.Stderr, "lark-cli-auth: manager returned %s\n", response.Status); return 1 }
     return 0

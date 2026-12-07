@@ -238,7 +238,8 @@ LARKSUITE_CLI_USER_ACCESS_TOKEN="<lark_user_access_token>" lark-cli docs +fetch 
 
 首次执行需要用户身份的命令时，Credential Provider 会立即返回 `authorization_required` 和授权 URL，
 不会阻塞命令。也可以先执行 `lark-cli-auth login --scope "<本次任务所需 scope>"` 或
-`lark-cli-auth login --domain calendar,task` 获取链接；`login` 至少需要一个非空的
+`lark-cli-auth login --domain calendar,task` 获取链接。现有令牌覆盖所请求的权限时，直接提示已授权。
+`login` 至少需要一个非空的
 `--scope` 或 `--domain`，两者可以组合。用户在浏览器完成设备授权后重跑原命令，
 lark-token-manager 会按 session 绑定飞书用户。令牌数据库持久化在 `data/lark-token-manager`，
 后台任务每分钟扫描并在过期前刷新，refresh token 按单次轮换原子保存。
@@ -554,6 +555,7 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
 - `/help`：显示可用命令列表并结束本次请求。
 - `/new`：先总结当前上下文并保存需要保留的记忆，再清空会话历史，开始新会话。
 - `/clear`：直接清空会话历史，不进行记忆总结。
+- `/feishu-auth`：为当前用户申请预设的飞书权限。Web 和飞书私聊会以助手消息显示授权链接和可选的验证码。已有授权覆盖所需权限时，服务会复用可用令牌或刷新后重新核对。命令后的文字会被忽略。
 
 `/new` 和 `/clear` 后面可以继续填写消息正文；后端完成上下文处理后，会把命令后面的内容作为
 新上下文中的第一条用户消息继续交给 Agent。例如：

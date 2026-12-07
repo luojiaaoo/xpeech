@@ -219,9 +219,10 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 | `/help` | 返回指令说明 |
 | `/new` | 总结并保存记忆，然后清空当前会话历史；可拼接正文，如 `/new 帮我规划下一季度工作` |
 | `/clear` | 直接清空当前会话历史，不做记忆总结；同样支持拼接正文 |
+| `/feishu-auth` | 为当前用户发起飞书设备授权，忽略命令后的文字 |
 | 其他 `/xxx` | 返回未识别提示 |
 
-命令通过 `command` 事件回显。没有后续正文的纯命令会直接结束流，**不保证发送 `token_usage`**。系统提示（如压缩上下文）也可能通过 `command` 返回。
+`/feishu-auth` 通过 `assistant` 事件返回回复，`context` 为文本，待授权时包含 Markdown 链接和可选的验证码。随后发送 `assistant_end`。其他命令和压缩上下文等系统提示通过 `command` 事件返回，`context` 为原有文本。没有后续正文的纯命令会直接结束流，**不保证发送 `token_usage`**。
 
 ### 3.4 同步接口 `POST /chat_sync`
 
@@ -244,7 +245,7 @@ curl --fail-with-body -X POST "http://localhost:7878/chat_sync" \
 - 保留事件顺序，合并连续的 `assistant`、`thinking` 分片，过滤 `assistant_end`、`thinking_end`；文本不会跨结束标记合并，其他事件保留。
 - 与 `/chat` 共享用户工作区，但不占用会话并发锁，可与 `/chat` 或其他同步调用并发。每次同步调用在服务端生成独立会话 ID，从空的历史开始，不读取已有聊天上下文；本轮历史另存为非交互类型，不影响流式会话历史。需要连续多轮上下文时请使用 `/chat`。
 - 在工具注册阶段跳过追问及创建、查看、取消调度工具，适合不需要交互的任务。
-- 同步模式不拦截 `/help`、`/new`、`/clear` 等内置命令，这些内容按普通消息处理。
+- 同步模式不拦截 `/help`、`/new`、`/clear`、`/feishu-auth` 等内置命令，这些内容按普通消息处理。
 - 客户端和网关需为整个任务设置足够的等待时间。
 
 ### 3.5 JSON 输出模式

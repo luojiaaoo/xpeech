@@ -18,6 +18,7 @@ from ..provider.litellm_provider import LiteLLMProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
+from .commands.feishu import authorize_feishu
 from .compression import ConversationCompressor
 from .helper import strip_internal_message_metadata
 from .history import YamlHistoryRepository
@@ -330,7 +331,18 @@ class AgentLoop:
             command_name = command_parts[0]
             continuation = command_parts[1].strip() if len(command_parts) == 2 else ""
             if command_name == "/help":
-                yield {"event": "command", "context": "/new -> 开始一个新会话\n/clear -> 清空上下文（不进行记忆总结）"}
+                yield {
+                    "event": "command",
+                    "context": (
+                        "/new -> 开始一个新会话\n"
+                        "/clear -> 清空上下文（不进行记忆总结）\n"
+                        "/feishu-auth -> 一键申请全部预设飞书权限"
+                    ),
+                }
+                return
+            elif command_name == "/feishu-auth":
+                yield {"event": "assistant", "context": await authorize_feishu(message.user_id)}
+                yield {"event": "assistant_end", "context": ""}
                 return
             elif command_name == "/new":
                 history = await self.history.load(message.user_id, message.session_id, channel=message.channel)

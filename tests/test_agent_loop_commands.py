@@ -1,11 +1,19 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
+from fastapi import FastAPI
+from httpx_sse import aconnect_sse
 
 import xpeech.agent.loop as loop_module
+from xpeech.agent.commands.feishu import FEISHU_AUTH_SCOPES
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.runner import AgentRunner
+from xpeech.agent.server.auth import require_user_jwt
+from xpeech.agent.server.routes.chat import router
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
 
@@ -108,3 +116,75 @@ async def test_context_commands_continue_with_trailing_prompt(
     assert command not in prompt_texts
     assert model_messages[2] == {"role": "assistant", "content": "continued result"}
     assert all(message.get("content") != "old context" for message in model_messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manager_status", "manager_result", "expected_text"),
+    [
+        (
+            200,
+            {"status": "pending", "authorization_url": "https://feishu.cn/device", "user_code": "ABCD"},
+            "[打开飞书授权页面](https://feishu.cn/device) 如有提示，请输入验证码 ABCD。",
+        ),
+        (200, {"status": "authorized"}, "已授权全部预设飞书权限。"),
+        (503, {}, "暂时无法发起飞书授权，请稍后重试。"),
+        (
+            200,
+            {"status": "pending", "authorization_url": "http://feishu.cn/device"},
+            "暂时无法发起飞书授权，请稍后重试。",
+        ),
+        (None, {}, "飞书授权服务未配置，请联系管理员。"),
+    ],
+)
+async def test_feishu_auth_uses_standard_assistant_sse(
+    tmp_path, monkeypatch, manager_status, manager_result, expected_text,
+):
+    manager_url = "http://token-manager/v1/authorization/start"
+    if manager_status is None:
+        monkeypatch.delenv("XPEECH_TOKEN_MANAGER_URL", raising=False)
+        manager_post = AsyncMock()
+    else:
+        monkeypatch.setenv("XPEECH_TOKEN_MANAGER_URL", "http://token-manager")
+        manager_post = AsyncMock(return_value=httpx.Response(
+            manager_status, json=manager_result, request=httpx.Request("POST", manager_url),
+        ))
+    monkeypatch.setattr(httpx.AsyncClient, "post", manager_post)
+
+    agent_loop = AgentLoop.__new__(AgentLoop)
+    agent_loop.workspace = tmp_path
+    agent_loop.chat = AsyncMock()
+    agent_loop.history = SimpleNamespace(load=AsyncMock(), save=AsyncMock())
+    config = SimpleNamespace(path=SimpleNamespace(workspace_base_path=tmp_path))
+    runner = AgentRunner("alice", config=config, channel="test")
+    runner._agent_loop = agent_loop
+    monkeypatch.setattr(AgentRunner, "create", AsyncMock(return_value=runner))
+
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_user_jwt] = lambda: SimpleNamespace(user_id="alice", channel="test")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with aconnect_sse(
+            client,
+            "POST",
+            "/chat",
+            headers={"x-session-id": "00000000-0000-7000-8000-000000000000", "x-sender-name": "Alice"},
+            data={"content": json.dumps([{"text": "/feishu-auth trailing text"}])},
+        ) as source:
+            assert source.response.status_code == 200
+            frames = [event async for event in source.aiter_sse()]
+
+    assert [frame.event for frame in frames] == ["message", "message"]
+    assert [frame.json() for frame in frames] == [
+        {"event": "assistant", "context": expected_text},
+        {"event": "assistant_end", "context": ""},
+    ]
+    if manager_status is None:
+        manager_post.assert_not_awaited()
+    else:
+        manager_post.assert_awaited_once_with(
+            manager_url, json={"user_id": "alice", "scopes": FEISHU_AUTH_SCOPES},
+        )
+    agent_loop.chat.assert_not_awaited()
+    agent_loop.history.load.assert_not_awaited()
+    agent_loop.history.save.assert_not_awaited()
