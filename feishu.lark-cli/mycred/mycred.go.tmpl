@@ -17,6 +17,7 @@ import (
 
     "github.com/larksuite/cli/extension/credential"
     exttransport "github.com/larksuite/cli/extension/transport"
+    "github.com/larksuite/cli/sessionauth"
 )
 
 const (
@@ -45,8 +46,8 @@ func (p *Provider) ResolveToken(ctx context.Context, req credential.TokenSpec) (
     }
     tokenType := "user"
     if req.Type == credential.TokenTypeTAT { tokenType = "tenant" }
-    userID := strings.TrimSpace(os.Getenv("SHELL_USER_ID"))
-    if userID == "" { return nil, fmt.Errorf("xpeech token manager requires a managed session") }
+    userID, err := sessionauth.Resolve(ctx)
+    if err != nil { return nil, &credential.BlockError{Provider: p.Name(), Reason: err.Error()} }
     managerURL := tokenManagerURL()
     if managerURL == "" { return nil, fmt.Errorf("%s must be configured", tokenManagerURLEnv) }
     migrateLegacy(ctx, managerURL, userID)
@@ -103,14 +104,12 @@ func (p *tokenInvalidationProvider) SupportsRequestClass(class exttransport.Requ
 }
 func (p *tokenInvalidationProvider) ResolveInterceptor(context.Context) exttransport.Interceptor {
     if directUserAccessToken() != "" { return nil }
-    userID := strings.TrimSpace(os.Getenv("SHELL_USER_ID"))
-    if userID == "" { return nil }
     managerURL := tokenManagerURL()
     if managerURL == "" { return nil }
-    return &tokenInvalidationInterceptor{userID: userID, managerURL: managerURL}
+    return &tokenInvalidationInterceptor{managerURL: managerURL}
 }
 
-type tokenInvalidationInterceptor struct { userID, managerURL string }
+type tokenInvalidationInterceptor struct { managerURL string }
 func (i *tokenInvalidationInterceptor) PreRoundTrip(request *http.Request) func(*http.Response, error) {
     authorization := strings.TrimSpace(request.Header.Get("Authorization"))
     token := strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))
@@ -120,10 +119,14 @@ func (i *tokenInvalidationInterceptor) PreRoundTrip(request *http.Request) func(
     tokenHash := hex.EncodeToString(digest[:])
     return func(response *http.Response, requestErr error) {
         if requestErr != nil || response == nil || !invalidTokenResponse(response) { return }
-        payload, err := json.Marshal(map[string]string{"user_id": i.userID, "token_type": "user", "token_hash": tokenHash})
+        ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 2 * time.Second)
+        defer cancel()
+        userID, err := sessionauth.Resolve(ctx)
+        if err != nil { return }
+        payload, err := json.Marshal(map[string]string{"user_id": userID, "token_type": "user", "token_hash": tokenHash})
         if err != nil { return }
         endpoint := strings.TrimRight(i.managerURL, "/") + "/v1/token/invalidate"
-        report, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+        report, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
         if err != nil { return }
         report.Header.Set("Content-Type", "application/json")
         result, err := (&http.Client{Timeout: 2 * time.Second}).Do(report)

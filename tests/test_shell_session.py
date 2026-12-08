@@ -20,6 +20,8 @@ from xpeech.utils.security.sandbox import session as session_module
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
+from xpeech.utils.security.sandbox.shell_user_jwt import decode_shell_user_token
+
 
 @pytest.fixture(autouse=True)
 def sandbox_test_user(tmp_path, monkeypatch):
@@ -27,7 +29,6 @@ def sandbox_test_user(tmp_path, monkeypatch):
     token = user_id_var.set("test-user")
     yield
     user_id_var.reset(token)
-
 
 
 def test_existing_tool_configs_keep_the_default_sandbox_lifetime():
@@ -145,29 +146,28 @@ async def test_sandbox_rebuilds_when_wrapped_command_changes(stubbed_sandbox, ch
 
     if change == "remove_skill":
         add_skill()
-    token_context = lark_user_access_token_var.set(None)
-    try:
-        async with session.lock:
-            await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
-            first = session.process
-            await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
-            assert session.process is first
-            assert spawn.await_count == 1
-            if change == "add_skill":
-                add_skill()
-            elif change == "remove_skill":
-                (skill_dir / "SKILL.md").unlink()
-            elif change == "home_config":
-                config_home = settings.path.sandbox_home_path
-                config_home.mkdir()
-                (config_home / ".npmrc").write_text("managed config")
+    async with session.lock:
+        await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
+        first = session.process
+        first_config_id = session.config_id
+        await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
+        assert session.process is first
+        assert session.config_id == first_config_id
+        assert spawn.await_count == 1
+        if change == "add_skill":
+            add_skill()
+        elif change == "remove_skill":
+            (skill_dir / "SKILL.md").unlink()
+        elif change == "home_config":
+            config_home = settings.path.sandbox_home_path
+            config_home.mkdir()
+            (config_home / ".npmrc").write_text("managed config")
 
-            await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
-            assert session.process is not first
-            assert spawn.await_count == 2
-            assert session.wrapped_command == list(spawn.call_args.args)
-    finally:
-        lark_user_access_token_var.reset(token_context)
+        await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
+        assert session.process is not first
+        assert spawn.await_count == 2
+        assert session.config_id != first_config_id
+        assert "SHELL_USER_JWT" not in spawn.call_args.args
 
 
 @pytest.mark.asyncio
@@ -322,6 +322,9 @@ async def test_request_credentials_are_refreshed_without_replaying_commands(tmp_
             "new-token",
             None,
         ]
+        shell_tokens = [request["env"]["SHELL_USER_JWT"] for request in requests]
+        assert len(set(shell_tokens)) == len(requests)
+        assert [decode_shell_user_token(token) for token in shell_tokens] == ["alice"] * len(requests)
         # SHELL_USER_ID 由沙盒级设置，不随命令下发。
         assert all("SHELL_USER_ID" not in r["env"] for r in requests)
     finally:
@@ -342,7 +345,7 @@ async def test_sandbox_reuses_process_when_only_request_token_changes(stubbed_sa
                 await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client"))
                 assert session.process is first
                 assert spawn.await_count == 1
-                assert "LARKSUITE_CLI_USER_ACCESS_TOKEN" not in session.wrapped_command
+                assert "LARKSUITE_CLI_USER_ACCESS_TOKEN" not in spawn.call_args.args
     finally:
         lark_user_access_token_var.reset(token_context)
 
@@ -420,6 +423,25 @@ async def wait_for_command_file(path, task):
             if task.done():
                 pytest.fail(f"Command exited before signaling readiness: {task.result()}")
             await asyncio.sleep(0.01)
+
+
+@linux_sandbox
+@pytest.mark.asyncio
+async def test_reused_sandbox_gets_a_fresh_user_token_for_each_command(tmp_path, manager):
+    loader = SkillsLoader(tmp_path, channel="web_client")
+    command = "printf '%s\\n' \"$SHELL_USER_ID\" \"$SHELL_USER_JWT\"; readlink /proc/self/ns/net"
+    first = await manager.run(command, tmp_path, skills_loader=loader)
+    session = manager.sessions["test-user", tmp_path]
+    config_id = session.config_id
+    second = await manager.run(command, tmp_path, skills_loader=loader)
+    assert first.returncode == second.returncode == 0
+    first_id, first_token, first_network = first.stdout.decode().splitlines()
+    second_id, second_token, second_network = second.stdout.decode().splitlines()
+    assert first_network == second_network
+    assert session.config_id == config_id
+    assert first_id == second_id == "test-user"
+    assert first_token != second_token
+    assert decode_shell_user_token(first_token) == decode_shell_user_token(second_token) == "test-user"
 
 
 @linux_sandbox

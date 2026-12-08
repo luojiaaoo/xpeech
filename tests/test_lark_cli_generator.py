@@ -8,6 +8,7 @@ GENERATOR_PATH = PROJECT_ROOT / "feishu.lark-cli" / "generate.py"
 MYCRED_TEMPLATE_PATH = PROJECT_ROOT / "feishu.lark-cli" / "mycred" / "mycred.go.tmpl"
 OAUTH_TEMPLATE_PATH = PROJECT_ROOT / "feishu.lark-cli" / "oauth" / "main.go.tmpl"
 OAUTH_GO_TEST_PATH = PROJECT_ROOT / "feishu.lark-cli" / "oauth" / "main_test.go"
+SESSION_AUTH_PATH = PROJECT_ROOT / "feishu.lark-cli" / "sessionauth" / "session.go"
 DOCKERFILE_PATH = PROJECT_ROOT / "Dockerfile"
 
 SPEC = spec_from_file_location("lark_cli_generator", GENERATOR_PATH)
@@ -80,7 +81,8 @@ def test_refresh_flow_requires_rotation_and_classifies_terminal_errors(
     source = lark_cli_generator.render_source(config_path, MYCRED_TEMPLATE_PATH)
 
     assert '"/v1/token/resolve"' in source
-    assert "SHELL_USER_ID" in source
+    assert "sessionauth.Resolve(ctx)" in source
+    assert "SHELL_USER_JWT" in SESSION_AUTH_PATH.read_text(encoding="utf-8")
     assert "access_token" in source
     assert '"/v1/token/invalidate"' in source
     assert "sha256.Sum256" in source

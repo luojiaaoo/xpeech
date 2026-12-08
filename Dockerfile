@@ -18,6 +18,7 @@ WORKDIR /src/lark-cli
 RUN git clone --filter=blob:none --no-checkout https://gitee.com/luojiaaoo/lark-cli.git . && \
     git checkout --detach v1.0.89
 COPY feishu.lark-cli/main.go ./main.go
+COPY feishu.lark-cli/sessionauth/session.go ./sessionauth/session.go
 COPY feishu.lark-cli/generate.py /build/generate.py
 COPY feishu.lark-cli/mycred/mycred.go.tmpl /build/mycred.go.tmpl
 COPY feishu.lark-cli/oauth/main.go.tmpl /build/oauth-main.go.tmpl

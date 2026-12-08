@@ -9,6 +9,7 @@ from ...config.settings import settings
 from ...exceptions import PathProtectionError
 from ...utils.channel_jwt import ChannelJWTAuth, ChannelTokenParams, UserJWTAuth, UserTokenParams, create_token
 from ...utils.internal_jwt import decode_internal_access_token
+from ...utils.security.sandbox.shell_user_jwt import decode_shell_user_token
 
 router = APIRouter(tags=["auth"])
 oauth2_scheme = OAuth2PasswordBearer(
@@ -107,3 +108,17 @@ async def require_internal_jwt(
             headers={"WWW-Authenticate": "Bearer"},
         )
     return claims
+
+
+@router.get("/internal/shell/user", include_in_schema=False)
+async def shell_user(token: Annotated[str, Depends(oauth2_scheme)], response: Response) -> dict[str, str]:
+    try:
+        user_id = decode_shell_user_token(token)
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired Shell user token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+    response.headers["Cache-Control"] = "no-store"
+    return {"user_id": user_id}

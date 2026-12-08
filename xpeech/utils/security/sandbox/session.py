@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 from contextlib import asynccontextmanager
+from hashlib import sha256
 from pathlib import Path
 
 import anyio
@@ -17,9 +18,15 @@ from ....agent.skills.skill import SkillsLoader
 from ....config.settings import settings
 from .isolation import wrap_sandbox_command
 from .schema import DEFAULT_EXEC_TIMEOUT_MS, CommandResult
+from .shell_user_jwt import create_shell_user_token
 
 _WORKER_SOURCE = (Path(__file__).parent / "scripts" / "worker.py").read_text(encoding="utf-8")
 SandboxScope = tuple[str | None, Path]
+
+
+def sandbox_config_id(command: list[str]) -> str:
+    """Hash the sandbox launch arguments."""
+    return sha256(json.dumps(command).encode("utf-8")).hexdigest()
 
 
 class SandboxConnectionError(RuntimeError):
@@ -46,7 +53,7 @@ class SandboxSession:
         self.stderr = None
         self._stderr_context = None
         self.idle_task = None
-        self.wrapped_command: list[str] | None = None
+        self.config_id: str | None = None
         self.reader_task = None
         self.pending: dict[int, asyncio.Future[CommandResult]] = {}
         self.next_request_id = 0
@@ -64,16 +71,16 @@ class SandboxSession:
         if not any(runtime.is_relative_to(root) for root in (Path("/usr"), Path("/opt"))):
             index = command.index("--chdir")
             command[index:index] = ["--ro-bind", str(runtime), str(runtime)]
-        # Refresh mounts and environment on every call. Let active commands
-        # finish before rebuilding the sandbox with a different configuration.
-        while self.process is not None and self.wrapped_command != command and self.pending:
+        config_id = sandbox_config_id(command)
+        # Let active commands finish before rebuilding with a different configuration.
+        while self.process is not None and self.config_id != config_id and self.pending:
             await self.drained.wait()
         if self.retired:
             raise SandboxConnectionError("Shell sandbox has been closed")
         if self.process is not None:
             if (
                 self.process.returncode is None
-                and self.wrapped_command == command
+                and self.config_id == config_id
                 and self.reader_task is not None
                 and not self.reader_task.done()
             ):
@@ -106,7 +113,7 @@ class SandboxSession:
         except BaseException:
             await self.stop()
             raise
-        self.wrapped_command = command
+        self.config_id = config_id
         self.reader_task = asyncio.create_task(self.receive(self.process))
         logger.info("Started persistent shell sandbox workspace={}", self.workspace)
 
@@ -129,7 +136,7 @@ class SandboxSession:
             await self._stderr_context.__aexit__(None, None, None)
             self.stderr = None
             self._stderr_context = None
-        self.wrapped_command = None
+        self.config_id = None
 
     async def send(self, request: dict) -> None:
         self.process.stdin.write(json.dumps(request).encode("utf-8") + b"\n")
@@ -168,9 +175,16 @@ class SandboxSession:
     async def execute(
         self, command: str, timeout_ms: int, *, skills_loader: SkillsLoader,
     ) -> CommandResult:
+        user_id = get_user_id()
+        if user_id is None:
+            raise ValueError("User ID is required for the sandbox")
         # Only lifecycle changes and writes share the lock, never command waits.
         async with self.lock:
             await self.start(skills_loader)
+            command_env = {
+                "LARKSUITE_CLI_USER_ACCESS_TOKEN": get_lark_user_access_token(),
+                "SHELL_USER_JWT": create_shell_user_token(user_id),
+            }
             process = self.process
             request_id = self.next_request_id
             self.next_request_id += 1
@@ -184,9 +198,7 @@ class SandboxSession:
                         "id": request_id,
                         "command": command,
                         "timeout_ms": timeout_ms,
-                        "env": {
-                            "LARKSUITE_CLI_USER_ACCESS_TOKEN": get_lark_user_access_token(),
-                        },
+                        "env": command_env,
                     }
                 )
             except BaseException:
