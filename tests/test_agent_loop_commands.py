@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import xpeech.agent.loop as loop_module
+from xpeech.agent.history import SessionHistory
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
@@ -61,9 +62,9 @@ async def test_context_commands_continue_with_trailing_prompt(
     agent_loop.channel = "test"
     agent_loop.user_organization = "公司/研发/平台"
     load_results = (
-        [[{"role": "user", "content": "old context"}], []]
+        [SessionHistory(messages=[{"role": "user", "content": "old context"}]), SessionHistory()]
         if consolidates_memory
-        else [[]]
+        else [SessionHistory()]
     )
     agent_loop.history = SimpleNamespace(
         load=AsyncMock(side_effect=load_results),

@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
@@ -14,6 +14,20 @@ from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import LiteralDumper
 from ..utils.ids import validate_session_id
 from .prompt.helper import remove_system_messages
+from .prompt.mcp import read_active_mcp_tools
+
+
+@dataclass(frozen=True)
+class SessionHistory:
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    active_mcp_tools: tuple[str, ...] = ()
+
+    @staticmethod
+    def parse(messages: list[dict[str, Any]]) -> "SessionHistory":
+        return SessionHistory(
+            messages=remove_system_messages(messages),
+            active_mcp_tools=read_active_mcp_tools(messages),
+        )
 
 
 @dataclass(frozen=True)
@@ -186,7 +200,7 @@ class YamlHistoryRepository:
         if not candidates:
             raise FileNotFoundError("Session history not found for the current user")
         history = max(candidates, key=lambda item: (item.modified_ns, item.path.name))
-        return await self._load_path(history.path)
+        return (await self._load_path(history.path)).messages
 
     async def load(
         self,
@@ -194,23 +208,23 @@ class YamlHistoryRepository:
         session_id: str,
         *,
         channel: str,
-    ) -> list[dict[str, Any]]:
-        """加载历史、移除待重新生成的前置提示词，并触发文件清理。"""
+    ) -> SessionHistory:
+        """加载对话历史和激活的 MCP 工具，并触发文件清理。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         await self._maintain_history_files(user_id=user_id, protected_session_id=session_id)
         if not await anyio.Path(path).is_file():
-            return []
+            return SessionHistory()
         return await self._load_path(path)
 
     @staticmethod
-    async def _load_path(path: Path) -> list[dict[str, Any]]:
+    async def _load_path(path: Path) -> SessionHistory:
         """读取并校验指定历史文件的内容。"""
         content = yaml.safe_load(await LockedFile(path).read_text()) or []
         if not isinstance(content, list) or any(not isinstance(message, dict) for message in content):
             raise ValueError(f"Invalid session history format: {path.name}")
-        messages = remove_system_messages(content)
-        logger.info("Session history loaded messages={}", len(messages))
-        return messages
+        history = SessionHistory.parse(content)
+        logger.info("Session history loaded messages={}", len(history.messages))
+        return history
 
     async def save(
         self,

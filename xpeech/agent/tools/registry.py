@@ -1,3 +1,5 @@
+import asyncio
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -15,10 +17,12 @@ from .filesystem import build_file_tools
 from .fragment import fragment
 from .mcp_client import (
     MCPServerRegistration,
+    MCPToolBinding,
     build_mcp_status_tool,
     get_session_mcp_registration_from_config,
     register_mcp_bindings,
 )
+from .mcp_search import DeferredMCPServer, DeferredMCPTools
 from .research import build_research_tools
 from .schedule import feishu_schedule_cancel, feishu_schedule_cron, feishu_schedule_list, feishu_schedule_once
 from .sessions import build_session_tools
@@ -26,6 +30,16 @@ from .shell import build_shell_tools
 from .sleep import sleep
 from .skills import build_read_skill_tool
 from .web import baidu_search, bing_search, web_fetch
+
+
+async def _register_deferred_mcp_tools(
+    discovery: asyncio.Task[list[MCPToolBinding]],
+    register: Callable[[asyncio.Task[list[MCPToolBinding]]], None],
+) -> list[MCPToolBinding]:
+    """Let search wait for both discovery and provider registration."""
+    bindings = await asyncio.shield(discovery)
+    register(discovery)
+    return bindings
 
 
 async def register_tools(
@@ -126,9 +140,13 @@ async def register_tools(
         registrations[server_name] = registration
 
     if registrations:
-        provider.register_function_tool(build_mcp_status_tool(registrations=registrations))
+        provider.register_function_tool(build_mcp_status_tool(
+            registrations=registrations,
+            deferred_servers=frozenset(name for name in registrations if config.mcp_servers[name].defer_loading),
+        ))
 
     # 不等待 MCP 工具发现；发现结束后再将工具注册给提供方。
+    deferred_servers = {}
     for server_name, registration in registrations.items():
         server_config = config.mcp_servers[server_name]
         task = registration.start_tool_discovery()
@@ -139,8 +157,15 @@ async def register_tools(
             execution_request_tools=server_config.execution_request_tools,
             execution_request_tool_prompts=server_config.execution_request_tool_prompts,
             not_interactive=not_interactive,
+            defer_loading=server_config.defer_loading,
         )
-        if task.done():
+        if server_config.defer_loading:
+            registered = asyncio.create_task(_register_deferred_mcp_tools(task, register_bindings))
+            deferred_servers[server_name] = DeferredMCPServer(registration, registered)
+        elif task.done():
             register_bindings(task)
         else:
             task.add_done_callback(register_bindings)
+
+    if deferred_servers:
+        provider.deferred_mcp_search = DeferredMCPTools(deferred_servers, provider.deferred_mcp_tools.keys())

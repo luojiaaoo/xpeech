@@ -6,7 +6,7 @@ import pytest
 
 from xpeech.agent import loop as loop_module
 from xpeech.agent.compression import ConversationCompressor
-from xpeech.agent.history import YamlHistoryRepository
+from xpeech.agent.history import SessionHistory, YamlHistoryRepository
 from xpeech.agent.helper import strip_internal_message_metadata
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.memory import MemoryStore
@@ -34,7 +34,7 @@ async def test_context_breakdown_accumulates_blocks_and_leaves_messages_clean(tm
         client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters(),
     )
     agent = AgentLoop(channel="test", provider=provider, workspace=tmp_path)
-    agent.history = SimpleNamespace(load=AsyncMock(return_value=[]), save=AsyncMock())
+    agent.history = SimpleNamespace(load=AsyncMock(return_value=SessionHistory()), save=AsyncMock())
     agent.records = SimpleNamespace(append=AsyncMock())
     provider.chat = AsyncMock(side_effect=lambda **_: response("final answer " * 100))
     message = InboundMessage(
@@ -208,7 +208,7 @@ async def test_run_replaces_front_contexts_without_accumulating_versions(tmp_pat
     for stale in ("old identity", "old rules", "old profile", "old memory", "skill catalog"):
         assert stale not in str(second_request)
 
-    saved = await agent.history.load(message.user_id, message.session_id, channel=message.channel)
+    saved = (await agent.history.load(message.user_id, message.session_id, channel=message.channel)).messages
     assert [item["role"] for item in saved] == ["user", "assistant", "user", "assistant"]
     assert "first question" in str(saved[0]["content"])
     assert "second question" in str(saved[2]["content"])

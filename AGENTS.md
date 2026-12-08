@@ -795,7 +795,9 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
-启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具，首次对话无需等待 MCP 连接。每个 Server 就绪后，其工具会自动注册，并从后续模型调用开始可用。同一用户的并发会话共享连接和工具发现任务。
+启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始，恢复已有激活列表时会先等待工具发现。
+
+服务可以设置 `defer_loading = true`，通过 `tool_search` 按需披露完整定义。搜索按工具名称和描述进行 BM25 排序，前 8 个从下一次模型请求起可用，之后最多 16 个名称以 Markdown 列表返回。每次成功搜索替换当前会话的激活列表，完整搜索零命中时清空列表。列表通过前置 `user` 消息中的 `<active_mcp_tools>` 随会话历史保存，恢复时重新检查当前会话可用的 MCP 工具。默认加载的工具持续可用。
 
 Agent 可调用无参数的 `query_mcp_status` 工具，立即查询当前通道允许访问的 MCP 状态。返回的 `servers` 按配置名称列出 `description`、`status`（`connecting`、`ready`、`unavailable`、`disconnected`）、`transport`、`tool_count`、`tools` 和 `error`。`error` 仅包含异常类型；查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
 
@@ -820,6 +822,7 @@ tool_timeout = 30
 [tool.mcpServers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
+defer_loading = true
 transport = "sse"
 command_authorization_token_template = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
 headers = { Authorization = "Bearer ${authorization_token}", X-User-ID = "$user_id" }
@@ -863,6 +866,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
+- `defer_loading`：为 `true` 时，工具经 `tool_search` 命中后才向模型发送完整定义，默认 `false`。
 - `execution_request_tools`：需要用户确认的 MCP 原始工具名或通配模式，默认 `[]`；`["*"]` 表示所有已启用工具都需要确认。例如 `["write_*", "delete_*"]`。
 - `execution_request_tool_prompts`：工具名或通配模式到判断提示词的字典，默认 `{}`。仅对 `execution_request_tools` 命中的工具生效；匹配提示词后由模型填写 `request_user_confirmation` 决定是否询问，未匹配时每次都询问。多个 key 匹配时，使用配置顺序中的第一个。
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。

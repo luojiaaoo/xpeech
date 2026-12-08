@@ -110,7 +110,7 @@ async def test_reads_history_pages_without_system_prompts_or_changing_saved_hist
     run = json.loads(await read_session(ReadSessionArgs(session_id=SESSION_IDS[1]), session_id="00000000-0000-7000-8000-000000000000"))
     assert run["messages"] == scheduled_history
     assert "not_interactive" not in run
-    assert await repository.load("alice", SESSION_IDS[0], channel="feishu") == messages[1:]
+    assert (await repository.load("alice", SESSION_IDS[0], channel="feishu")).messages == messages[1:]
 
 
 @pytest.mark.asyncio

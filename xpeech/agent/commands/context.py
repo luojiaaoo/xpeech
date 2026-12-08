@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 async def new_session(loop: "AgentLoop", message: InboundMessage) -> CommandReply:
     history = await loop.history.load(message.user_id, message.session_id, channel=message.channel)
-    result = await loop.memory_consolidator.consolidate(history)
+    result = await loop.memory_consolidator.consolidate(history.messages)
     await loop.history.delete(message.user_id, message.session_id, channel=message.channel)
     return CommandReply(type="raw", content=f"新会话, {result.message}")
 

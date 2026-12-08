@@ -256,7 +256,7 @@ async def test_stop_api_cancels_only_matching_stream_and_returns_permit(streamin
             assert stopped.status_code == 200
             assert stopped.json() == {"stopped": True}
             saved = await state.history.load(owner.user_id, session_id, channel="test")
-            assert saved[0] == {"role": "user", "content": "hi"}
+            assert saved.messages[0] == {"role": "user", "content": "hi"}
             if phase == "permit":
                 # 被取消的排队请求从未获得名额，不能误归还其他任务的名额。
                 assert await state.permits.count() == 1

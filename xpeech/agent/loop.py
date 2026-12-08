@@ -15,14 +15,14 @@ from loguru import logger
 
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
-from ..provider.schema import LLMResponse, ToolCallRequest
+from ..provider.schema import LLMResponse, ToolCallRequest, ToolRegistry
 from ..utils.answer import USER_TIMEOUT, build_execution_confirmation
 from ..utils.database import get_async_database_engine
 from ..utils.helper import token_counter
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
 from .helper import strip_internal_message_metadata
-from .history import YamlHistoryRepository
+from .history import SessionHistory, YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
 from .model_anomaly import ModelAnomalyGuard
 from .prompt.consolidation import SUMMARY_TOKENS
@@ -31,6 +31,7 @@ from .prompt.helper import (
     build_user_prompt,
     set_system_prompt,
 )
+from .prompt.mcp import update_active_mcp_context
 from .prompt.system import build_system_prompt
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
@@ -83,6 +84,7 @@ class AgentLoop:
         self.workspace = workspace
         self.channel = channel
         self.user_organization = user_organization
+        self.active_mcp_tools: list[str] = []
         self.mapping_tool_call_funcs = mapping_tool_call_funcs if mapping_tool_call_funcs is not None else {}
         # 为压缩和模型输出预留空间，按模型窗口的 90% 扣除摘要预算和固定 buffer。
         self.max_accept_token = (
@@ -379,11 +381,17 @@ class AgentLoop:
             # 将命令后的内容作为清空上下文后的第一条用户消息。
             message.content[0].text = command_parts[1].strip()
 
-        messages_yaml: list[dict] = (
-            []
+        mcp_search = getattr(self.provider, "deferred_mcp_search", None)
+        history = (
+            SessionHistory()
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
+        if mcp_search is not None:
+            self.active_mcp_tools[:] = history.active_mcp_tools
+        visible_mcp_names: tuple[str, ...] | None = None
+        mcp_context_tokens = 0
+        model_tools: ToolRegistry | None = None
 
         # 固定系统提示词后按类型插入本轮最新的动态 user 上下文。
         system_prompt = await build_system_prompt(channel=self.channel)
@@ -393,7 +401,7 @@ class AgentLoop:
             context_tokens={"系统提示词": await token_counter([system_prompt])},
         )
         messages_yaml = set_system_prompt(
-            messages_yaml,
+            history.messages,
             system_prompt,
             await build_context_messages(
                 workspace=self.workspace,
@@ -415,10 +423,22 @@ class AgentLoop:
         try:
             if inbox is not None:
                 inbox.start()
+            if mcp_search is not None and self.active_mcp_tools:
+                await mcp_search.wait_for_discovery()
             final_content = None
             final_content_error = False
             anomaly_guard = ModelAnomalyGuard()
             for loop_count in count():
+                if mcp_search is not None:
+                    names = self.provider.set_active_mcp_tools(mcp_search.available_names(self.active_mcp_tools))
+                    if names != visible_mcp_names:
+                        context = update_active_mcp_context(messages_yaml, names)
+                        context_count = await token_counter(strip_internal_message_metadata([context]))
+                        previous_count = token_usage.context_tokens.get("用户上下文", 0)
+                        token_usage.context_tokens["用户上下文"] = previous_count + context_count - mcp_context_tokens
+                        mcp_context_tokens = context_count
+                        visible_mcp_names = names
+
                 # 判断是否需要压缩
                 if await self.compressor.should_compress(messages_yaml):
                     reply = CommandReply(type="raw", content="♻️ 压缩上下文中，请稍等...")
@@ -433,6 +453,8 @@ class AgentLoop:
                         messages=anomaly_guard.prepare_messages(messages_yaml),
                         json_output=message.json_output,
                     )
+                    if mcp_search is not None:
+                        model_tools = self.provider.default_tools.copy()
 
                     async with aclosing(response.iter_mix_chunks) as chunks:
                         async for kind, chunk in chunks:
@@ -540,10 +562,17 @@ class AgentLoop:
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )
+                saved_messages = messages_yaml
+                if mcp_search is not None:
+                    self.provider.set_active_mcp_tools([])
+                    selection = tuple(self.active_mcp_tools)
+                    if selection != visible_mcp_names:
+                        saved_messages = messages_yaml.copy()
+                        update_active_mcp_context(saved_messages, selection)
                 await self.history.save(
                     message.user_id,
                     message.session_id,
-                    messages_yaml,
+                    saved_messages,
                     channel=message.channel,
                 )
 
@@ -572,6 +601,7 @@ class AgentLoop:
             output_tokens=self._output_tokens,
             model_call_count=self._model_call_count,
             duration_s=duration_s,
+            tools=model_tools,
         )
 
         logger.info("Agent run completed")

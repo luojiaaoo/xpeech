@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..provider.openai_provider import OpenAIProvider
+from ..provider.schema import ToolRegistry
 from ..utils.helper import token_counter
 from .helper import strip_internal_message_metadata
 from .prompt.helper import remove_system_messages
@@ -31,9 +32,13 @@ class TokenUsage:
         output_tokens: int,
         model_call_count: int,
         duration_s: float,
+        tools: ToolRegistry | None = None,
     ) -> dict[str, str]:
         """补充最终对话和工具的独立计数，汇总中文统计字段。"""
-        tool_tokens = await self.provider.chat_count_tool_tokens()
+        tool_tokens = (
+            await self.provider.chat_count_tool_tokens()
+            if tools is None else await self.provider.chat_count_tool_tokens(tools=tools)
+        )
         components = {
             **self.context_tokens,
             "对话消息": await token_counter(strip_internal_message_metadata(remove_system_messages(messages))),

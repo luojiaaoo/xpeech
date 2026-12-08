@@ -102,7 +102,7 @@ async def test_websocket_disconnect_closes_upstream_and_saves_partial_history(tm
     try:
         await asyncio.wait_for(ready.wait(), timeout=1)
         if phase in {"partial", "idle", "keepalive"}:
-            assert await history.load("alice", SESSION_ID, channel="web_client") == expected
+            assert (await history.load("alice", SESSION_ID, channel="web_client")).messages == expected
         if phase not in {"complete", "queued"}:
             await messages.put({"type": "websocket.disconnect", "code": 1000})
         await asyncio.wait_for(asyncio.shield(task), timeout=1)
@@ -114,7 +114,7 @@ async def test_websocket_disconnect_closes_upstream_and_saves_partial_history(tm
         else:
             assert closed.is_set()
             saved = await history.load("alice", SESSION_ID, channel="web_client")
-            assert saved == expected
+            assert saved.messages == expected
         replies = [json.loads(message["text"]) for message in sent if message["type"] == "websocket.send"]
         assert any(reply["type"] == "done" for reply in replies) is (phase in {"complete", "queued"})
         assert [reply["event"] for reply in replies if reply["type"] == "event"] == expected

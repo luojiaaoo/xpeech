@@ -154,7 +154,7 @@ def create_proxy_router(
         except PathProtectionError:
             raise HTTPException(422, "session_id 必须是规范的小写 UUIDv7") from None
         user_id, channel = _history_identity(user)
-        events = await history.load(user_id, session_id, channel=channel)
+        events = (await history.load(user_id, session_id, channel=channel)).messages
         return JSONResponse(
             {"session_id": session_id, "channel": channel, "events": events},
             headers={"Cache-Control": "no-store"},

@@ -78,7 +78,7 @@ def turn(monkeypatch, tmp_path):
 
 async def saved_turn(agent, message):
     agent.history.save.assert_awaited_once()
-    return await agent.history.load(message.user_id, message.session_id, channel=message.channel)
+    return (await agent.history.load(message.user_id, message.session_id, channel=message.channel)).messages
 
 
 @pytest.mark.asyncio
