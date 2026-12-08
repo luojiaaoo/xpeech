@@ -21,6 +21,7 @@ from xpeech.utils.internal_jwt import (
     decode_internal_access_token,
 )
 from xpeech.utils.security import sandbox
+from xpeech.utils.security.sandbox import shell_user_jwt
 
 TEST_SECRET_KEY = "test-secret-key-that-is-at-least-32-bytes"
 TEST_CHANNEL = "test"
@@ -30,6 +31,35 @@ TEST_CHANNEL_KEY = "test-channel-key-that-is-at-least-32-bytes"
 @pytest.fixture(autouse=True)
 def configured_test_channel(monkeypatch):
     monkeypatch.setitem(settings.jwt.channels, TEST_CHANNEL, JWTChannelConfig(secret_key=TEST_CHANNEL_KEY))
+
+
+def test_shell_identity_endpoint_accepts_only_valid_shell_tokens(monkeypatch):
+    client = TestClient(app)
+    endpoint = "/internal/shell/user"
+    now = datetime.now(UTC)
+    issued_at = now - timedelta(days=6, hours=23)
+    monkeypatch.setattr(shell_user_jwt, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    token = shell_user_jwt.create_shell_user_token("alice")
+    headers = {"Authorization": f"Bearer {token}", "x-user-id": "bob"}
+    response = client.get(endpoint, headers=headers, params={"user_id": "bob"})
+    assert response.status_code == 200
+    assert response.json() == {"user_id": "alice"}
+    assert response.headers["Cache-Control"] == "no-store"
+    assert client.get("/statistics", headers=headers).status_code == 401
+    assert client.get(endpoint).status_code == 401
+
+    header, _, signature = token.split(".")
+    _, altered_payload, _ = shell_user_jwt.create_shell_user_token("bob").split(".")
+    altered_token = f"{header}.{altered_payload}.{signature}"
+    issued_at = now - timedelta(weeks=1, minutes=1)
+    for invalid_token in (
+        create_internal_access_token(),
+        create_token(UserTokenParams(channel=TEST_CHANNEL, user_id="alice")),
+        altered_token,
+        shell_user_jwt.create_shell_user_token("alice"),
+    ):
+        response = client.get(endpoint, headers={"Authorization": f"Bearer {invalid_token}"})
+        assert response.status_code == 401
 
 
 def test_example_jwt_config_defines_web_and_feishu_as_channels():

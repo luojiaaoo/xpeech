@@ -20,6 +20,8 @@ from xpeech.utils.security.sandbox import session as session_module
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
+from xpeech.utils.security.sandbox.shell_user_jwt import decode_shell_user_token
+
 
 @pytest.fixture(autouse=True)
 def sandbox_test_user(tmp_path, monkeypatch):
@@ -148,8 +150,10 @@ async def test_sandbox_rebuilds_when_wrapped_command_changes(stubbed_sandbox, ch
     async with session.lock:
         await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client", user_id="test-user"))
         first = session.process
+        first_config_id = session.config_id
         await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client", user_id="test-user"))
         assert session.process is first
+        assert session.config_id == first_config_id
         assert spawn.await_count == 1
         if change == "add_skill":
             add_skill()
@@ -163,7 +167,8 @@ async def test_sandbox_rebuilds_when_wrapped_command_changes(stubbed_sandbox, ch
         await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client", user_id="test-user"))
         assert session.process is not first
         assert spawn.await_count == 2
-        assert session.wrapped_command == list(spawn.call_args.args)
+        assert session.config_id != first_config_id
+        assert "SHELL_USER_JWT" not in spawn.call_args.args
 
 
 @pytest.mark.asyncio
@@ -364,6 +369,25 @@ async def wait_for_command_file(path, task):
             if task.done():
                 pytest.fail(f"Command exited before signaling readiness: {task.result()}")
             await asyncio.sleep(0.01)
+
+
+@linux_sandbox
+@pytest.mark.asyncio
+async def test_reused_sandbox_gets_a_fresh_user_token_for_each_command(tmp_path, manager):
+    loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
+    command = "printf '%s\\n' \"$SHELL_USER_ID\" \"$SHELL_USER_JWT\"; readlink /proc/self/ns/net"
+    first = await manager.run(command, tmp_path, skills_loader=loader)
+    session = manager.sessions["test-user", tmp_path]
+    config_id = session.config_id
+    second = await manager.run(command, tmp_path, skills_loader=loader)
+    assert first.returncode == second.returncode == 0
+    first_id, first_token, first_network = first.stdout.decode().splitlines()
+    second_id, second_token, second_network = second.stdout.decode().splitlines()
+    assert first_network == second_network
+    assert session.config_id == config_id
+    assert first_id == second_id == "test-user"
+    assert first_token != second_token
+    assert decode_shell_user_token(first_token) == decode_shell_user_token(second_token) == "test-user"
 
 
 @linux_sandbox

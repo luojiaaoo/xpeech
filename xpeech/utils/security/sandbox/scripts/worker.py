@@ -16,6 +16,7 @@ async def execute(request: dict) -> dict:
                 "bash",
                 "-c",
                 request["command"],
+                env={**os.environ, **request["env"]},
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=stdout,
                 stderr=stderr,

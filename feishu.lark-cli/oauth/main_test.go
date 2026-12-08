@@ -47,6 +47,13 @@ func TestLoginRequiresScopeOrDomain(t *testing.T) {
 
 func TestLoginRequestsForcedDeviceAuthorization(t *testing.T) {
     manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if r.Method == http.MethodGet && r.URL.Path == "/internal/shell/user" {
+            if r.Header.Get("Authorization") != "Bearer shell-credential" {
+                t.Error("missing Shell credential for identity verification")
+            }
+            _, _ = io.WriteString(w, `{"user_id":"employee"}`)
+            return
+        }
         if r.Method != http.MethodPost || r.URL.Path != "/v1/authorization/start" {
             t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
         }
@@ -67,9 +74,29 @@ func TestLoginRequestsForcedDeviceAuthorization(t *testing.T) {
     }))
     defer manager.Close()
     t.Setenv("SHELL_USER_ID", "employee")
+    t.Setenv("SHELL_USER_JWT", "shell-credential")
+    t.Setenv("XPEECH_BACKEND_URL", manager.URL)
     t.Setenv(tokenManagerURLEnv, manager.URL)
 
     if code := run([]string{"login", "--scope", "docs:doc:readonly"}); code != 0 {
         t.Fatalf("login exited with code %d", code)
+    }
+}
+
+func TestStatusRejectsOverriddenShellUserID(t *testing.T) {
+    backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if r.URL.Path != "/internal/shell/user" {
+            t.Errorf("unexpected manager request: %s", r.URL.Path)
+        }
+        _, _ = io.WriteString(w, `{"user_id":"employee"}`)
+    }))
+    defer backend.Close()
+    t.Setenv("SHELL_USER_ID", "another-employee")
+    t.Setenv("SHELL_USER_JWT", "shell-credential")
+    t.Setenv("XPEECH_BACKEND_URL", backend.URL)
+    t.Setenv(tokenManagerURLEnv, backend.URL)
+
+    if code := run([]string{"status"}); code != 1 {
+        t.Fatalf("status exited with code %d, want 1", code)
     }
 }
