@@ -40,6 +40,7 @@ SHORT_ACCESS_TOKEN_MIN_VALIDITY_SECONDS = 5
 class StartRequest(BaseModel):
     user_id: str = Field(min_length=1, max_length=128)
     scopes: list[str] = Field(default_factory=list)
+    force: bool = False
 
 
 class ResolveRequest(BaseModel):
@@ -437,14 +438,15 @@ async def _start_device_authorization(user_id: str, scopes: list[str]) -> dict[s
 
 @app.post("/v1/authorization/start")
 async def authorization_start(payload: StartRequest) -> dict[str, Any]:
-    requested = {scope.strip() for scope in payload.scopes if scope.strip()}
     async with store.lock(payload.user_id):
-        row = store.row(payload.user_id)
-        if row:
-            resolved = await _resolve_access(row, requested, int(time.time()))
-            if resolved:
-                _, granted = resolved
-                return {"status": "authorized", "scopes": sorted(granted)}
+        if not payload.force:
+            row = store.row(payload.user_id)
+            if row:
+                requested = {scope.strip() for scope in payload.scopes if scope.strip()}
+                resolved = await _resolve_access(row, requested, int(time.time()))
+                if resolved:
+                    _, granted = resolved
+                    return {"status": "authorized", "scopes": sorted(granted)}
         return await _start_device_authorization(payload.user_id, store.scopes(payload.user_id, payload.scopes))
 
 

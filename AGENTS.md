@@ -269,7 +269,8 @@ LARKSUITE_CLI_USER_ACCESS_TOKEN="<lark_user_access_token>" lark-cli docs +fetch 
 
 首次执行需要用户身份的命令时，Credential Provider 会立即返回 `authorization_required` 和授权 URL，
 不会阻塞命令。也可以先执行 `lark-cli-auth login --scope "<本次任务所需 scope>"` 或
-`lark-cli-auth login --domain calendar,task` 获取链接。现有令牌覆盖所请求的权限时，直接提示已授权。
+`lark-cli-auth login --domain calendar,task` 获取链接。即使本地令牌记录覆盖所请求的权限，
+`login` 也会返回设备授权链接。同一组权限已有待确认且未过期的链接时复用该链接。
 `login` 至少需要一个非空的
 `--scope` 或 `--domain`，两者可以组合。用户在浏览器完成设备授权后重跑原命令，
 lark-token-manager 会按 session 绑定飞书用户。令牌数据库持久化在 `data/lark-token-manager`，

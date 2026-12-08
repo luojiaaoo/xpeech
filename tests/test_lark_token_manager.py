@@ -153,6 +153,38 @@ async def test_token_resolve_returns_device_link_when_refresh_fails(isolated_tok
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("access_seconds_remaining", [3600, -60])
+async def test_forced_authorization_returns_link_with_cached_grant(
+    isolated_token_manager, monkeypatch, access_seconds_remaining,
+):
+    manager = isolated_token_manager
+    now = int(time.time())
+    _insert_authorized_session(
+        manager, "employee", access_token="cached-access", refresh_token="refresh",
+        access_expires_at=now + access_seconds_remaining, refresh_expires_at=now + 3600,
+    )
+    refresh = AsyncMock()
+    monkeypatch.setattr(manager, "_refresh", refresh)
+    url = "https://feishu.cn/device?code=ABCD"
+    device_code = AsyncMock(return_value={"device_code": "device", "verification_uri_complete": url})
+    monkeypatch.setattr(manager, "_request_device_code", device_code)
+
+    request = {"user_id": "employee", "scopes": ["offline_access"], "force": True}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
+        started = await client.post("/v1/authorization/start", json=request)
+        assert started.status_code == 200
+        assert started.json()["status"] == "pending"
+        assert started.json()["authorization_url"] == url
+
+        repeated = await client.post("/v1/authorization/start", json=request)
+        assert repeated.json() == started.json()
+
+    refresh.assert_not_awaited()
+    device_code.assert_awaited_once_with(["offline_access"])
+    assert manager.store.row("employee").access_token == "cached-access"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("seconds_remaining", [5, 0])
 async def test_short_authorization_reuses_access_token_until_near_expiry(
     isolated_token_manager, monkeypatch, seconds_remaining,
