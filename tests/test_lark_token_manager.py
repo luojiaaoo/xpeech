@@ -153,7 +153,10 @@ async def test_token_resolve_returns_device_link_when_refresh_fails(isolated_tok
 
 
 @pytest.mark.asyncio
-async def test_short_authorization_reuses_access_token_until_expiry(isolated_token_manager, monkeypatch):
+@pytest.mark.parametrize("seconds_remaining", [5, 0])
+async def test_short_authorization_reuses_access_token_until_near_expiry(
+    isolated_token_manager, monkeypatch, seconds_remaining,
+):
     manager = isolated_token_manager
     issued_at = int(time.time())
     now = issued_at
@@ -176,7 +179,7 @@ async def test_short_authorization_reuses_access_token_until_expiry(isolated_tok
 
     request = {"user_id": "employee", "scopes": ["docs:doc:readonly"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
-        now = row.access_expires_at - 1
+        now = row.access_expires_at - 6
         await manager.refresh_due()
         login = await client.post("/v1/authorization/start", json=request)
         assert login.json() == {"status": "authorized", "scopes": ["docs:doc:readonly"]}
@@ -185,30 +188,39 @@ async def test_short_authorization_reuses_access_token_until_expiry(isolated_tok
         assert resolved.json()["access_token"] == "short-access"
         device_code.assert_not_awaited()
 
-        now = row.access_expires_at
+        now = row.access_expires_at - seconds_remaining
         await manager.refresh_due()
         status = await client.get("/v1/status", params={"user_id": "employee"})
         assert status.json()["status"] == "reauthorization_required"
         resolved = await client.post("/v1/token/resolve", json=request)
         assert resolved.status_code == 428
         assert resolved.json()["detail"]["authorization_url"] == url
+        login = await client.post("/v1/authorization/start", json=request)
+        assert login.json()["authorization_url"] == url
 
     refresh.assert_not_awaited()
     device_code.assert_awaited_once_with(["docs:doc:readonly", "offline_access"])
 
 
 @pytest.mark.asyncio
-async def test_refresh_marks_expired_refresh_token_without_calling_feishu(monkeypatch):
+@pytest.mark.parametrize(
+    ("access_seconds_remaining", "expected_access_token", "expected_status"),
+    [(-1, None, "reauthorization_required"), (60, "old-access", "authorized")],
+)
+async def test_refresh_clears_expired_refresh_token_without_calling_feishu(
+    monkeypatch, access_seconds_remaining, expected_access_token, expected_status,
+):
     import xpeech.subapp.lark_token_manager.app as manager
 
     session = "expired-refresh-" + uuid.uuid4().hex
+    now = int(time.time())
     _insert_authorized_session(
         manager,
         session,
         access_token="old-access",
         refresh_token="expired-refresh",
-        access_expires_at=int(time.time()) - 1,
-        refresh_expires_at=int(time.time()) - 1,
+        access_expires_at=now + access_seconds_remaining,
+        refresh_expires_at=now - 1,
     )
 
     async def fail_if_called(*args, **kwargs):
@@ -217,9 +229,10 @@ async def test_refresh_marks_expired_refresh_token_without_calling_feishu(monkey
     monkeypatch.setattr(manager, "_form_post", fail_if_called)
     assert await manager._refresh(manager.store.row(session)) is False
     row = manager.store.row(session)
-    assert row.status == "reauthorization_required"
-    assert row.access_token is None
+    assert row.status == expected_status
+    assert row.access_token == expected_access_token
     assert row.refresh_token is None
+    assert row.refresh_expires_at == 0
 
 
 @pytest.mark.asyncio
@@ -331,6 +344,7 @@ async def test_refresh_scan_refreshes_only_due_sessions(isolated_token_manager, 
     monkeypatch.setattr(manager.time, "time", lambda: now)
     for user_id, access_expiry, refresh_expiry in (
         ("expired", now - 10, now - 1),
+        ("access-valid", now + 120, now - 1),
         ("due", now + 900, now + 7200),
         ("fresh", now + 901, now + 7200),
     ):
@@ -348,6 +362,14 @@ async def test_refresh_scan_refreshes_only_due_sessions(isolated_token_manager, 
     await manager.refresh_due()
     assert calls == ["due-refresh"]
     assert manager.store.row("expired").status == "reauthorization_required"
+    row = manager.store.row("access-valid")
+    assert row.status == "authorized"
+    assert row.access_token == "access-valid-access"
+    assert row.access_expires_at == now + 120
+    assert row.refresh_token is None
+    assert row.refresh_expires_at == 0
+    resolved = await manager.token_resolve(manager.ResolveRequest(user_id=row.user_id))
+    assert resolved["access_token"] == row.access_token
     assert manager.store.row("due").access_token == "rotated-access"
     assert manager.store.row("fresh").access_token == "fresh-access"
 

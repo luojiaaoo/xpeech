@@ -33,6 +33,7 @@ DEFAULT_ACCESS_TOKEN_TTL_SECONDS = 2 * 60 * 60
 DEFAULT_REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 REFRESH_SKEW_SECONDS = 15 * 60
 REFRESH_SCAN_INTERVAL_SECONDS = 60
+SHORT_ACCESS_TOKEN_MIN_VALIDITY_SECONDS = 5
 
 
 class StartRequest(BaseModel):
@@ -157,7 +158,7 @@ def _can_refresh(row: TokenSession, now: int) -> bool:
 
 
 def _can_use_access_token(row: TokenSession, now: int) -> bool:
-    minimum_validity = 30 if _can_refresh(row, now) else 0
+    minimum_validity = 30 if _can_refresh(row, now) else SHORT_ACCESS_TOKEN_MIN_VALIDITY_SECONDS
     return bool(row.access_token) and row.access_expires_at > now + minimum_validity
 
 
@@ -178,6 +179,18 @@ def _mark_reauthorization_required(user_id: str) -> None:
         "refresh_expires_at": 0,
         "status": "reauthorization_required",
         "updated_at": int(time.time()),
+    })
+
+
+def _expire_refresh_token(row: TokenSession, now: int) -> None:
+    if not row.access_token or row.access_expires_at <= now:
+        _mark_reauthorization_required(row.user_id)
+        return
+
+    store.update_session(row.user_id, {
+        "refresh_token": None,
+        "refresh_expires_at": 0,
+        "updated_at": now,
     })
 
 
@@ -271,7 +284,7 @@ async def _refresh(row: TokenSession) -> bool:
     if not row.refresh_token:
         return False
     if row.refresh_expires_at <= now:
-        _mark_reauthorization_required(row.user_id)
+        _expire_refresh_token(row, now)
         return False
     try:
         body = await _form_post(TOKEN_URL, {"grant_type": "refresh_token", "refresh_token": row.refresh_token, "client_id": settings.feishu.app_id, "client_secret": settings.feishu.app_secret})
@@ -307,10 +320,11 @@ async def _resolve_access(
         return None
     if _can_use_access_token(row, now):
         return row, granted
-    if not _can_refresh(row, now) or not await _refresh(row):
+    if not _can_refresh(row, now):
         return None
 
-    # A refresh can return a narrower scope than the stored grant.
+    # Refreshing can change which credentials and scopes are usable.
+    await _refresh(row)
     row = store.ensure(row.user_id)
     now = int(time.time())
     granted = _granted_scopes(row, now)
@@ -322,14 +336,12 @@ async def _resolve_access(
 async def refresh_due() -> None:
     current = int(time.time())
     now = current + REFRESH_SKEW_SECONDS
-    # Expired refresh tokens are terminal.  Mark them once and exclude them
-    # from the scan so the service does not issue a failed request every minute.
     expired_rows = store.expired_refresh_sessions(current)
     for expired in expired_rows:
         async with store.lock(expired.user_id):
             latest = store.row(expired.user_id)
             if latest and latest.refresh_token and latest.refresh_expires_at <= current:
-                _mark_reauthorization_required(expired.user_id)
+                _expire_refresh_token(latest, int(time.time()))
     rows = store.due_refresh_sessions(current, now)
     for row in rows:
         async with store.lock(row.user_id):
