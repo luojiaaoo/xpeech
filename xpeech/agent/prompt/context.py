@@ -101,6 +101,7 @@ async def build_context_messages(
 
     memory = MemoryStore(workspace)
     await add("长期记忆", await memory.get_memory_context())
+    await add("用户上下文", await memory.get_recent_history_context())
     await add("用户上下文", await memory.get_self_improvement_context())
     await add("技能", await SkillsLoader(
         workspace, user_id=user_id, channel=channel, user_organization=user_organization,
