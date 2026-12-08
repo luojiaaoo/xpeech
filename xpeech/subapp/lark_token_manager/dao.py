@@ -4,7 +4,7 @@ import asyncio
 import time
 from typing import Any
 
-from sqlalchemy import BigInteger, Engine
+from sqlalchemy import BigInteger, Engine, case, or_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import registry
 from sqlmodel import Field, Session, SQLModel, delete, select
@@ -155,6 +155,28 @@ class TokenStore:
                     TokenSession.refresh_expires_at <= now,
                 )
             ).all())
+
+    def clear_expired_access_tokens(self, now: int) -> None:
+        statement = (
+            update(TokenSession)
+            .where(
+                TokenSession.access_token.is_not(None),
+                TokenSession.access_expires_at <= now,
+                or_(TokenSession.refresh_token.is_(None), TokenSession.refresh_token == ""),
+            )
+            .values(
+                access_token=None,
+                access_expires_at=0,
+                status=case(
+                    (TokenSession.status == "authorized", "reauthorization_required"),
+                    else_=TokenSession.status,
+                ),
+                updated_at=now,
+            )
+        )
+        with Session(self.engine) as session:
+            session.exec(statement)
+            session.commit()
 
     def due_refresh_sessions(self, now: int, due_before: int) -> list[TokenSession]:
         with Session(self.engine) as session:

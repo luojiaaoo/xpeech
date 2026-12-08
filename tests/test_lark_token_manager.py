@@ -236,28 +236,47 @@ async def test_refresh_clears_expired_refresh_token_without_calling_feishu(
 
 
 @pytest.mark.asyncio
-async def test_refresh_handles_business_error_code_in_http_200(monkeypatch):
-    import xpeech.subapp.lark_token_manager.app as manager
-
-    session = "refresh-error-" + uuid.uuid4().hex
+@pytest.mark.parametrize(
+    ("http_status", "code", "access_seconds_remaining", "expected_access_token"),
+    [
+        (200, 20037, -1, None),
+        (200, 20037, 20, "old-access"),
+        (400, 20037, 20, "old-access"),
+        (400, 20064, 20, None),
+    ],
+)
+async def test_refresh_handles_feishu_error_codes(
+    isolated_token_manager, monkeypatch, http_status, code,
+    access_seconds_remaining, expected_access_token,
+):
+    manager = isolated_token_manager
+    now = int(time.time())
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: now))
+    session = "refresh-error"
     _insert_authorized_session(
         manager,
         session,
         access_token="old-access",
         refresh_token="refresh-token",
-        access_expires_at=int(time.time()) - 1,
-        refresh_expires_at=int(time.time()) + 3600,
+        access_expires_at=now + access_seconds_remaining,
+        refresh_expires_at=now + 3600,
     )
 
-    async def return_expired_error(*args, **kwargs):
-        return {"code": 20037, "msg": "refresh token expired"}
+    post = AsyncMock(return_value=httpx.Response(http_status, json={"code": code}))
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    if expected_access_token:
+        resolved = await manager.token_resolve(manager.ResolveRequest(user_id=session))
+        assert resolved["access_token"] == expected_access_token
+        assert resolved["expires_at"] == now + access_seconds_remaining
+    else:
+        assert await manager._refresh(manager.store.row(session)) is False
 
-    monkeypatch.setattr(manager, "_form_post", return_expired_error)
-    assert await manager._refresh(manager.store.row(session)) is False
+    post.assert_awaited_once()
     row = manager.store.row(session)
-    assert row.status == "reauthorization_required"
-    assert row.access_token is None
+    assert row.status == ("authorized" if expected_access_token else "reauthorization_required")
+    assert row.access_token == expected_access_token
     assert row.refresh_token is None
+    assert row.refresh_expires_at == 0
 
 
 @pytest.mark.asyncio
@@ -372,6 +391,39 @@ async def test_refresh_scan_refreshes_only_due_sessions(isolated_token_manager, 
     assert resolved["access_token"] == row.access_token
     assert manager.store.row("due").access_token == "rotated-access"
     assert manager.store.row("fresh").access_token == "fresh-access"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending", [False, True])
+async def test_refresh_scan_clears_access_token_after_refresh_expires(
+    isolated_token_manager, monkeypatch, pending,
+):
+    manager = isolated_token_manager
+    now = int(time.time())
+    access_expires_at = now + 60
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: now))
+    _insert_authorized_session(
+        manager, "employee", access_token="old-access", refresh_token="old-refresh",
+        access_expires_at=access_expires_at, refresh_expires_at=now - 1,
+    )
+    if pending:
+        manager.store.save_authorization(manager.DeviceAuthorization(
+            user_id="employee", device_code="device", verification_uri="https://example.com/device",
+            scope="offline_access", expires_at=now + 120, updated_at=now,
+        ))
+
+    await manager.refresh_due()
+    row = manager.store.row("employee")
+    assert row.refresh_token is None
+    assert row.access_token == "old-access"
+
+    now = access_expires_at
+    await manager.refresh_due()
+    row = manager.store.row("employee")
+    assert row.access_token is None
+    assert row.access_expires_at == 0
+    assert row.status == ("pending" if pending else "reauthorization_required")
+    assert (manager.store.authorization("employee") is not None) == pending
 
 
 @pytest.mark.asyncio

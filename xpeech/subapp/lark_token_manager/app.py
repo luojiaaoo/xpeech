@@ -71,6 +71,14 @@ store = TokenStore(get_database_engine())
 _poll_tasks: dict[str, asyncio.Task[None]] = {}
 
 
+class _FeishuFormError(RuntimeError):
+    def __init__(self, body: Any, message: str = "") -> None:
+        super().__init__(message or str(body))
+        self.code = ""
+        if isinstance(body, dict):
+            self.code = str(body.get("code") or _token_data(body).get("code") or _error_code(body))
+
+
 async def _form_post(url: str, payload: dict[str, Any], *, headers: dict[str, str] | None = None, allow_error: bool = False) -> dict[str, Any]:
     request_headers = {"Content-Type": "application/x-www-form-urlencoded", **(headers or {})}
     async with httpx.AsyncClient(timeout=15) as client:
@@ -80,7 +88,7 @@ async def _form_post(url: str, payload: dict[str, Any], *, headers: dict[str, st
     except ValueError as exc:
         raise RuntimeError(f"Feishu returned non-JSON response ({response.status_code})") from exc
     if response.status_code >= 400 and not allow_error:
-        raise RuntimeError(str(body))
+        raise _FeishuFormError(body)
     return body if isinstance(body, dict) else {}
 
 
@@ -290,7 +298,7 @@ async def _refresh(row: TokenSession) -> bool:
         body = await _form_post(TOKEN_URL, {"grant_type": "refresh_token", "refresh_token": row.refresh_token, "client_id": settings.feishu.app_id, "client_secret": settings.feishu.app_secret})
         error = _error_code(body)
         if error and error not in {"0", "none"}:
-            raise RuntimeError(f"refresh failed with Feishu error {error}: {body.get('msg') or body.get('message') or ''}")
+            raise _FeishuFormError(body, f"refresh failed with Feishu error {error}: {body.get('msg') or body.get('message') or ''}")
         data = _token_data(body)
         access, refresh = data.get("access_token", ""), data.get("refresh_token", "")
         if not access or not refresh:
@@ -307,7 +315,11 @@ async def _refresh(row: TokenSession) -> bool:
         })
         return True
     except (RuntimeError, ValueError, KeyError, httpx.HTTPError, SQLAlchemyError) as exc:
-        if any(word in str(exc).lower() for word in ("invalid_grant", "invalid refresh", "expired", "revoked", "already used", "20026", "20037", "20064", "20073")):
+        if isinstance(exc, _FeishuFormError) and exc.code == "20037":
+            latest = store.row(row.user_id)
+            if latest and latest.refresh_token == row.refresh_token:
+                _expire_refresh_token(latest, int(time.time()))
+        elif any(word in str(exc).lower() for word in ("invalid_grant", "invalid refresh", "expired", "revoked", "already used", "20026", "20064", "20073")):
             _mark_reauthorization_required(row.user_id)
         return False
 
@@ -342,6 +354,7 @@ async def refresh_due() -> None:
             latest = store.row(expired.user_id)
             if latest and latest.refresh_token and latest.refresh_expires_at <= current:
                 _expire_refresh_token(latest, int(time.time()))
+    store.clear_expired_access_tokens(int(time.time()))
     rows = store.due_refresh_sessions(current, now)
     for row in rows:
         async with store.lock(row.user_id):
