@@ -1392,14 +1392,15 @@ async def test_stop_identity_lookup_failure_never_calls_the_backend(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_stop_requires_an_exact_standalone_command(monkeypatch):
+@pytest.mark.parametrize("text", ["请解释 /stop", "/schedule"])
+async def test_non_control_text_is_forwarded_to_chat(monkeypatch, text):
     bridge = _bridge_with_channel(SimpleNamespace())
     bridge.consume = AsyncMock()
     stop_chat = AsyncMock()
     monkeypatch.setattr(feishu_bridge, "stop_chat", stop_chat)
-    await bridge._on_message(_inbound_message(TextContent(text="请解释 /stop")))
+    await bridge._on_message(_inbound_message(TextContent(text=text)))
     stop_chat.assert_not_awaited()
-    assert bridge.consume.await_args.args[0][0].content == [TextData(text="请解释 /stop")]
+    assert bridge.consume.await_args.args[0][0].content == [TextData(text=text)]
 
 
 @pytest.mark.asyncio

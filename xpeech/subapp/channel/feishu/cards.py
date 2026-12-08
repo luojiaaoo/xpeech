@@ -60,48 +60,6 @@ def build_feishu_background_task_card(
     }
 
 
-def build_feishu_quick_schedule_card(timezone_name: str, *, confirmation: str = "") -> dict[str, Any]:
-    if confirmation:
-        elements = [{"tag": "div", "text": plain_text(confirmation)}]
-    else:
-        elements = [{
-            "tag": "form",
-            "name": "quick_schedule",
-            "elements": [
-                {
-                    "tag": "picker_time",
-                    "name": "daily_time",
-                    "placeholder": plain_text(f"每天几点（{timezone_name}）"),
-                    "required": True,
-                },
-                {
-                    "tag": "input",
-                    "name": "prompt",
-                    "input_type": "multiline_text",
-                    "placeholder": plain_text("请输入到时要发送的提示词"),
-                    "width": "fill",
-                    "required": True,
-                },
-                {
-                    "tag": "button",
-                    "name": "submit_schedule",
-                    "text": plain_text("创建任务"),
-                    "type": "primary_filled",
-                    "form_action_type": "submit",
-                },
-            ],
-        }]
-    return {
-        "schema": "2.0",
-        "config": {"update_multi": True, "enable_forward": False},
-        "header": {
-            "title": plain_text("定时任务已创建" if confirmation else "快速定时任务"),
-            "template": "green" if confirmation else "blue",
-        },
-        "body": {"elements": elements},
-    }
-
-
 def _feishu_choice(question: ChoiceQuestion, index: int, *, disabled: bool, value: Any) -> dict[str, Any]:
     component = {
         "tag": "multi_select_static" if question.multi_select else "select_static",
