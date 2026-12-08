@@ -40,15 +40,15 @@ class FeishuQuestions:
         return card
 
     async def handle_action(self, card_action_event: CardActionEvent) -> None:
-        user_id, _ = await self.inbound.get_user_identity(card_action_event.operator.open_id)
+        card = self.question_cards.get(card_action_event.message_id)
+        if card is None:
+            return
         form_data = card_action_event.action.form_value
         if form_data is None:
             button_data = card_action_event.action.value
             if isinstance(button_data, dict) and button_data.get("decision") in ("confirm", "cancel"):
                 form_data = {"decision": button_data["decision"]}
-        card = self.question_cards.get(card_action_event.message_id)
-        if card is None:
-            return
+        user_id, _ = await self.inbound.get_user_identity(card_action_event.operator.open_id)
         async with card.lock:
             if card.disabled or card.submitting:
                 return

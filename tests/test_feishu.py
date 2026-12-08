@@ -551,6 +551,32 @@ async def test_parse_post_reads_content_v2_document_and_preserves_attachment_ord
 
 
 @pytest.mark.asyncio
+async def test_schedule_text_is_forwarded_to_chat():
+    bridge = _bridge_with_channel(SimpleNamespace())
+    bridge.consume = AsyncMock()
+
+    await bridge._on_message(_inbound_message(TextContent(text="/schedule")))
+
+    bridge.consume.assert_awaited_once()
+    assert bridge.consume.await_args.args[0][0].content == [TextData(text="/schedule")]
+
+
+@pytest.mark.asyncio
+async def test_unknown_card_action_skips_identity_lookup():
+    bridge = _bridge_with_channel(SimpleNamespace())
+    event = CardActionEvent(
+        message_id="om_unknown",
+        chat_id="oc_chat",
+        operator=EventOperator(open_id="ou_sender"),
+        action=CardActionPayload(form_value={"answer": "yes"}),
+    )
+
+    await bridge.questions.handle_action(event)
+
+    bridge.inbound.get_user_identity.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_card_action_uses_typed_form_value(monkeypatch: pytest.MonkeyPatch):
     notify_question = AsyncMock()
     monkeypatch.setattr(feishu_questions, "notify_question", notify_question)
