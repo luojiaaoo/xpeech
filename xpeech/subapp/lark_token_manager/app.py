@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException
+from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -354,7 +355,11 @@ async def refresh_due() -> None:
             latest = store.row(expired.user_id)
             if latest and latest.refresh_token and latest.refresh_expires_at <= current:
                 _expire_refresh_token(latest, int(time.time()))
-    store.clear_expired_access_tokens(int(time.time()))
+    try:
+        store.clear_expired_access_tokens(int(time.time()))
+    except SQLAlchemyError as exc:
+        logger.warning("Failed to clear expired Feishu access tokens ({})", type(exc).__name__)
+
     rows = store.due_refresh_sessions(current, now)
     for row in rows:
         async with store.lock(row.user_id):
@@ -365,7 +370,10 @@ async def refresh_due() -> None:
 
 async def refresh_loop() -> None:
     while True:
-        await refresh_due()
+        try:
+            await refresh_due()
+        except SQLAlchemyError as exc:
+            logger.warning("Failed to scan Feishu tokens for refresh ({})", type(exc).__name__)
         await asyncio.sleep(REFRESH_SCAN_INTERVAL_SECONDS)
 
 

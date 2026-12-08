@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import time
 import uuid
@@ -8,6 +9,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import inspect
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import SQLModel
 
 from xpeech.utils.database import get_database_engine
@@ -17,8 +19,6 @@ pytestmark = pytest.mark.usefixtures("postgres_database")
 
 @pytest_asyncio.fixture(autouse=True)
 async def isolated_token_manager(postgres_database, monkeypatch):
-    import asyncio
-
     import xpeech.subapp.lark_token_manager.app as manager
 
     store = manager.TokenStore(get_database_engine())
@@ -391,6 +391,62 @@ async def test_refresh_scan_refreshes_only_due_sessions(isolated_token_manager, 
     assert resolved["access_token"] == row.access_token
     assert manager.store.row("due").access_token == "rotated-access"
     assert manager.store.row("fresh").access_token == "fresh-access"
+
+
+@pytest.mark.asyncio
+async def test_refresh_loop_retries_failed_cleanup_without_skipping_due_refresh(isolated_token_manager, monkeypatch):
+    manager = isolated_token_manager
+    now = int(time.time())
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: now))
+    _insert_authorized_session(
+        manager, "expired", access_token="old-access", refresh_token="",
+        access_expires_at=now - 1, refresh_expires_at=0,
+    )
+    _insert_authorized_session(
+        manager, "due", access_token="due-access", refresh_token="due-refresh",
+        access_expires_at=now + 60, refresh_expires_at=now + 3600,
+    )
+    rotate = AsyncMock(return_value={"access_token": "rotated-access", "refresh_token": "rotated-refresh"})
+    monkeypatch.setattr(manager, "_form_post", rotate)
+    clear_expired = manager.store.clear_expired_access_tokens
+    cleanup_attempts = []
+
+    def fail_once(cutoff):
+        cleanup_attempts.append(cutoff)
+        if len(cleanup_attempts) == 1:
+            raise SQLAlchemyError("cleanup write unavailable")
+        clear_expired(cutoff)
+
+    async def check_scan(_interval):
+        if len(cleanup_attempts) == 1:
+            assert manager.store.row("due").access_token == "rotated-access"
+            assert manager.store.row("expired").access_token == "old-access"
+            return
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(manager.store, "clear_expired_access_tokens", fail_once)
+    monkeypatch.setattr(manager, "asyncio", SimpleNamespace(sleep=check_scan))
+    with pytest.raises(asyncio.CancelledError):
+        await manager.refresh_loop()
+
+    rotate.assert_awaited_once()
+    assert cleanup_attempts == [now, now]
+    assert manager.store.row("expired").access_token is None
+
+
+@pytest.mark.asyncio
+async def test_refresh_loop_retries_after_scan_database_error(isolated_token_manager, monkeypatch):
+    manager = isolated_token_manager
+    scan = AsyncMock(side_effect=[SQLAlchemyError("database unavailable"), None])
+    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError()])
+    monkeypatch.setattr(manager, "refresh_due", scan)
+    monkeypatch.setattr(manager, "asyncio", SimpleNamespace(sleep=sleep))
+
+    with pytest.raises(asyncio.CancelledError):
+        await manager.refresh_loop()
+
+    assert scan.await_count == 2
+    assert [call.args for call in sleep.await_args_list] == [(manager.REFRESH_SCAN_INTERVAL_SECONDS,)] * 2
 
 
 @pytest.mark.asyncio
