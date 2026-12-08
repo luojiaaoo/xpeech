@@ -49,6 +49,26 @@ async def test_system_prompt_reads_memory(tmp_path, monkeypatch, memory):
         assert f"## Long-term Memory\n{memory}" in prompt["content"]
     else:
         assert "## Long-term Memory" not in prompt["content"]
+    assert "## Recent History" not in prompt["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("not_interactive", [False, True])
+async def test_system_prompt_includes_history_after_long_term_memory(tmp_path, monkeypatch, not_interactive):
+    store = MemoryStore(tmp_path)
+    await store.write_long_term("用户偏好简洁回答")
+    lines = [f"记录 {number:02}" for number in range(6)]
+    await store.append_history("\n".join(lines))
+    monkeypatch.setattr(system_prompt_module.SkillsLoader, "build_skills_prompt", AsyncMock(return_value=""))
+
+    prompt = await system_prompt_module.build_system_prompt(tmp_path, channel="feishu", not_interactive=not_interactive)
+
+    assert prompt["role"] == "system"
+    sections = prompt["content"].split("\n\n---\n\n")
+    history = sections[sections.index("## Long-term Memory\n用户偏好简洁回答") + 1]
+    assert history.startswith("## Recent History from memory/HISTORY.md\n")
+    assert history.splitlines()[-4:] == [f"> {line}" for line in lines[-4:]]
+    assert "`list_sessions`" in history and "`read_session`" in history
 
 
 class TestMemoryConsolidator:

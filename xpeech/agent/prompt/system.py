@@ -164,9 +164,10 @@ async def build_system_prompt(
     # AGENTS.md / SOUL.md / USER.md / TOOLS.md
     parts.append(await _load_bootstrap_files(workspace))
 
-    # 长期记忆
     memory = MemoryStore(workspace)
     parts.append(await memory.get_memory_context())
+    if recent_history := await memory.get_recent_history_context():
+        parts.append(recent_history)
     parts.append(await memory.get_self_improvement_context())
 
     skills_prompt = await SkillsLoader(

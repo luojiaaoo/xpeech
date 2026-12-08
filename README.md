@@ -480,6 +480,8 @@ OAuth2 用户标识配置使用 `user_id_claim`。
 `web_client.session_history_path`，由 `web_client.max_history_days` 独立控制，详见“Web 客户端”。
 模型可感知当前 `session_id`，并通过 `list_sessions` 和 `read_session` 分页查看当前用户已保存的
 普通会话及后台执行历史。历史查询只读，不会切换当前会话或自动合并其他会话的上下文。
+交互聊天和后台执行都会在系统提示词的长期记忆段落后展示工作区 `memory/HISTORY.md`
+去除末尾空白后的最后 4 行。每轮重新读取摘录，并提示使用上述工具查看详细记录。
 
 同一会话同时只允许一个 `/chat` 请求，重复请求返回 HTTP 409；同一用户的不同会话可以并发运行，
 并共享 workspace。文件读写和锁统一由 `xpeech/utils/file_io.py` 管理，同一路径的单次读写互斥，

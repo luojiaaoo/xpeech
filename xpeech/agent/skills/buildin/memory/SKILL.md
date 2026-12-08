@@ -10,7 +10,7 @@ internal: true
 ## Structure
 
 - `memory/MEMORY.md` — Long-term facts (preferences, project context, relationships). Always loaded into your context.
-- `memory/HISTORY.md` — Append-only event log. NOT loaded into context. Search it with grep-style tools or in-memory filters. Each entry starts with [YYYY-MM-DD HH:MM].
+- `memory/HISTORY.md` — Append-only event log. The system prompt includes its last four lines after long-term memory. Each entry starts with [YYYY-MM-DD HH:MM]. Search the file for older entries. For detailed conversations or background runs, find the session with `list_sessions` and read its saved messages with `read_session`.
 
 ## Search Past Events
 
