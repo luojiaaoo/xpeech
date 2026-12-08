@@ -142,12 +142,30 @@ def _positive_ttl(data: dict[str, Any], keys: tuple[str, ...], default: int) -> 
 
 def _token_expiry(data: dict[str, Any], now: int) -> tuple[int, int]:
     access_ttl = _positive_ttl(data, ("expires_in", "expire_in"), DEFAULT_ACCESS_TOKEN_TTL_SECONDS)
+    if not data.get("refresh_token"):
+        return now + access_ttl, 0
     refresh_ttl = _positive_ttl(
         data,
         ("refresh_token_expires_in", "refresh_expires_in"),
         DEFAULT_REFRESH_TOKEN_TTL_SECONDS,
     )
     return now + access_ttl, now + refresh_ttl
+
+
+def _can_refresh(row: TokenSession, now: int) -> bool:
+    return bool(row.refresh_token) and row.refresh_expires_at > now
+
+
+def _can_use_access_token(row: TokenSession, now: int) -> bool:
+    minimum_validity = 30 if _can_refresh(row, now) else 0
+    return bool(row.access_token) and row.access_expires_at > now + minimum_validity
+
+
+def _granted_scopes(row: TokenSession, now: int) -> set[str]:
+    granted = set(row.scope.split()) - {"offline_access"}
+    if _can_refresh(row, now):
+        granted.add("offline_access")
+    return granted
 
 
 def _mark_reauthorization_required(user_id: str) -> None:
@@ -165,14 +183,17 @@ def _mark_reauthorization_required(user_id: str) -> None:
 
 def _save_authorized(user_id: str, scope: str, data: dict[str, Any], user: dict[str, Any]) -> None:
     now = int(time.time())
-    granted = " ".join(sorted(set(filter(None, str(data.get("scope") or scope).split()))))
+    refresh_token = data.get("refresh_token") or None
+    granted = set(str(data.get("scope") or scope).split())
+    if refresh_token is None:
+        granted.discard("offline_access")
     access_expires_at, refresh_expires_at = _token_expiry(data, now)
     store.update_session(user_id, {
         "open_id": user.get("open_id"),
         "user_name": user.get("name", ""),
         "access_token": data.get("access_token", ""),
-        "refresh_token": data.get("refresh_token", ""),
-        "scope": granted,
+        "refresh_token": refresh_token,
+        "scope": " ".join(sorted(granted)),
         "access_expires_at": access_expires_at,
         "refresh_expires_at": refresh_expires_at,
         "status": "authorized",
@@ -278,6 +299,26 @@ async def _refresh(row: TokenSession) -> bool:
         return False
 
 
+async def _resolve_access(
+    row: TokenSession, requested: set[str], now: int,
+) -> tuple[TokenSession, set[str]] | None:
+    granted = _granted_scopes(row, now)
+    if not requested <= granted:
+        return None
+    if _can_use_access_token(row, now):
+        return row, granted
+    if not _can_refresh(row, now) or not await _refresh(row):
+        return None
+
+    # A refresh can return a narrower scope than the stored grant.
+    row = store.ensure(row.user_id)
+    now = int(time.time())
+    granted = _granted_scopes(row, now)
+    if _can_use_access_token(row, now) and requested <= granted:
+        return row, granted
+    return None
+
+
 async def refresh_due() -> None:
     current = int(time.time())
     now = current + REFRESH_SKEW_SECONDS
@@ -363,27 +404,15 @@ async def _start_device_authorization(user_id: str, scopes: list[str]) -> dict[s
 
 @app.post("/v1/authorization/start")
 async def authorization_start(payload: StartRequest) -> dict[str, Any]:
+    requested = {scope.strip() for scope in payload.scopes if scope.strip()}
     async with store.lock(payload.user_id):
-        scopes = store.scopes(payload.user_id, payload.scopes)
         row = store.row(payload.user_id)
-        if row and set(scopes) - {"offline_access"} <= set(row.scope.split()):
-            now = int(time.time())
-            if (
-                row.refresh_token and row.refresh_expires_at > now
-                and (not row.access_token or row.access_expires_at <= now + 30)
-                and await _refresh(row)
-            ):
-                # A refresh can return a narrower scope than the stored grant.
-                row = store.row(payload.user_id)
-            now = int(time.time())
-            if row and row.access_token and row.access_expires_at > now + 30:
-                # Offline access requires a usable refresh token.
-                granted = set(row.scope.split()) - {"offline_access"}
-                if row.refresh_token and row.refresh_expires_at > now:
-                    granted.add("offline_access")
-                if granted.issuperset(scopes):
-                    return {"status": "authorized", "scopes": sorted(granted)}
-        return await _start_device_authorization(payload.user_id, scopes)
+        if row:
+            resolved = await _resolve_access(row, requested, int(time.time()))
+            if resolved:
+                _, granted = resolved
+                return {"status": "authorized", "scopes": sorted(granted)}
+        return await _start_device_authorization(payload.user_id, store.scopes(payload.user_id, payload.scopes))
 
 
 @app.post("/v1/token/resolve")
@@ -394,17 +423,14 @@ async def token_resolve(payload: ResolveRequest) -> dict[str, Any]:
         if payload.token_type == "tenant":
             data = _token_data(await _json_post(TENANT_URL, {"app_id": settings.feishu.app_id, "app_secret": settings.feishu.app_secret}))
             return {"access_token": data["tenant_access_token"], "expires_at": now + int(data.get("expire", 7200)), "scope": ""}
-        requested = {s.strip() for s in payload.scopes if s.strip()}
-        granted = set(filter(None, row.scope.split()))
         # Credential Provider requests do not carry endpoint-specific scopes;
         # a valid user token is therefore usable until the upstream command
         # reports a missing scope and the user explicitly authorizes it.
-        required = requested
-        if row.access_token and row.access_expires_at > now + 30 and required <= granted:
-            return {"access_token": row.access_token, "expires_at": row.access_expires_at, "scope": row.scope}
-        if row.refresh_token and row.refresh_expires_at > now and required <= granted and await _refresh(row):
-            row = store.row(payload.user_id)
-            return {"access_token": row.access_token, "expires_at": row.access_expires_at, "scope": row.scope}
+        requested = {scope.strip() for scope in payload.scopes if scope.strip()}
+        resolved = await _resolve_access(row, requested, now)
+        if resolved:
+            row, granted = resolved
+            return {"access_token": row.access_token, "expires_at": row.access_expires_at, "scope": " ".join(sorted(granted))}
         start = await _start_device_authorization(payload.user_id, store.scopes(payload.user_id, payload.scopes))
     raise HTTPException(status_code=428, detail={"type": "authorization_required", **start})
 
@@ -424,7 +450,7 @@ async def token_invalidate(payload: InvalidateRequest) -> dict[str, bool]:
             return {"invalidated": False}
 
         now = int(time.time())
-        has_refresh = bool(row.refresh_token) and row.refresh_expires_at > now
+        has_refresh = _can_refresh(row, now)
         values = {
             "access_token": None,
             "access_expires_at": 0,
@@ -442,8 +468,19 @@ async def status(user_id: str) -> dict[str, Any]:
     row = store.row(user_id)
     if not row:
         return {"status": "unauthorized", "scopes": []}
+    now = int(time.time())
     pending = store.authorization(user_id, pending_only=True)
-    result: dict[str, Any] = {"status": row.status, "open_id": row.open_id, "user_name": row.user_name, "scopes": row.scope.split(), "access_expires_at": row.access_expires_at, "refresh_expires_at": row.refresh_expires_at}
+    current_status = row.status
+    if current_status == "authorized" and not (_can_use_access_token(row, now) or _can_refresh(row, now)):
+        current_status = "reauthorization_required"
+    result: dict[str, Any] = {
+        "status": current_status,
+        "open_id": row.open_id,
+        "user_name": row.user_name,
+        "scopes": sorted(_granted_scopes(row, now)),
+        "access_expires_at": row.access_expires_at,
+        "refresh_expires_at": row.refresh_expires_at,
+    }
     if pending:
         result.update({"status": "pending", "authorization_url": pending.verification_uri_complete or pending.verification_uri, "verification_uri": pending.verification_uri, "user_code": pending.user_code, "authorization_expires_at": pending.expires_at, "requested_scopes": pending.scope.split()})
     return result
@@ -475,10 +512,10 @@ async def migrate(payload: MigrateRequest) -> dict[str, str]:
     now = int(time.time())
     store.update_session(payload.user_id, {
         "access_token": payload.access_token,
-        "refresh_token": payload.refresh_token,
+        "refresh_token": payload.refresh_token or None,
         "scope": payload.scope,
         "access_expires_at": payload.expires_at,
-        "refresh_expires_at": payload.refresh_token_expires_at,
+        "refresh_expires_at": payload.refresh_token_expires_at if payload.refresh_token else 0,
         "status": "authorized",
         "updated_at": now,
     }, clear_authorization=True, create=True)

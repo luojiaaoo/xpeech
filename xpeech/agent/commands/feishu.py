@@ -210,7 +210,6 @@ FEISHU_AUTH_SCOPES = (
     "minutes:minutes:readonly",
     "minutes:minutes:update",
     "minutes:permission:apply",
-    "offline_access",
     "okr:okr.comment.delete",
     "okr:okr.comment.readonly",
     "okr:okr.comment.writeonly",

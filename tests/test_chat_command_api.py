@@ -57,7 +57,7 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
 def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tmp_path, monkeypatch, prior_grant):
     client, _, headers = chat_command_client
     scopes = feishu_auth.FEISHU_AUTH_SCOPES
-    assert len(scopes) == len(set(scopes)) == 228
+    assert len(scopes) == len(set(scopes)) == 227
     engine = create_engine(f"sqlite:///{tmp_path / 'lark.db'}")
     try:
         token_manager.DeviceAuthorization.metadata.create_all(engine)
@@ -117,11 +117,13 @@ def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tm
             refresh_post.assert_awaited_once()
         else:
             refresh_post.assert_not_awaited()
-        if prior_grant in {"authorized", "refreshable"}:
+        if prior_grant in {
+            "authorized", "refreshable", "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
+        }:
             device_code.assert_not_awaited()
             assert json.loads(command["context"]) == {"type": "raw", "content": "已授权全部预设飞书权限。"}
         else:
-            device_code.assert_awaited_once_with(sorted(scopes))
+            device_code.assert_awaited_once_with(sorted((*scopes, "offline_access")))
             content = f"{link} 如有提示，请输入验证码 ABCD。"
             assert json.loads(command["context"]) == {"type": "markdown", "content": content}
             card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(command))

@@ -1,6 +1,7 @@
 import hashlib
 import time
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -149,6 +150,51 @@ async def test_token_resolve_returns_device_link_when_refresh_fails(isolated_tok
     assert response.json()["detail"]["authorization_url"] == url
     refresh.assert_awaited_once()
     device_code.assert_awaited_once_with(["offline_access"])
+
+
+@pytest.mark.asyncio
+async def test_short_authorization_reuses_access_token_until_expiry(isolated_token_manager, monkeypatch):
+    manager = isolated_token_manager
+    issued_at = int(time.time())
+    now = issued_at
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(manager, "_json_get", AsyncMock(return_value={"data": {"open_id": "ou_employee"}}))
+    refresh = AsyncMock(side_effect=AssertionError("A short authorization cannot refresh"))
+    monkeypatch.setattr(manager, "_form_post", refresh)
+    url = "https://feishu.cn/device?code=ABCD"
+    device_code = AsyncMock(return_value={"device_code": "device", "verification_uri_complete": url})
+    monkeypatch.setattr(manager, "_request_device_code", device_code)
+
+    await manager._complete_device("employee", "docs:doc:readonly offline_access", {
+        "data": {"access_token": "short-access", "expires_in": 7200},
+    })
+    row = manager.store.row("employee")
+    assert row.refresh_token is None
+    assert row.refresh_expires_at == 0
+    assert row.scope == "docs:doc:readonly"
+    assert row.access_expires_at == issued_at + 7200
+
+    request = {"user_id": "employee", "scopes": ["docs:doc:readonly"]}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
+        now = row.access_expires_at - 1
+        await manager.refresh_due()
+        login = await client.post("/v1/authorization/start", json=request)
+        assert login.json() == {"status": "authorized", "scopes": ["docs:doc:readonly"]}
+        resolved = await client.post("/v1/token/resolve", json=request)
+        assert resolved.status_code == 200
+        assert resolved.json()["access_token"] == "short-access"
+        device_code.assert_not_awaited()
+
+        now = row.access_expires_at
+        await manager.refresh_due()
+        status = await client.get("/v1/status", params={"user_id": "employee"})
+        assert status.json()["status"] == "reauthorization_required"
+        resolved = await client.post("/v1/token/resolve", json=request)
+        assert resolved.status_code == 428
+        assert resolved.json()["detail"]["authorization_url"] == url
+
+    refresh.assert_not_awaited()
+    device_code.assert_awaited_once_with(["docs:doc:readonly", "offline_access"])
 
 
 @pytest.mark.asyncio
