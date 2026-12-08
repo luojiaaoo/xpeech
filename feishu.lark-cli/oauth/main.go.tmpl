@@ -65,12 +65,20 @@ func run(args []string) int {
     if endpoint == "" { fmt.Fprintf(os.Stderr, "lark-cli-auth: %s must be configured\n", tokenManagerURLEnv); return 1 }
     switch command {
     case "login", "authorize":
-        var result struct { AuthorizationURL string `json:"authorization_url"`; VerificationURI string `json:"verification_uri"`; UserCode string `json:"user_code"`; Scopes []string `json:"scopes"`; Status string `json:"status"` }
-        code := request(endpoint+"/v1/authorization/start", map[string]any{"user_id": session, "scopes": requestedScopes}, &result, 35*time.Second)
+        var result struct {
+            AuthorizationURL string   `json:"authorization_url"`
+            UserCode         string   `json:"user_code"`
+            Scopes           []string `json:"scopes"`
+        }
+        code := request(endpoint+"/v1/authorization/start", map[string]any{
+            "user_id": session,
+            "scopes":  requestedScopes,
+            "force":   true,
+        }, &result, 35*time.Second)
         if code != 0 { return code }
-        if result.Status == "authorized" {
-            fmt.Println("已授权所请求的飞书权限。")
-            return 0
+        if result.AuthorizationURL == "" {
+            fmt.Fprintln(os.Stderr, "lark-cli-auth: token manager did not return an authorization URL")
+            return 1
         }
         fmt.Println(result.AuthorizationURL)
         if result.UserCode != "" { fmt.Fprintf(os.Stderr, "如未自动带入验证码，请输入：%s\n", result.UserCode) }

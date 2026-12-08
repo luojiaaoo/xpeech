@@ -1,6 +1,12 @@
 package main
 
-import "testing"
+import (
+    "encoding/json"
+    "io"
+    "net/http"
+    "net/http/httptest"
+    "testing"
+)
 
 func TestScopesFlagSplitsAndPreservesValues(t *testing.T) {
     var scopes scopesFlag
@@ -36,5 +42,34 @@ func TestLoginRequiresScopeOrDomain(t *testing.T) {
         {"login", "--scope", " , ; "},
     } {
         if got := run(args); got != 2 { t.Errorf("run(%q) = %d, want 2", args, got) }
+    }
+}
+
+func TestLoginRequestsForcedDeviceAuthorization(t *testing.T) {
+    manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if r.Method != http.MethodPost || r.URL.Path != "/v1/authorization/start" {
+            t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+        }
+        var request struct {
+            Force  bool     `json:"force"`
+            UserID string   `json:"user_id"`
+            Scopes []string `json:"scopes"`
+        }
+        if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+            t.Error(err)
+            http.Error(w, "invalid request", http.StatusBadRequest)
+            return
+        }
+        if !request.Force || request.UserID != "employee" || len(request.Scopes) != 1 || request.Scopes[0] != "docs:doc:readonly" {
+            t.Errorf("unexpected authorization request: %+v", request)
+        }
+        _, _ = io.WriteString(w, `{"status":"pending","authorization_url":"https://feishu.cn/device"}`)
+    }))
+    defer manager.Close()
+    t.Setenv("SHELL_USER_ID", "employee")
+    t.Setenv(tokenManagerURLEnv, manager.URL)
+
+    if code := run([]string{"login", "--scope", "docs:doc:readonly"}); code != 0 {
+        t.Fatalf("login exited with code %d", code)
     }
 }
