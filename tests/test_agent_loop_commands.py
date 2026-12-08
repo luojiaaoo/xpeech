@@ -182,6 +182,7 @@ async def test_feishu_auth_uses_standard_assistant_sse(
     if manager_status is None:
         manager_post.assert_not_awaited()
     else:
+        assert "offline_access" not in FEISHU_AUTH_SCOPES
         manager_post.assert_awaited_once_with(
             manager_url, json={"user_id": "alice", "scopes": FEISHU_AUTH_SCOPES},
         )
