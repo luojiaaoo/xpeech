@@ -11,12 +11,23 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client
 from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
 from xpeech.provider.schema import ToolCallRequest
+
+
+@pytest.fixture(autouse=True)
+def sandbox_user_context(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    token = user_id_var.set("test-user")
+    try:
+        yield
+    finally:
+        user_id_var.reset(token)
 
 
 @pytest.mark.asyncio

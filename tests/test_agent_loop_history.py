@@ -33,8 +33,8 @@ def make_response(content: str) -> LLMResponse:
 
 
 @pytest.mark.asyncio
-async def test_memory_tools_receive_agent_channel(tmp_path, make_openai_sdk_client):
-    async def current_channel(channel: str) -> str:
+async def test_memory_tools_receive_injected_channel(tmp_path, make_openai_sdk_client):
+    async def current_channel(channel: str | None) -> str | None:
         """Return the injected channel."""
         return channel
 
@@ -49,7 +49,13 @@ async def test_memory_tools_receive_agent_channel(tmp_path, make_openai_sdk_clie
     ], tool_call_funcs={"current_channel": current_channel})]
     assert len(results) == 1
     assert results[0].succeeded
-    assert results[0].value == "crm"
+    # 记忆整理直接调用 execute，channel 使用默认值 None
+    assert results[0].value is None
+    explicit = [result async for result in agent.memory_consolidator._execute_tools([
+        ToolCallRequest(id="memory-channel-explicit", name="current_channel", arguments={}),
+    ], channel="crm", tool_call_funcs={"current_channel": current_channel})]
+    assert explicit[0].succeeded
+    assert explicit[0].value == "crm"
 
 
 @pytest.mark.asyncio

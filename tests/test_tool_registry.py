@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
@@ -15,7 +16,7 @@ from xpeech.agent.tools import mcp_client, registry
 from xpeech.agent.tools.execution_request import EXECUTION_REQUEST, ExecutionDecision
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.shell import ShellArgs
-from xpeech.config.settings import ToolConfig
+from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 from xpeech.utils.security import dcg as shell_module
@@ -41,6 +42,18 @@ def pooled_mcp_registrations():
 def stub_unrelated_shell_builder(monkeypatch):
     # Registry/MCP tests do not require the Linux-only shell implementation.
     monkeypatch.setattr(registry, "build_shell_tools", lambda **_kwargs: named_tool("shell"))
+
+
+@pytest.fixture
+def mcp_sandbox_context(tmp_path, monkeypatch, mock_builtin_skill_dirs):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "sandbox-home")
+    mock_builtin_skill_dirs([])
+    token = user_id_var.set("test-user")
+    try:
+        yield
+    finally:
+        user_id_var.reset(token)
 
 
 class FakeProvider:
@@ -367,10 +380,12 @@ async def test_registers_supported_default_and_mcp_tools(
         return registration
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
-    mcp_tools = [
-        ({"type": "function", "function": {"name": name}}, named_tool(name))
-        for name in ("mcp_demo_echo", "mcp_demo_ping")
-    ]
+    mcp_tools = []
+    for original_name in ("echo", "ping"):
+        name = f"mcp_demo_{original_name}"
+        tool = named_tool(name)
+        tool.mcp_original_name = original_name
+        mcp_tools.append(({"type": "function", "function": {"name": name}}, tool))
 
     async def collect_tools():
         registration._session = object()
@@ -484,6 +499,7 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 async def test_mcp_functions_call_the_bound_server_with_original_schema_and_arguments(
     tmp_path, monkeypatch, make_openai_sdk_client,
 ):
@@ -583,6 +599,7 @@ _LONG_MCP_TOOL_NAME = "update.record-" + "details_" * 12
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize(
     ("requested", "expected_confirmation"),
@@ -661,10 +678,8 @@ async def test_mcp_confirmation_selection_at_registration(
             config=config,
             not_interactive=not_interactive,
         )
-        await asyncio.gather(*(
-            registration.start_tool_discovery()
-            for registration in pooled_mcp_registrations()
-        ))
+        [registration] = pooled_mcp_registrations()
+        bindings = await registration.start_tool_discovery()
         tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp_")}
         registered_names = enabled_names - expected_confirmation if not_interactive else enabled_names
         assert set(tools) == {mcp_client._mcp_tool_name("demo", name) for name in registered_names}
@@ -700,20 +715,14 @@ async def test_mcp_confirmation_selection_at_registration(
                 assert result.value == name
                 assert calls[-1] == (name, {})
 
-        registration = await mcp_client.get_session_mcp_registration_from_config(
-            "mcp-confirmation-test",
-            "demo",
-            config.mcp_servers["demo"],
-            workspace=tmp_path,
-            skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
-        )
-        for binding in await registration._get_tool_bindings():
+        for binding in bindings:
             assert "execution_description" not in binding.schema["function"]["parameters"]["properties"]
     finally:
         await mcp_client.close_all_mcp_connections()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("request_user_confirmation", [None, False, True])
 @pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize("prompt_source", ["bindings", "config"])
@@ -792,6 +801,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize(("prompts", "expected_prompts"), [
     ({}, {}),
@@ -943,6 +953,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attempt(tmp_path, monkeypatch):
     release = asyncio.Event()
     reconnect_started = asyncio.Event()

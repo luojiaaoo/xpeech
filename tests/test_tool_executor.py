@@ -13,13 +13,14 @@ from loguru import logger
 from openai import pydantic_function_tool
 from pydantic import BaseModel, Field, ValidationError, create_model
 
+from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.helper import EmptyToolArgs, as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import _render_mcp_result
 from xpeech.agent.tools.shell import MAX_EXEC_TIMEOUT_MS, ShellArgs, _format_command_output, build_shell_tools
-from xpeech.config.settings import MCPServerSettings, ToolConfig
+from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
 from xpeech.provider.schema import ToolCallRequest
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox import policy as policy_module
@@ -30,13 +31,16 @@ from xpeech.utils.security.sandbox.session import SandboxManager
 
 
 @pytest_asyncio.fixture
-async def shell_session_manager(monkeypatch):
+async def shell_session_manager(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    token = user_id_var.set("test-user")
     manager = SandboxManager()
     monkeypatch.setattr(executor_module, "sandbox_manager", manager)
     try:
         yield manager
     finally:
         await manager.close()
+        user_id_var.reset(token)
 
 
 class EchoArgs(BaseModel):

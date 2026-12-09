@@ -100,7 +100,10 @@ def test_file_download_is_bound_to_subject(tmp_path, monkeypatch):
     response = client.get("/files?user_id=bob", params={"path": "report.txt"}, headers=headers)
     assert response.status_code == 200
     assert response.text == "alice"
-    assert client.get("/files", params={"path": str(tmp_path / "bob/report.txt")}, headers=headers).status_code == 403
+    # /tmp 开头的绝对路径映射到当前用户的沙盒临时目录，不会落到其他用户的工作区
+    assert client.get("/files", params={"path": str(tmp_path / "bob/report.txt")}, headers=headers).status_code == 404
+    # 工作区之外的绝对路径直接拒绝
+    assert client.get("/files", params={"path": "/etc/passwd"}, headers=headers).status_code == 403
     assert client.get("/sessions/bob/files", params={"path": "report.txt"}, headers=headers).status_code == 404
 
 

@@ -334,6 +334,7 @@ async def test_mcp_only_registers_public_and_matching_servers(
         async def tool():
             return name
 
+        tool.mcp_original_name = name
         task = asyncio.get_running_loop().create_future()
         task.set_result([mcp_client.MCPToolBinding(schema={"function": {"name": name}}, func=tool)])
         return SimpleNamespace(

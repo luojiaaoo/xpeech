@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from xpeech.agent import loop as loop_module
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.server.context import user_id_var
 from xpeech.agent.server.routes.chat import submit_answer
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
@@ -24,6 +25,7 @@ from xpeech.agent.tools.execution_request import (
 )
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import create_mcp_registration
+from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 from xpeech.subapp.channel.feishu.cards import build_feishu_interaction_card
@@ -676,7 +678,20 @@ async def test_confirmation_notice_preserves_multimodal_output(tmp_path, needs_c
     assert executions == ["executed"]
 
 
+@pytest.fixture
+def mcp_sandbox_context(tmp_path, monkeypatch, mock_builtin_skill_dirs):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "sandbox-home")
+    mock_builtin_skill_dirs([])
+    token = user_id_var.set("test-user")
+    try:
+        yield
+    finally:
+        user_id_var.reset(token)
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("needs_confirmation", [None, False, True])
 @pytest.mark.parametrize("not_interactive", [False, True])
 async def test_mcp_placeholder_preserves_schema_and_only_sends_original_arguments(
