@@ -85,7 +85,7 @@ class TestYamlHistoryRepository:
         tool_name = "mcp__crm__export"
         legacy_messages = [
             {"role": "assistant", "tool_calls": [{"id": "search", "function": {"name": "tool_search"}}]},
-            {"role": "tool", "tool_call_id": "search", "content": f"<active_defer_mcp_tools>\n{tool_name}\n</active_defer_mcp_tools>"},
+            {"role": "tool", "tool_call_id": "search", "content": f"<active_mcp_tools>\n{tool_name}\n</active_mcp_tools>"},
         ]
         path.parent.mkdir()
         path.write_text(yaml.safe_dump(legacy_messages), encoding="utf-8")
