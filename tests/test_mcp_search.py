@@ -137,6 +137,13 @@ async def test_deferred_mcp_replaces_active_tools_and_restores_selection(
             completion(),
         ])
         await wait_for_discovery()
+        status_tool = agent.provider.default_tools["query_mcp_status"].func
+        assert "- crm | 未配置用途说明 | 延迟加载" in status_tool.__doc__.splitlines()
+        status = await status_tool()
+        assert status.splitlines() == [
+            "- crm | 未配置用途说明 | 状态 ready | 延迟加载 是",
+            "- health | 未配置用途说明 | 状态 ready | 延迟加载 否",
+        ]
         count_tools = AsyncMock(wraps=agent.provider.chat_count_tool_tokens)
         monkeypatch.setattr(agent.provider, "chat_count_tool_tokens", count_tools)
         results = {}
@@ -150,6 +157,12 @@ async def test_deferred_mcp_replaces_active_tools_and_restores_selection(
 
         assert connected == {"crm", "health"}
         first, second, third, fourth, fifth = stream.call_args_list
+        first_tools = {tool["function"]["name"]: tool["function"] for tool in first.kwargs["tools"]}
+        assert "tool_search" in first.kwargs["messages"][0]["content"]
+        assert "查找并激活尚未出现在工具列表里的延迟 MCP 工具" in first_tools["tool_search"]["description"]
+        status_description = first_tools["query_mcp_status"]["description"]
+        assert "- crm | 未配置用途说明 | 延迟加载" in status_description
+        assert "- private |" not in status_description
         assert mcp_names(first) == {"mcp_health_ping"}
         assert mcp_names(second) == {"mcp_health_ping", *archive_names[:8]}
         assert mcp_names(third) == mcp_names(second)

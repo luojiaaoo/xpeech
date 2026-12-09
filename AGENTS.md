@@ -799,7 +799,7 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `tool_search` 按名称和说明做 BM25 搜索并激活。每次搜索以前 8 个命中替换激活名单，从下一次模型请求起，名单内已注册的延迟工具可以调用。搜索结果的 `<active_mcp_tools>` 内每行只放一个已激活的工具名，零命中返回空块。正在连接的工具和其余最多 16 个候选名称在标签外另列。恢复会话时从最近一次有效的 `tool_search` 结果读取激活名单，并按当前会话的延迟工具目录筛选。上下文压缩保留最近一次有效搜索的调用和结果。`enabled_tools` 中明确列出的工具名会在连接期间进入目录，搜索命中后会在标签外标注「MCP 正在连接」，发现后可以调用。通配模式匹配的工具名在发现后进入目录。默认加载的工具持续可用。
 
-Agent 可调用无参数的 `query_mcp_status` 工具，立即查询当前通道允许访问的 MCP 状态。返回的 `servers` 按配置名称列出 `description`、`status`（`connecting`、`ready`、`unavailable`、`disconnected`）、`transport`、`tool_count`、`tools` 和 `error`。`error` 仅包含异常类型；查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
+Agent 可调用无参数的 `query_mcp_status` 工具，立即查询当前通道允许访问的 MCP 状态。查询结果为纯文本，每行列出一个 MCP 的配置名称、描述、状态和是否延迟加载。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
 
 每个 MCP 可配置 `description` 说明用途。当前通道可访问的服务名称和用途会直接写入 `query_mcp_status` 的工具描述，模型从首次请求起就能判断是否需要等待某个 MCP，无需先完成连接或调用状态查询。状态查询结果也会返回用途说明。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `query_mcp_status`。
 

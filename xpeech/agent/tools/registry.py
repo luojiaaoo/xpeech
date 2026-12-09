@@ -140,14 +140,11 @@ async def register_tools(
             execution_request_tools=server_config.execution_request_tools,
             execution_request_tool_prompts=server_config.execution_request_tool_prompts,
             not_interactive=not_interactive,
-            defer_loading=server_config.defer_loading,
         )
         register_bindings(task)
         if not task.done():
             task.add_done_callback(register_bindings)
 
-    deferred_registrations = [
-        registration for name, registration in registrations.items() if config.mcp_servers[name].defer_loading
-    ]
+    deferred_registrations = [registration for registration in registrations.values() if registration.defer_loading]
     if deferred_registrations:
         provider.register_function_tool(build_tool_search(provider, registrations=deferred_registrations))

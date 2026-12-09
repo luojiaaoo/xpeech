@@ -117,8 +117,10 @@ def build_tool_search(
     registrations: Sequence[MCPServerRegistration] = (),
 ) -> Callable[[ToolSearchArgs], Awaitable[str]]:
     async def tool_search(args: ToolSearchArgs) -> str:
-        """用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
+        """查找并激活尚未出现在工具列表里的延迟 MCP 工具。任务需要某个延迟 MCP 的能力且当前没有合适工具时，先调用本工具。
 
+        可以根据 query_mcp_status 工具描述中的服务用途选择服务，再用服务名、动作或业务对象的关键词搜索。
+        用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
         <active_mcp_tools> 列出本次激活的工具名。已注册的工具从下一次模型请求起可直接调用。
         正在连接的工具在列表外单独说明。其余命中最多列出 16 个名称，可用完整名称继续搜索以精确激活。
         """

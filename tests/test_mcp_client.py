@@ -1080,6 +1080,11 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
             "user-2", "demo", config.model_copy(update={"headers": {"X-Test": "other"}}), tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
+        deferred_config = config.model_copy(update={"defer_loading": True})
+        deferred = await mcp_client.get_session_mcp_registration_from_config(
+            "user-2", "demo", deferred_config, tmp_path,
+            skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        )
         changed_workspace = await mcp_client.get_session_mcp_registration_from_config(
             "user-2", "demo", config, tmp_path / "other",
             skills_loader=SkillsLoader(tmp_path / "other", channel="web_client", user_id="test-user"),
@@ -1091,7 +1096,9 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
         assert changed_workspace is first
         assert first.config.workspace == tmp_path / "cache" / "mcp" / "demo"
         assert first.config.workspace.is_dir()
-        assert len({id(first), id(changed_config), id(scoped)}) == 3
+        assert len({id(first), id(changed_config), id(deferred), id(scoped)}) == 4
+        assert not first.defer_loading
+        assert deferred.defer_loading
         assert scoped.config.workspace == tmp_path
     finally:
         await mcp_client.close_all_mcp_connections()

@@ -908,13 +908,10 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             channel="web_client",
         )]
         assert result.succeeded
-        status = json.loads(result.value)["servers"]
-        assert set(status) == {"slow", "fast"}
-        assert status["slow"]["status"] == "connecting"
-        assert status["slow"]["description"] == "查询客户订单"
-        assert status["fast"]["status"] == "ready"
-        assert status["fast"]["description"] == "查询商品信息"
-        assert status["fast"]["tools"] == ["mcp_fast_echo"]
+        connecting_status = "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
+        ready_status = "- slow | 查询客户订单 | 状态 ready | 延迟加载 否"
+        fast_status = "- fast | 查询商品信息 | 状态 ready | 延迟加载 否"
+        assert result.value.splitlines() == [connecting_status, fast_status]
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_fast_echo"]
 
@@ -922,7 +919,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         await asyncio.wait_for(asyncio.gather(*(registration.start_tool_discovery() for registration in registrations)), 1)
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_fast_echo", "mcp_slow_echo"]
-            assert json.loads(await provider.function_tools["query_mcp_status"]())["servers"]["slow"]["status"] == "ready"
+            status = await provider.function_tools["query_mcp_status"]()
+            assert status.splitlines() == [ready_status, fast_status]
 
         cached_provider = FakeProvider()
         await registry.register_tools(
@@ -942,8 +940,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             user_id="background-test", provider=reconnecting_provider, workspace=tmp_path, config=config,
         )
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp_fast_echo"]
-        status = json.loads(await reconnecting_provider.function_tools["query_mcp_status"]())["servers"]
-        assert status["slow"]["status"] == "connecting"
+        status = await reconnecting_provider.function_tools["query_mcp_status"]()
+        assert status.splitlines() == [connecting_status, fast_status]
         release_slow.set()
         await asyncio.wait_for(slow.start_tool_discovery(), 1)
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp_fast_echo", "mcp_slow_echo"]

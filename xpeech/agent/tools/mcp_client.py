@@ -414,6 +414,7 @@ class MCPToolBinding:
 class MCPServerRegistration:
     config: MCPServerConfig
     user_id: str | None = None
+    defer_loading: bool = False
     _session: Any | None = dataclass_field(default=None, init=False, repr=False)
     _bindings: list[MCPToolBinding] | None = dataclass_field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = dataclass_field(default_factory=asyncio.Lock, init=False, repr=False)
@@ -895,6 +896,7 @@ def create_mcp_registration(
     tool_timeout: float = 30.0,
     connect_timeout: float | None = None,
     filter: str | None = None,
+    defer_loading: bool = False,
 ) -> MCPServerRegistration:
     """Create an MCP server registration from configuration."""
 
@@ -923,7 +925,8 @@ def create_mcp_registration(
             ),
             filter=filter,
             skills_loader=skills_loader,
-        )
+        ),
+        defer_loading=defer_loading,
     )
 
 
@@ -952,6 +955,7 @@ def create_mcp_registration_from_config(
         connect_timeout=config.connect_timeout,
         filter=config.filter,
         skills_loader=skills_loader,
+        defer_loading=config.defer_loading,
     )
 
 
@@ -961,7 +965,8 @@ def _hashable_mapping(value: Mapping[str, str] | None) -> tuple[tuple[str, str],
     return tuple(sorted((str(key), str(item)) for key, item in value.items()))
 
 
-def _persistent_registration_key(config: MCPServerConfig) -> tuple[Any, ...]:
+def _persistent_registration_key(registration: MCPServerRegistration) -> tuple[Any, ...]:
+    config = registration.config
     loader = config.skills_loader if config.command else None
     return (
         config.server_name,
@@ -980,6 +985,7 @@ def _persistent_registration_key(config: MCPServerConfig) -> tuple[Any, ...]:
         float(config.tool_timeout),
         float(config.connect_timeout),
         config.filter,
+        registration.defer_loading,
         loader.channel if loader is not None else None,
         loader.user_id if loader is not None else None,
         loader.user_organization if loader is not None else None,
@@ -1012,7 +1018,7 @@ async def get_session_mcp_registration_from_config(
     )
     if user_scoped:
         registration.user_id = user_id
-    key = _persistent_registration_key(registration.config)
+    key = _persistent_registration_key(registration)
     async with _mcp_connections_lock():
         session_connections = MCP_CONNECTIONS.setdefault(registration.connection_scope, {})
         cached = session_connections.get(key)
@@ -1046,7 +1052,7 @@ async def _refresh_session_expiry(registration: MCPServerRegistration) -> None:
     scope = registration.connection_scope
     async with _mcp_connections_lock():
         registrations = MCP_CONNECTIONS.get(scope, {})
-        if registrations.get(_persistent_registration_key(registration.config)) is not registration:
+        if registrations.get(_persistent_registration_key(registration)) is not registration:
             return
         expiry_handle = _SESSION_EXPIRY_HANDLES.pop(scope, None)
         if expiry_handle is not None:
@@ -1139,29 +1145,34 @@ async def collect_mcp_tool(
         yield binding.schema, binding.func, binding.func.__name__
 
 
-def get_mcp_status(registrations: Mapping[str, MCPServerRegistration]) -> dict[str, Any]:
-    """Return a non-blocking snapshot of the MCP servers visible to this agent."""
-    return {"servers": {name: registration.get_status() for name, registration in registrations.items()}}
-
-
 def build_mcp_status_tool(*, registrations: Mapping[str, MCPServerRegistration]):
+    descriptions = {
+        name: " ".join(registration.config.description.splitlines()).strip() or "未配置用途说明"
+        for name, registration in registrations.items()
+    }
+
     async def query_mcp_status() -> str:
-        """查询 MCP 状态及发现的工具。connecting 表示后台连接中；ready 后默认加载的工具会自动出现在后续模型调用中。
+        """查询当前通道的 MCP 服务名称、描述、状态及是否延迟加载。
 
-        根据配置的服务用途判断当前任务是否需要等待相关 MCP；不依赖其能力时可继续处理任务。
-        本工具立即返回，不等待连接；unavailable 表示上次连接失败，下次对话会立即在后台重试。
+        根据服务描述判断当前任务是否需要等待相关 MCP。
+        状态查询立即返回。connecting 表示后台连接中，ready 表示已就绪，
+        unavailable 表示上次连接失败，disconnected 表示未连接。
         """
-        snapshot = get_mcp_status(registrations)
-        return json.dumps(snapshot, ensure_ascii=False)
+        lines = []
+        for name, registration in registrations.items():
+            status = registration.get_status()["status"]
+            deferred = "是" if registration.defer_loading else "否"
+            lines.append(f"- {name} | {descriptions[name]} | 状态 {status} | 延迟加载 {deferred}")
+        return "\n".join(lines)
 
-    if registrations:
-        descriptions = {
-            name: registration.config.description or "未配置用途说明"
-            for name, registration in registrations.items()
-        }
+    if descriptions:
+        services = "\n".join(
+            f"- {name} | {description}" + (" | 延迟加载" if registrations[name].defer_loading else "")
+            for name, description in descriptions.items()
+        )
         query_mcp_status.__doc__ = (
             f"{inspect.cleandoc(query_mcp_status.__doc__)}\n\n"
-            f"当前通道的 MCP 服务及用途：\n{json.dumps(descriptions, ensure_ascii=False)}"
+            f"当前通道的 MCP 服务及用途\n{services}"
         )
     return query_mcp_status
 
@@ -1174,7 +1185,6 @@ def register_mcp_bindings(
     execution_request_tools: list[str],
     execution_request_tool_prompts: Mapping[str, str] | None,
     not_interactive: bool,
-    defer_loading: bool = False,
 ) -> None:
     def confirmation_for(tool_name: str) -> ExecutionConfirmationParam | None:
         """按原始工具名匹配执行确认规则。"""
@@ -1190,7 +1200,7 @@ def register_mcp_bindings(
         return ExecutionConfirmationParam(prompt=prompt)
 
     if not task.done():
-        if defer_loading:
+        if registration.defer_loading:
             for name, original_name in registration.configured_tool_names().items():
                 confirmation = confirmation_for(original_name)
                 if not_interactive and confirmation is not None and confirmation.prompt is None:
@@ -1220,4 +1230,4 @@ def register_mcp_bindings(
                 tool_json,
                 requires_confirmation=confirmation,
             )
-        provider.register_mcp_tool(tool_func, tool_json=tool_json, defer_loading=defer_loading)
+        provider.register_mcp_tool(tool_func, tool_json=tool_json, defer_loading=registration.defer_loading)

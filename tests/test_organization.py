@@ -179,7 +179,12 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
             future.set_result([])
             return future
 
-        return SimpleNamespace(config=server_config, start_tool_discovery=discover, get_status=lambda: {"status": "ready"})
+        return SimpleNamespace(
+            config=server_config,
+            defer_loading=server_config.defer_loading,
+            start_tool_discovery=discover,
+            get_status=lambda: {"status": "ready"},
+        )
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
     tools = []
@@ -195,7 +200,9 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
     assert requested == [("alice", name) for name in expected]
     assert discovered == expected
     status = next(tool for tool in tools if tool.__name__ == "query_mcp_status")
-    assert set(json.loads(await status())["servers"]) == set(expected)
+    assert (await status()).splitlines() == [
+        f"- {name} | 未配置用途说明 | 状态 ready | 延迟加载 否" for name in expected
+    ]
     assert "other-channel" not in status.__doc__
 
 
@@ -209,7 +216,7 @@ def test_mcp_filter_is_preserved_in_cache_key(tmp_path):
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     assert private.config.filter == 'org("公司/")'
-    assert mcp_client._persistent_registration_key(public.config) != mcp_client._persistent_registration_key(private.config)
+    assert mcp_client._persistent_registration_key(public) != mcp_client._persistent_registration_key(private)
 
 
 def test_skill_api_looks_up_authenticated_user_and_ignores_claims(monkeypatch, mock_builtin_skill_dirs, tmp_path):

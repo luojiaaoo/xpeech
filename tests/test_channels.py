@@ -2,7 +2,6 @@
 from unittest.mock import AsyncMock
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -339,6 +338,7 @@ async def test_mcp_only_registers_public_and_matching_servers(
         task.set_result([mcp_client.MCPToolBinding(schema={"function": {"name": name}}, func=tool)])
         return SimpleNamespace(
             config=server_config,
+            defer_loading=server_config.defer_loading,
             start_tool_discovery=lambda: task,
             get_status=lambda: {"status": "ready"},
         )
@@ -367,7 +367,9 @@ async def test_mcp_only_registers_public_and_matching_servers(
         assert status_tool is None
         return
     assert status_tool is not None
-    assert set(json.loads(await status_tool())["servers"]) == set(expected)
+    assert (await status_tool()).splitlines() == [
+        f"- {name} | purpose-{name} | 状态 ready | 延迟加载 否" for name in expected
+    ]
     for name in config.mcp_servers:
         assert (f"purpose-{name}" in status_tool.__doc__) is (name in expected)
 
@@ -408,6 +410,4 @@ def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     assert dedicated.config.filter == 'channel("crm")'
-    assert mcp_client._persistent_registration_key(public.config) != mcp_client._persistent_registration_key(
-        dedicated.config
-    )
+    assert mcp_client._persistent_registration_key(public) != mcp_client._persistent_registration_key(dedicated)
