@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -66,24 +66,49 @@ def test_history_restores_latest_matching_search_result():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("instructions", "server_description", "expected_description"),
+    [
+        (" 服务端使用说明 ", "服务端用途", "服务端使用说明"),
+        (" \n ", " 服务端用途 ", "服务端用途"),
+        (None, " ", None),
+    ],
+    ids=["instructions", "server-description", "toml-description"],
+)
 async def test_deferred_mcp_replaces_active_tools_and_restores_selection(
-    tmp_path, monkeypatch, make_openai_sdk_client,
+    tmp_path, monkeypatch, make_openai_sdk_client, instructions, server_description, expected_description,
 ):
+    import mcp
+    from mcp.client import streamable_http
+
     archive_names = [f"mcp_crm_archive_{number:02d}" for number in range(26)]
     connected = set()
     executed = []
     finish_connecting = asyncio.Event()
-    finish_connecting.set()
+    health_discovery_started = asyncio.Event()
+    finish_health_discovery = asyncio.Event()
 
     class Session:
         def __init__(self, name):
             self.name = name
+
+        async def initialize(self):
+            await finish_connecting.wait()
+            connected.add(self.name)
+            return mcp.types.InitializeResult(
+                protocolVersion="2025-11-25",
+                capabilities={"tools": {}},
+                serverInfo={"name": self.name, "version": "1", "description": server_description},
+                instructions=instructions,
+            )
 
         async def list_tools(self):
             if self.name == "crm":
                 tools = [{"name": f"archive_{number:02d}", "description": "Archive a customer"} for number in range(26)]
                 tools.append({"name": "export_customers", "description": "导出客户资料"})
             else:
+                health_discovery_started.set()
+                await finish_health_discovery.wait()
                 tools = [{"name": "ping"}]
             return SimpleNamespace(tools=tools)
 
@@ -91,21 +116,24 @@ async def test_deferred_mcp_replaces_active_tools_and_restores_selection(
             executed.append(name)
             return SimpleNamespace(content=[{"type": "text", "text": "ok"}], isError=False)
 
-    async def connect(registration):
-        name = registration.config.server_name
-        await finish_connecting.wait()
-        connected.add(name)
-        registration._session = Session(name)
+    @asynccontextmanager
+    async def transport(url, **_kwargs):
+        yield url.removeprefix("https://").split(".")[0], None, None
 
-    monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
+    @asynccontextmanager
+    async def client_session(name, _write, **_kwargs):
+        yield Session(name)
+
+    monkeypatch.setattr(streamable_http, "streamable_http_client", transport)
+    monkeypatch.setattr(mcp, "ClientSession", client_session)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path / "workspace")
     monkeypatch.setattr(settings.path, "session_history_path", tmp_path / "history")
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
     monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
     config = ToolConfig.model_validate({"mcpServers": {
-        "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True},
-        "health": {"url": "https://health.example.test/mcp"},
+        "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True, "description": "CRM 配置用途"},
+        "health": {"url": "https://health.example.test/mcp", "description": "Health 配置用途"},
         "private": {"url": "https://private.example.test/mcp", "defer_loading": True, "filter": 'channel("private")'},
     }})
     history = YamlHistoryRepository(tmp_path / "history")
@@ -139,13 +167,31 @@ async def test_deferred_mcp_replaces_active_tools_and_restores_selection(
             completion(("stale-archive", archive_names[0], {}), ("export", "mcp_crm_export_customers", {})),
             completion(),
         ])
+        status_tool = agent.provider.default_tools["query_unloaded_mcp_servers"]
+        pending_description = status_tool.tool_json["function"]["description"]
+        assert "- crm | CRM 配置用途 | 延迟加载" in pending_description
+        assert "- health | Health 配置用途" in pending_description
+        assert (await status_tool.func()).splitlines() == [
+            "- crm | CRM 配置用途 | 状态 connecting | 延迟加载 是",
+            "- health | Health 配置用途 | 状态 connecting | 延迟加载 否",
+        ]
+        finish_connecting.set()
+        await asyncio.wait_for(health_discovery_started.wait(), timeout=1)
+        health = next(
+            registration
+            for scope in mcp_client.MCP_CONNECTIONS.values()
+            for registration in scope.values()
+            if registration.config.server_name == "health"
+        )
+        assert health.get_status()["description"] == (expected_description or "Health 配置用途")
+        assert "- health | Health 配置用途 | 状态 connecting | 延迟加载 否" in await status_tool.func()
+        finish_health_discovery.set()
         await wait_for_discovery()
-        status_tool = agent.provider.default_tools["query_mcp_status"].func
-        assert "- crm | 未配置用途说明 | 延迟加载" in status_tool.__doc__.splitlines()
-        status = await status_tool()
+        assert agent.provider.default_tools["query_unloaded_mcp_servers"] is not status_tool
+        crm_description = expected_description or "CRM 配置用途"
+        status = await status_tool.func()
         assert status.splitlines() == [
-            "- crm | 未配置用途说明 | 状态 ready | 延迟加载 是",
-            "- health | 未配置用途说明 | 状态 ready | 延迟加载 否",
+            f"- crm | {crm_description} | 状态 ready | 延迟加载 是",
         ]
         count_tools = AsyncMock(wraps=agent.provider.chat_count_tool_tokens)
         monkeypatch.setattr(agent.provider, "chat_count_tool_tokens", count_tools)
@@ -163,9 +209,11 @@ async def test_deferred_mcp_replaces_active_tools_and_restores_selection(
         first_tools = {tool["function"]["name"]: tool["function"] for tool in first.kwargs["tools"]}
         assert "tool_search" in first.kwargs["messages"][0]["content"]
         assert "查找并激活尚未出现在工具列表里的延迟 MCP 工具" in first_tools["tool_search"]["description"]
-        status_description = first_tools["query_mcp_status"]["description"]
-        assert "- crm | 未配置用途说明 | 延迟加载" in status_description
+        status_description = first_tools["query_unloaded_mcp_servers"]["description"]
+        assert f"- crm | {crm_description} | 延迟加载" in status_description
+        assert "- health |" not in status_description
         assert "- private |" not in status_description
+        assert first_tools["mcp_health_ping"]["description"] == "MCP tool ping"
         assert mcp_names(first) == {"mcp_health_ping"}
         assert mcp_names(second) == {"mcp_health_ping", *archive_names[:8]}
         assert mcp_names(third) == mcp_names(second)

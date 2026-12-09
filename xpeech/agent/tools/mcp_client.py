@@ -416,6 +416,7 @@ class MCPServerRegistration:
     user_id: str | None = None
     defer_loading: bool = False
     _session: Any | None = dataclass_field(default=None, init=False, repr=False)
+    _server_purpose: str = dataclass_field(default="", init=False, repr=False)
     _bindings: list[MCPToolBinding] | None = dataclass_field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = dataclass_field(default_factory=asyncio.Lock, init=False, repr=False)
     _owner_task: asyncio.Task[None] | None = dataclass_field(default=None, init=False, repr=False)
@@ -490,7 +491,7 @@ class MCPServerRegistration:
             status = "disconnected"
         tools = [binding.func.__name__ for binding in self._bindings or []] if status == "ready" else []
         return {
-            "description": self.config.description,
+            "description": (self._server_purpose if self._session is not None else "") or self.config.description,
             "status": status,
             "transport": self.config.transport,
             "tool_count": len(tools),
@@ -781,7 +782,15 @@ class MCPServerRegistration:
                         list_roots_callback=list_roots_callback,
                     )
                 )
-                await asyncio.wait_for(session.initialize(), timeout=cfg.tool_timeout)
+                initialized = await asyncio.wait_for(session.initialize(), timeout=cfg.tool_timeout)
+                server_info = _get_attr_or_key(initialized, "serverInfo")
+                description = _get_attr_or_key(server_info, "description")
+                instructions = (_get_attr_or_key(initialized, "instructions") or "").strip()
+                self._server_purpose = (
+                    instructions
+                    or (description.strip() if isinstance(description, str) else "")
+                    or cfg.description.strip()
+                )
                 self._session = session
                 self._wrapped_command = command
                 logger.info("MCP server '{}' connected", cfg.server_name)
@@ -1145,36 +1154,40 @@ async def collect_mcp_tool(
         yield binding.schema, binding.func, binding.func.__name__
 
 
-def build_mcp_status_tool(*, registrations: Mapping[str, MCPServerRegistration]):
-    descriptions = {
-        name: " ".join(registration.config.description.splitlines()).strip() or "未配置用途说明"
-        for name, registration in registrations.items()
-    }
+def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegistration]):
+    def unloaded_services():
+        for name, registration in registrations.items():
+            status = registration.get_status()
+            if status["status"] == "ready" and not registration.defer_loading:
+                continue
+            purpose = registration.config.description
+            if registration.defer_loading:
+                purpose = status.get("description", purpose)
+            description = " ".join(purpose.splitlines()).strip() or "未配置用途说明"
+            yield name, description, status["status"], registration.defer_loading
 
-    async def query_mcp_status() -> str:
-        """查询当前通道的 MCP 服务名称、描述、状态及是否延迟加载。
+    async def query_unloaded_mcp_servers() -> str:
+        """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回名称、用途、状态和是否延迟加载。
 
         根据服务描述判断当前任务是否需要等待相关 MCP。
         状态查询立即返回。connecting 表示后台连接中，ready 表示已就绪，
         unavailable 表示上次连接失败，disconnected 表示未连接。
         """
         lines = []
-        for name, registration in registrations.items():
-            status = registration.get_status()["status"]
-            deferred = "是" if registration.defer_loading else "否"
-            lines.append(f"- {name} | {descriptions[name]} | 状态 {status} | 延迟加载 {deferred}")
-        return "\n".join(lines)
+        for name, purpose, status, deferred in unloaded_services():
+            lines.append(f"- {name} | {purpose} | 状态 {status} | 延迟加载 {'是' if deferred else '否'}")
+        return "\n".join(lines) or "当前没有未加载的 MCP 服务。"
 
-    if descriptions:
-        services = "\n".join(
-            f"- {name} | {description}" + (" | 延迟加载" if registrations[name].defer_loading else "")
-            for name, description in descriptions.items()
+    services = "\n".join(
+        f"- {name} | {purpose}" + (" | 延迟加载" if deferred else "")
+        for name, purpose, _, deferred in unloaded_services()
+    )
+    if services:
+        query_unloaded_mcp_servers.__doc__ = (
+            f"{inspect.cleandoc(query_unloaded_mcp_servers.__doc__)}\n\n"
+            f"尚未就绪或延迟加载的 MCP 服务及用途\n{services}"
         )
-        query_mcp_status.__doc__ = (
-            f"{inspect.cleandoc(query_mcp_status.__doc__)}\n\n"
-            f"当前通道的 MCP 服务及用途\n{services}"
-        )
-    return query_mcp_status
+    return query_unloaded_mcp_servers
 
 
 def register_mcp_bindings(

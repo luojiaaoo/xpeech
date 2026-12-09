@@ -65,7 +65,8 @@ class FakeProvider:
         self.mcp_tools: list[tuple[dict[str, Any], Any]] = []
 
     def register_function_tool(self, tool):
-        self.registered.append(tool.__name__)
+        if tool.__name__ not in self.function_tools:
+            self.registered.append(tool.__name__)
         self.function_tools[tool.__name__] = tool
 
     def register_mcp_tool(self, tool, *, tool_json, defer_loading=False):
@@ -427,7 +428,7 @@ async def test_registers_supported_default_and_mcp_tools(
         "ask_user_question",
         "list_sessions",
         "read_session",
-        "query_mcp_status",
+        "query_unloaded_mcp_servers",
     ]
     if channel == "feishu" and not not_interactive:
         expected_tools[-1:-1] = [
@@ -903,15 +904,13 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         [result] = [result async for result in ToolExecutor(
             workspace=tmp_path, max_result_chars=10_000
         ).execute(
-            [ToolCallRequest(id="status", name="query_mcp_status", arguments={})],
+            [ToolCallRequest(id="status", name="query_unloaded_mcp_servers", arguments={})],
             tool_call_funcs=providers[0].function_tools,
             channel="web_client",
         )]
         assert result.succeeded
         connecting_status = "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
-        ready_status = "- slow | 查询客户订单 | 状态 ready | 延迟加载 否"
-        fast_status = "- fast | 查询商品信息 | 状态 ready | 延迟加载 否"
-        assert result.value.splitlines() == [connecting_status, fast_status]
+        assert result.value.splitlines() == [connecting_status]
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_fast_echo"]
 
@@ -919,8 +918,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         await asyncio.wait_for(asyncio.gather(*(registration.start_tool_discovery() for registration in registrations)), 1)
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_fast_echo", "mcp_slow_echo"]
-            status = await provider.function_tools["query_mcp_status"]()
-            assert status.splitlines() == [ready_status, fast_status]
+            status = await provider.function_tools["query_unloaded_mcp_servers"]()
+            assert status == "当前没有未加载的 MCP 服务。"
 
         cached_provider = FakeProvider()
         await registry.register_tools(
@@ -940,8 +939,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             user_id="background-test", provider=reconnecting_provider, workspace=tmp_path, config=config,
         )
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp_fast_echo"]
-        status = await reconnecting_provider.function_tools["query_mcp_status"]()
-        assert status.splitlines() == [connecting_status, fast_status]
+        status = await reconnecting_provider.function_tools["query_unloaded_mcp_servers"]()
+        assert status.splitlines() == [connecting_status]
         release_slow.set()
         await asyncio.wait_for(slow.start_tool_discovery(), 1)
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp_fast_echo", "mcp_slow_echo"]
@@ -1012,7 +1011,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
 async def test_mcp_status_tool_is_not_registered_without_servers(tmp_path):
     provider = FakeProvider()
     await registry.register_tools(channel="web_client", user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig())
-    assert "query_mcp_status" not in provider.function_tools
+    assert "query_unloaded_mcp_servers" not in provider.function_tools
     assert provider.mcp_tools == []
 
 
@@ -1055,14 +1054,15 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
     try:
         await registry.register_tools(channel="web_client", user_id="next-model-call", provider=provider, workspace=tmp_path, config=config)
         first = await provider.chat(messages=[])
-        assert "query_mcp_status" in first.tool_call_funcs
+        assert "query_unloaded_mcp_servers" in first.tool_call_funcs
         status_schema = next(
             tool for tool in completion.call_args.kwargs["tools"]
-            if tool["function"]["name"] == "query_mcp_status"
+            if tool["function"]["name"] == "query_unloaded_mcp_servers"
         )
-        assert "demo" in status_schema["function"]["description"]
-        assert "查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
         assert "是否需要等待" in status_schema["function"]["description"]
+        assert "- demo | 查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
+        status = await first.tool_call_funcs["query_unloaded_mcp_servers"]()
+        assert status == "- demo | 查询模型评测、对比模型能力和成本 | 状态 connecting | 延迟加载 否"
         assert "mcp_demo_echo" not in first.tool_call_funcs
         assert "mcp_demo_echo" not in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
         assert [chunk async for chunk in first.iter_mix_chunks] == []

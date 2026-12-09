@@ -183,7 +183,7 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
             config=server_config,
             defer_loading=server_config.defer_loading,
             start_tool_discovery=discover,
-            get_status=lambda: {"status": "ready"},
+            get_status=lambda: {"status": "connecting"},
         )
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
@@ -199,11 +199,10 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
         expected.append("engineering" if "研发" in user_organization else "sales")
     assert requested == [("alice", name) for name in expected]
     assert discovered == expected
-    status = next(tool for tool in tools if tool.__name__ == "query_mcp_status")
+    status = next(tool for tool in tools if tool.__name__ == "query_unloaded_mcp_servers")
     assert (await status()).splitlines() == [
-        f"- {name} | 未配置用途说明 | 状态 ready | 延迟加载 否" for name in expected
+        f"- {name} | 未配置用途说明 | 状态 connecting | 延迟加载 否" for name in expected
     ]
-    assert "other-channel" not in status.__doc__
 
 
 def test_mcp_filter_is_preserved_in_cache_key(tmp_path):

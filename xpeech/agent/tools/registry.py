@@ -15,7 +15,7 @@ from .filesystem import build_file_tools
 from .fragment import fragment
 from .mcp_client import (
     MCPServerRegistration,
-    build_mcp_status_tool,
+    build_unloaded_mcp_servers_tool,
     get_session_mcp_registration_from_config,
     register_mcp_bindings,
 )
@@ -126,8 +126,11 @@ async def register_tools(
         )
         registrations[server_name] = registration
 
+    def register_unloaded_mcp_servers_tool(_task=None):
+        provider.register_function_tool(build_unloaded_mcp_servers_tool(registrations=registrations))
+
     if registrations:
-        provider.register_function_tool(build_mcp_status_tool(registrations=registrations))
+        register_unloaded_mcp_servers_tool()
 
     # 不等待 MCP 工具发现；发现结束后再将工具注册给提供方。
     for server_name, registration in registrations.items():
@@ -144,6 +147,7 @@ async def register_tools(
         register_bindings(task)
         if not task.done():
             task.add_done_callback(register_bindings)
+            task.add_done_callback(register_unloaded_mcp_servers_tool)
 
     deferred_registrations = [registration for registration in registrations.values() if registration.defer_loading]
     if deferred_registrations:
