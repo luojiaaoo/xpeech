@@ -9,7 +9,7 @@ from ..utils.helper import token_counter
 from .helper import is_timestamped_user_message
 from .prompt.consolidation import SUMMARY_PROMPT, SUMMARY_TOKENS
 from .prompt.helper import prepend_system_messages, split_system_messages
-from .tools.mcp_search import find_last_tool_search
+from .tools.mcp_search import find_last_tool_search, remove_tool_search_messages
 
 Message = dict[str, Any]
 
@@ -95,9 +95,11 @@ class ConversationCompressor:
         """
         return [index for index, message in enumerate(messages) if is_timestamped_user_message(message)]
 
-    async def compress(self, messages: list[Message]) -> list[Message]:
-        """依次按天、按完整回合、整体摘要压缩，共用预先算好的预算。"""
+    async def compress(self, messages: list[Message], *, preserve_deferred_tools: bool = True) -> list[Message]:
+        """按预算压缩历史，默认保留最近一次有效的延迟工具搜索。"""
         logger.info("Compressing messages messages={}", len(messages))
+        if not preserve_deferred_tools:
+            messages = remove_tool_search_messages(messages)
         system_messages, history_messages = split_system_messages(messages)
 
         if await self._is_within_target(messages):
@@ -105,7 +107,7 @@ class ConversationCompressor:
         if not await self._is_within_target(system_messages, with_summary=True):
             raise ValueError("固定上下文和工具定义过大，无法为摘要及对话保留空间，请减少预加载内容或工具。")
 
-        last_search = find_last_tool_search(history_messages)
+        last_search = find_last_tool_search(history_messages) if preserve_deferred_tools else None
 
         def retained_messages(start: int) -> list[Message]:
             """最近一次搜索被摘要覆盖时，保留原始调用和结果以便恢复。"""

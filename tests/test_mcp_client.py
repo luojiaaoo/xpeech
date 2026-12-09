@@ -1,7 +1,9 @@
 import asyncio
+import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 from contextlib import asynccontextmanager
@@ -28,6 +30,28 @@ def sandbox_user_context(tmp_path, monkeypatch):
         yield
     finally:
         user_id_var.reset(token)
+
+
+def test_qualified_tool_names_distinguish_boundaries_and_normalized_names():
+    tool_name = mcp_client._mcp_tool_name
+    assert tool_name("sales_ops", "list") == "mcp__sales_ops__list"
+    assert tool_name("sales", "ops_list") == "mcp__sales__ops_list"
+
+    long_server = "long_server_" * 6
+    long_tool = "find_record_" * 6
+    identities = [
+        ("sales", "ops.list"),
+        ("sales", "ops__list"),
+        ("sales", "ops_list"),
+        ("sales.ops", "list"),
+        ("sales__ops", "list"),
+        ("sales_ops", "list"),
+        (long_server, long_tool + "a"),
+        (long_server, long_tool + "b"),
+    ]
+    names = [tool_name(server, tool) for server, tool in identities]
+    assert len(set(names)) == len(identities)
+    assert all(re.fullmatch(r"mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+", name) and len(name) <= 64 for name in names)
 
 
 @pytest.mark.asyncio
@@ -295,8 +319,8 @@ def test_registration_normalizes_workspace_without_expanding_home(tmp_path, monk
         (["[rw]*"], {"read_file", "write_file"}),
         (["tool.*"], {"tool.with.dots"}),
         (["READ_*"], set()),
-        (["mcp_demo_read_file"], set()),
-        (["mcp_demo_*"], set()),
+        (["mcp__demo__read_file"], set()),
+        (["mcp__demo__*"], set()),
     ],
 )
 async def test_enabled_tools_match_original_names_with_globs(tmp_path, patterns, expected):
@@ -1094,12 +1118,40 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
         assert changed_workspace is first
-        assert first.config.workspace == tmp_path / "cache" / "mcp" / "demo"
+        server_key = hashlib.sha256(b"demo").hexdigest()
+        assert first.config.workspace == tmp_path / "cache" / "mcp" / f"server__{server_key}"
         assert first.config.workspace.is_dir()
         assert len({id(first), id(changed_config), id(deferred), id(scoped)}) == 4
         assert not first.defer_loading
         assert deferred.defer_loading
         assert scoped.config.workspace == tmp_path
+    finally:
+        await mcp_client.close_all_mcp_connections()
+
+
+@pytest.mark.asyncio
+async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_path):
+    config = MCPServerSettings(url="https://example.test/mcp", enabled_tools=["ping"])
+    skills_loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
+    server_names = ("crm.ops", "crm_ops", "客户系统")
+
+    try:
+        registrations = [
+            await mcp_client.get_session_mcp_registration_from_config(
+                "test-user", name, config, tmp_path, skills_loader=skills_loader,
+            )
+            for name in server_names
+        ]
+        assert tuple(registration.config.server_name for registration in registrations) == server_names
+        roots = {registration.config.workspace for registration in registrations}
+        assert len(roots) == len(server_names)
+        assert all(root.is_dir() for root in roots)
+
+        names = [next(iter(registration.configured_tool_names())) for registration in registrations]
+        assert len(set(names)) == len(server_names)
+        assert names[0].startswith("mcp__crm_ops__ping__")
+        assert names[1] == "mcp__crm_ops__ping"
+        assert names[2].startswith("mcp__server__ping__")
     finally:
         await mcp_client.close_all_mcp_connections()
 
@@ -1334,7 +1386,7 @@ async def test_new_discovery_waits_for_failed_connection_cleanup_without_being_c
         with pytest.raises(mcp_client.MCPToolError, match="temporarily unavailable"):
             await asyncio.wait_for(call, 1)
         bindings = await asyncio.wait_for(discovery, 1)
-        assert [binding.func.__name__ for binding in bindings] == ["mcp_demo_echo"]
+        assert [binding.func.__name__ for binding in bindings] == ["mcp__demo__echo"]
         assert registration.get_status()["status"] == "ready"
     finally:
         release_cleanup.set()
@@ -1392,7 +1444,7 @@ for line in sys.stdin:
         assert await asyncio.wait_for(registration.start_tool_discovery(), 10) == []
         assert registration.get_status()["status"] == "unavailable"
         bindings = await asyncio.wait_for(registration.start_tool_discovery(), 10)
-        assert [binding.func.__name__ for binding in bindings] == ["mcp_reconnect_echo"]
+        assert [binding.func.__name__ for binding in bindings] == ["mcp__reconnect__echo"]
         assert await registration.call_tool("echo", {}) == "connected"
         assert (workspace / "attempts").read_text() == "2"
     finally:
@@ -1497,14 +1549,14 @@ async def test_discovery_after_tool_reconnect_uses_new_session_schemas(tmp_path,
     registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     try:
         first = await registration.start_tool_discovery()
-        assert [binding.func.__name__ for binding in first] == ["mcp_demo_version_1"]
+        assert [binding.func.__name__ for binding in first] == ["mcp__demo__version_1"]
         registration._mark_unavailable(ConnectionError("connection closed"))
         await registration.aclose()
         # A previously registered tool can reconnect before the next runner
         # asks for discovery. It must not cause the old schemas to be reused.
         await registration._ensure_session()
         second = await registration.start_tool_discovery()
-        assert [binding.func.__name__ for binding in second] == ["mcp_demo_version_2"]
+        assert [binding.func.__name__ for binding in second] == ["mcp__demo__version_2"]
         assert attempts == 2
     finally:
         await registration.aclose()

@@ -1,13 +1,14 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import xpeech.agent.loop as loop_module
 from xpeech.agent.history import SessionHistory
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.memory import MemoryConsolidator, MemoryStore
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
 
@@ -29,7 +30,7 @@ def make_response(content: str) -> LLMResponse:
 @pytest.mark.parametrize(
     ("command", "command_result", "consolidates_memory"),
     [
-        ("/new continue this task", "新会话, memory saved", True),
+        ("/new continue this task", "新会话, 未发现需要记忆的内容", True),
         ("/clear continue this task", "上下文已清空", False),
     ],
 )
@@ -58,23 +59,27 @@ async def test_context_commands_continue_with_trailing_prompt(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
         add_active_mcp_tools_changed_callback=lambda callback: None,
-        set_active_mcp_tools=lambda names: tuple(names),
+        set_active_mcp_tools=Mock(),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
     agent_loop.user_organization = "公司/研发/平台"
-    load_results = (
-        [SessionHistory(messages=[{"role": "user", "content": "old context"}]), SessionHistory()]
-        if consolidates_memory
-        else [SessionHistory()]
-    )
+    old_prompt = {"role": "user", "content": "old context"}
+    search_call = {"id": "search", "type": "function", "function": {"name": "tool_search", "arguments": "{}"}}
+    old_history = SessionHistory.parse([
+        old_prompt,
+        {"role": "assistant", "content": "", "tool_calls": [search_call]},
+        {"role": "tool", "tool_call_id": "search", "content": "<active_mcp_tools>\nmcp__crm__export\n</active_mcp_tools>"},
+    ])
+    load_results = [old_history, SessionHistory()] if consolidates_memory else [SessionHistory()]
     agent_loop.history = SimpleNamespace(
         load=AsyncMock(side_effect=load_results),
         save=AsyncMock(),
         delete=AsyncMock(),
     )
-    agent_loop.memory_consolidator = SimpleNamespace(
-        consolidate=AsyncMock(return_value=SimpleNamespace(message="memory saved")),
+    memory_chat = AsyncMock(return_value=make_response("(nothing)"))
+    agent_loop.memory_consolidator = MemoryConsolidator(
+        store=MemoryStore(tmp_path), chat=memory_chat, execute_tools=Mock(),
     )
     agent_loop.compressor = SimpleNamespace(
         should_compress=AsyncMock(return_value=False),
@@ -104,12 +109,13 @@ async def test_context_commands_continue_with_trailing_prompt(
     agent_loop.history.delete.assert_awaited_once_with("session-1", "chat-1", channel="test")
     if consolidates_memory:
         assert agent_loop.history.load.await_count == 2
-        agent_loop.memory_consolidator.consolidate.assert_awaited_once_with(
-            [{"role": "user", "content": "old context"}],
-        )
+        memory_chat.assert_awaited_once()
+        assert old_history.active_mcp_tools == ("mcp__crm__export",)
+        assert memory_chat.await_args.kwargs["messages"][2:-1] == old_history.messages
     else:
         agent_loop.history.load.assert_awaited_once_with("session-1", "chat-1", channel="test")
-        agent_loop.memory_consolidator.consolidate.assert_not_awaited()
+        memory_chat.assert_not_awaited()
+    agent_loop.provider.set_active_mcp_tools.assert_called_once_with(())
 
     model_messages = agent_loop.chat.await_args.kwargs["messages"]
     assert [item["role"] for item in model_messages] == ["system", "user"]

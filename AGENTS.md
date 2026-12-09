@@ -832,7 +832,7 @@ tool_timeout = 120
 ```
 
 stdio MCP 始终绑定用户沙盒，使用当前用户 workspace 作为 MCP workspace root，不受 `user_scoped` 设置影响。
-远程 MCP 的用户隔离模式使用当前用户 workspace，共享模式使用 `<cache_path>/mcp/<server_name>` 作为 MCP workspace root。stdio MCP
+远程 MCP 的用户隔离模式使用当前用户 workspace，共享模式使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP workspace root，其中哈希根据原始服务名计算。stdio MCP
 进程通过与 Shell 共用的 bubblewrap 沙盒启动，以用户 workspace 作为 `cwd`，并将 `HOME` 设置为
 `<workspace>/home`，覆盖继承的 HOME；MCP 的 `env` 禁止配置 `PATH` 和 `HOME`。工作区可读写，系统运行时、公共 HOME 配置和内置技能只读挂载；
 进程使用独立 PID 命名空间，仅保留 `CAP_DAC_OVERRIDE` 以访问宿主机挂载目录，连接关闭时清理子进程。只读挂载仍禁止写入，网络保持可用。
@@ -881,11 +881,12 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 运行时字符串替换。仅使用用户 ID 请求头而不配置取 token 命令时，需设置 `user_scoped = true`。
 
 stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
-各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/<server_name>` 作为 MCP roots。
+各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
 MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
 
-注册后的工具名会加上 `mcp_<server>_` 前缀，例如 `filesystem` Server 暴露的 `read_file` 会注册为 `mcp_filesystem_read_file`。
+模型可见的工具名采用 `mcp__<server>__<tool>` 格式，例如 `mcp__filesystem__read_file`。
+服务名和工具名各自规范化，名称发生变化或超出 64 字符时，追加由两个原名计算的哈希后缀。
 `enabled_tools`、`execution_request_tools` 和 `execution_request_tool_prompts` 的 key 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。
 
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。

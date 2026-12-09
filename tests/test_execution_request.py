@@ -756,7 +756,7 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
     )
     call = ToolCallRequest(
         id="1",
-        name="mcp_demo_echo",
+        name="mcp__demo__echo",
         arguments={
             "text": "hello",
             "extra": 1,

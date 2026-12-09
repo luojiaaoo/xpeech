@@ -24,7 +24,7 @@ _MAX_ACTIVE = 8
 _MAX_ADDITIONAL = 16
 _ACTIVE_TOOLS_RESULT = re.compile(
     r"(?:【工具调用】[^\n]*\n\n)?<active_mcp_tools>\n"
-    rf"((?:mcp_[a-zA-Z0-9_-]+\n){{0,{_MAX_ACTIVE}}})</active_mcp_tools>(?=\n|\Z)"
+    rf"((?:mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+\n){{0,{_MAX_ACTIVE}}})</active_mcp_tools>(?=\n|\Z)"
 )
 
 
@@ -33,6 +33,47 @@ class ToolSearchResult:
     message_index: int
     call: dict[str, Any]
     active_names: tuple[str, ...]
+
+
+def _tool_search_call_id(call: Any) -> str | None:
+    if not isinstance(call, dict) or not isinstance(call.get("id"), str):
+        return None
+    function = call.get("function")
+    if isinstance(function, dict) and function.get("name") == "tool_search":
+        return call["id"]
+    return None
+
+
+def remove_tool_search_messages(messages: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """移除工具搜索调用及对应结果，保留同一条消息中的正文和其他调用。"""
+    filtered = []
+    search_ids: set[str] = set()
+    for message in messages:
+        role = message.get("role")
+        if role == "assistant":
+            search_ids.clear()
+            calls = message.get("tool_calls")
+            if isinstance(calls, list):
+                other_calls = []
+                for call in calls:
+                    if (call_id := _tool_search_call_id(call)) is None:
+                        other_calls.append(call)
+                    else:
+                        search_ids.add(call_id)
+                if search_ids:
+                    message = message.copy()
+                    if other_calls:
+                        message["tool_calls"] = other_calls
+                    elif message.get("content"):
+                        del message["tool_calls"]
+                    else:
+                        continue
+        elif role == "tool":
+            call_id = message.get("tool_call_id")
+            if isinstance(call_id, str) and call_id in search_ids:
+                continue
+        filtered.append(message)
+    return filtered
 
 
 def find_last_tool_search(messages: Sequence[dict[str, Any]]) -> ToolSearchResult | None:
@@ -49,11 +90,8 @@ def find_last_tool_search(messages: Sequence[dict[str, Any]]) -> ToolSearchResul
             tool_calls = message.get("tool_calls")
             calls = {}
             for call in tool_calls if isinstance(tool_calls, list) else ():
-                if not isinstance(call, dict) or not isinstance(call.get("id"), str):
-                    continue
-                function = call.get("function")
-                if isinstance(function, dict) and function.get("name") == "tool_search":
-                    calls[call["id"]] = call
+                if (call_id := _tool_search_call_id(call)) is not None:
+                    calls[call_id] = call
             for call_id, (result_index, names) in results.items():
                 if call_id in calls:
                     return ToolSearchResult(result_index, calls[call_id], names)
@@ -77,7 +115,7 @@ class ToolSearchIndex:
         for name, tool in tools.items():
             # The registered name includes the server, while the original name may
             # preserve separators or words dropped when shortening the identifier.
-            name_tokens = Counter(_tokens(name.removeprefix("mcp_")))
+            name_tokens = Counter(_tokens(name.removeprefix("mcp__")))
             name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
             counts = Counter({term: frequency * _NAME_WEIGHT for term, frequency in name_tokens.items()})
             counts.update(_tokens(tool.tool_json["function"].get("description") or ""))

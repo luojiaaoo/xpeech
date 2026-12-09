@@ -51,7 +51,7 @@ _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
 )
 _SANITIZE_RE = re.compile(r"_+")
 _MAX_TOOL_NAME_LENGTH = 64
-_HASH_LENGTH = 8
+_HASH_LENGTH = 12
 MCPTransport = Literal["stdio", "sse", "streamable-http"]
 MCP_CONNECTION_TTL_SECONDS = 20 * 60
 MCP_CONNECT_TIMEOUT_SECONDS = 30
@@ -81,16 +81,24 @@ def _sanitize_name(name: str) -> str:
     return _SANITIZE_RE.sub("_", re.sub(r"[^a-zA-Z0-9_-]", "_", name)).strip("_")
 
 
-def _limit_tool_name(name: str, max_length: int = _MAX_TOOL_NAME_LENGTH) -> str:
-    if len(name) <= max_length:
-        return name
-    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:_HASH_LENGTH]
-    prefix_length = max_length - _HASH_LENGTH - 1
-    return f"{name[:prefix_length]}_{digest}"
-
-
 def _mcp_tool_name(server_name: str, tool_name: str) -> str:
-    return _limit_tool_name(_sanitize_name(f"mcp_{server_name}_{tool_name}"))
+    server = _sanitize_name(server_name) or "server"
+    tool = _sanitize_name(tool_name) or "tool"
+    name = f"mcp__{server}__{tool}"
+    if (server, tool) == (server_name, tool_name) and len(name) <= _MAX_TOOL_NAME_LENGTH:
+        return name
+
+    # Hash the raw pair when normalization or truncation loses information.
+    identity = json.dumps((server_name, tool_name)).encode("ascii")
+    digest = hashlib.sha256(identity).hexdigest()[:_HASH_LENGTH]
+    suffix = f"__{digest}"
+    max_name_length = _MAX_TOOL_NAME_LENGTH - len(suffix)
+    if len(name) > max_name_length:
+        server = server[:max_name_length // 2].rstrip("_")
+        prefix = f"mcp__{server}__"
+        tool = tool[:max_name_length - len(prefix)].rstrip("_")
+        name = prefix + tool
+    return name + suffix
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -386,6 +394,8 @@ class MCPServerConfig:
     description: str = ""
 
     def __post_init__(self) -> None:
+        if not self.server_name.strip():
+            raise ValueError("MCP server name cannot be empty")
         if not self.command and not self.url:
             raise ValueError("MCP server must define either command or url")
         if self.command and self.url:
@@ -909,13 +919,10 @@ def create_mcp_registration(
 ) -> MCPServerRegistration:
     """Create an MCP server registration from configuration."""
 
-    sanitized_server_name = _sanitize_name(server_name)
-    if not sanitized_server_name:
-        raise ValueError("MCP server name cannot be empty")
     normalized_transport = _normalize_transport(command, url, transport)
     return MCPServerRegistration(
         MCPServerConfig(
-            server_name=sanitized_server_name,
+            server_name=server_name,
             description=description,
             workspace=workspace.resolve(),
             command=command,
@@ -1021,7 +1028,8 @@ async def get_session_mcp_registration_from_config(
     )
     if not user_scoped:
         # Shared transports and roots must never inherit the first user's workspace.
-        workspace = settings.path.cache_path / "mcp" / _sanitize_name(server_name)
+        server_key = hashlib.sha256(server_name.encode("utf-8")).hexdigest()
+        workspace = settings.path.cache_path / "mcp" / f"server__{server_key}"
     registration = create_mcp_registration_from_config(
         server_name, config, workspace=workspace, skills_loader=skills_loader,
     )
