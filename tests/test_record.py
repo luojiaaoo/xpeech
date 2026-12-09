@@ -220,9 +220,6 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
         default_context_token = 100_000
         default_model = "test"
 
-        def __init__(self):
-            self.deferred_mcp_tools = {}
-
         async def chat(self, **_kwargs):
             return next(responses)
 

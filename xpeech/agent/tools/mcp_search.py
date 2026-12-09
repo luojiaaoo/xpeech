@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from ...provider.schema import RegisteredTool
+
 if TYPE_CHECKING:
     from .mcp_client import MCPServerRegistration
 
@@ -69,18 +71,16 @@ def _tokens(text: str) -> list[str]:
 class ToolSearchIndex:
     """BM25 over names and descriptions, with deterministic tie-breaking."""
 
-    def __init__(self, tools: Mapping[str, Any]) -> None:
+    def __init__(self, tools: Mapping[str, RegisteredTool]) -> None:
         self._postings: dict[str, list[tuple[str, int]]] = {}
         lengths = {}
         for name, tool in tools.items():
             # The registered name includes the server, while the original name may
             # preserve separators or words dropped when shortening the identifier.
             name_tokens = Counter(_tokens(name.removeprefix("mcp_")))
-            if tool is not None:
-                name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
+            name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
             counts = Counter({term: frequency * _NAME_WEIGHT for term, frequency in name_tokens.items()})
-            if tool is not None:
-                counts.update(_tokens(tool.tool_json["function"].get("description") or ""))
+            counts.update(_tokens(tool.tool_json["function"].get("description") or ""))
             lengths[name] = counts.total()
             for term, frequency in counts.items():
                 self._postings.setdefault(term, []).append((name, frequency))
@@ -114,7 +114,7 @@ class ToolSearchArgs(BaseModel):
 def build_tool_search(
     provider: Any,
     *,
-    registrations: Sequence[MCPServerRegistration] = (),
+    registrations: Sequence[MCPServerRegistration],
 ) -> Callable[[ToolSearchArgs], Awaitable[str]]:
     async def tool_search(args: ToolSearchArgs) -> str:
         """查找并激活尚未出现在工具列表里的延迟 MCP 工具。任务需要某个延迟 MCP 的能力且当前没有合适工具时，先调用本工具。
@@ -122,34 +122,31 @@ def build_tool_search(
         可以根据 query_mcp_status 工具描述中的服务用途选择服务，再用服务名、动作或业务对象的关键词搜索。
         用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
         <active_mcp_tools> 列出本次激活的工具名。已注册的工具从下一次模型请求起可直接调用。
-        正在连接的工具在列表外单独说明。其余命中最多列出 16 个名称，可用完整名称继续搜索以精确激活。
+        其余命中最多列出 16 个名称，可用完整名称再次搜索并激活。返回值也列出本次跳过的、正在连接的延迟 MCP 服务。
         """
-        tools = provider.deferred_mcp_tools
-        connecting_names = {
-            name
-            for registration in registrations
-            if registration.get_status()["status"] == "connecting"
-            for name in registration.configured_tool_names()
-            if name in tools and tools[name] is None
+        connecting_servers = []
+        ready_names = set()
+        for registration in registrations:
+            status = registration.get_status()
+            if status["status"] == "connecting":
+                connecting_servers.append(registration.config.server_name)
+            elif status["status"] == "ready":
+                ready_names.update(status["tools"])
+        searchable_tools = {
+            name: tool for name, tool in provider.deferred_mcp_tools.items()
+            if tool is not None and name in ready_names
         }
-        searchable_tools = {name: tool for name, tool in tools.items() if tool is not None or name in connecting_names}
         names = ToolSearchIndex(searchable_tools).search(args.query)
         selected = provider.set_active_mcp_tools(names[:_MAX_ACTIVE])
         additional = names[_MAX_ACTIVE:]
 
-        def format_match(name: str) -> str:
-            """格式化命中项，并标记正在连接的工具。"""
-            suffix = "（MCP 正在连接）" if name in connecting_names else ""
-            return f"- `{name}`{suffix}"
-
         sections = ["\n".join(("<active_mcp_tools>", *selected, "</active_mcp_tools>"))]
-        pending = [name for name in selected if name in connecting_names]
-        if pending:
-            sections.append("等待加载的 MCP 工具\n\n" + "\n".join(map(format_match, pending)))
         if additional:
-            sections.append("其他匹配的 MCP 工具\n\n" + "\n".join(map(format_match, additional)))
+            sections.append("其他匹配的 MCP 工具\n\n" + "\n".join(f"- `{name}`" for name in additional))
         if not names:
             sections.append("没有匹配的 MCP 工具。")
+        if connecting_servers:
+            sections.append("以下 MCP 正在连接，本次未搜索\n\n" + "\n".join(f"- `{name}`" for name in connecting_servers))
         return "\n\n".join(sections)
 
     return tool_search

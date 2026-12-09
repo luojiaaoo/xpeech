@@ -89,7 +89,6 @@ class AgentLoop:
         self.history = YamlHistoryRepository(
             settings.path.session_history_path,
             max_history_days=settings.llm.max_history_days,
-            mcp_tool_filter=provider.deferred_mcp_tools.__contains__,
         )
         self.records = ConversationRecordRepository(get_async_database_engine())
         self._model_call_count = 0

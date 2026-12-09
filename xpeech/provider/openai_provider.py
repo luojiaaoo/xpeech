@@ -70,8 +70,8 @@ class OpenAIProvider:
 
     @property
     def active_mcp_tool_names(self) -> tuple[str, ...]:
-        """按激活顺序返回工具名，包含仍在加载的工具。"""
-        return self._active_mcp_tools
+        """按激活顺序返回已注册的延迟工具名。"""
+        return tuple(name for name in self._active_mcp_tools if self.deferred_mcp_tools.get(name) is not None)
 
     def _build_function_tool(
         self,
@@ -130,10 +130,9 @@ class OpenAIProvider:
             self._publish_tool(name, registered)
 
     def set_active_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
-        """仅激活当前会话延迟目录中仍然存在的工具。"""
-        active_names = tuple(name for name in dict.fromkeys(names) if name in self.deferred_mcp_tools)
-        self._active_mcp_tools = active_names
-        return active_names
+        """记录搜索或历史选中的工具名，返回其中已注册的工具名。"""
+        self._active_mcp_tools = tuple(dict.fromkeys(names))
+        return self.active_mcp_tool_names
 
     async def _parse_tools(self, funcs: list[Callable[..., Any]]) -> ToolRegistry:
         """解析普通函数工具。"""

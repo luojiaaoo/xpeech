@@ -1,5 +1,4 @@
-from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
@@ -47,18 +46,12 @@ class YamlHistoryRepository:
     _FILE_KEYS = ("channel", "session_id")
     _FILE_SUFFIX = ".yaml"
 
-    def __init__(
-        self,
-        base_dir: Path,
-        max_history_days: int = 30,
-        mcp_tool_filter: Callable[[str], bool] | None = None,
-    ) -> None:
+    def __init__(self, base_dir: Path, max_history_days: int = 30) -> None:
         """初始化历史目录和历史文件保留天数。"""
         if max_history_days < 1:
             raise ValueError("max_history_days must be at least 1")
         self._base_dir = base_dir.resolve()
         self._max_history_days = max_history_days
-        self._mcp_tool_filter = mcp_tool_filter
 
     @classmethod
     def _history_filename(cls, session_id: str, *, channel: str) -> str:
@@ -222,12 +215,7 @@ class YamlHistoryRepository:
         await self._maintain_history_files(user_id=user_id, protected_session_id=session_id)
         if not await anyio.Path(path).is_file():
             return SessionHistory()
-        history = await self._load_path(path)
-        if self._mcp_tool_filter is None or not history.active_mcp_tools:
-            return history
-
-        active_mcp_tools = tuple(filter(self._mcp_tool_filter, history.active_mcp_tools))
-        return replace(history, active_mcp_tools=active_mcp_tools)
+        return await self._load_path(path)
 
     @staticmethod
     async def _load_path(path: Path) -> SessionHistory:
