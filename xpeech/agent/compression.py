@@ -9,6 +9,7 @@ from ..utils.helper import token_counter
 from .helper import is_timestamped_user_message
 from .prompt.consolidation import SUMMARY_PROMPT, SUMMARY_TOKENS
 from .prompt.helper import prepend_system_messages, split_system_messages
+from .tools.mcp_search import find_last_tool_search
 
 Message = dict[str, Any]
 
@@ -104,13 +105,26 @@ class ConversationCompressor:
         if not await self._is_within_target(system_messages, with_summary=True):
             raise ValueError("固定上下文和工具定义过大，无法为摘要及对话保留空间，请减少预加载内容或工具。")
 
+        last_search = find_last_tool_search(history_messages)
+
+        def retained_messages(start: int) -> list[Message]:
+            """最近一次搜索被摘要覆盖时，保留原始调用和结果以便恢复。"""
+            recent = history_messages[start:]
+            if last_search is None or last_search.message_index >= start:
+                return recent
+            return [
+                {"role": "assistant", "content": "", "tool_calls": [last_search.call]},
+                history_messages[last_search.message_index],
+                *recent,
+            ]
+
         # 一级：优先保留最近 7 到 2 天的原文。
         split_index = len(history_messages)
         for days in range(7, 1, -1):
-            historical, recent = self._keep_messages_for_days(days, history_messages)
+            historical, _ = self._keep_messages_for_days(days, history_messages)
             if not historical:
                 continue
-            retained = prepend_system_messages(recent, system_messages)
+            retained = prepend_system_messages(retained_messages(len(historical)), system_messages)
             if await self._is_within_target(retained, with_summary=True):
                 split_index = len(historical)
                 break
@@ -120,7 +134,7 @@ class ConversationCompressor:
             for index in turn_start_indexes[-self._recent_turns_to_keep :]:
                 if index == 0:
                     continue
-                retained = prepend_system_messages(history_messages[index:], system_messages)
+                retained = prepend_system_messages(retained_messages(index), system_messages)
                 if await self._is_within_target(retained, with_summary=True):
                     split_index = index
                     break
@@ -129,7 +143,7 @@ class ConversationCompressor:
         summarized = await self._summarize_messages(
             prepend_system_messages(history_messages[:split_index], system_messages)
         )
-        compressed = summarized + history_messages[split_index:]
+        compressed = summarized + retained_messages(split_index)
         # 超出压缩目标仅记录警告，继续使用压缩结果。
         if not await self._is_within_target(compressed):
             logger.warning("压缩后的上下文仍超过目标预算，继续使用压缩结果。")

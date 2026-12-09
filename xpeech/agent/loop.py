@@ -31,7 +31,6 @@ from .prompt.helper import (
     build_user_prompt,
     set_system_prompt,
 )
-from .prompt.mcp import update_active_mcp_context
 from .prompt.system import build_system_prompt
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
@@ -384,8 +383,6 @@ class AgentLoop:
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
-        messages_yaml: list[dict[str, Any]] = []
-        self.provider.add_active_mcp_tools_changed_callback(lambda names: update_active_mcp_context(messages_yaml, names))
         self.provider.set_active_mcp_tools(history.active_mcp_tools)
 
         # 固定系统提示词后按类型插入本轮最新的动态 user 上下文。
@@ -403,7 +400,7 @@ class AgentLoop:
             not_interactive=not_interactive,
             token_counts=token_usage.context_tokens,
         )
-        messages_yaml = set_system_prompt(history.messages, system_prompt, [*context_messages, *messages_yaml])
+        messages_yaml = set_system_prompt(history.messages, system_prompt, context_messages)
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
         _append_turn_message(

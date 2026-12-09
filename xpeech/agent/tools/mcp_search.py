@@ -1,12 +1,16 @@
+from __future__ import annotations
+
 import math
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from typing import Any
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
-from .mcp_client import MCPServerRegistration
+if TYPE_CHECKING:
+    from .mcp_client import MCPServerRegistration
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _HAN_CHARACTER = re.compile(r"([㐀-䶿一-鿿\U00020000-\U000323af])")
@@ -16,6 +20,43 @@ _B = 0.75
 _NAME_WEIGHT = 2
 _MAX_ACTIVE = 8
 _MAX_ADDITIONAL = 16
+_ACTIVE_TOOLS_RESULT = re.compile(
+    r"(?:【工具调用】[^\n]*\n\n)?<active_mcp_tools>\n"
+    rf"((?:mcp_[a-zA-Z0-9_-]+\n){{0,{_MAX_ACTIVE}}})</active_mcp_tools>(?=\n|\Z)"
+)
+
+
+@dataclass(frozen=True)
+class ToolSearchResult:
+    message_index: int
+    call: dict[str, Any]
+    active_names: tuple[str, ...]
+
+
+def find_last_tool_search(messages: Sequence[dict[str, Any]]) -> ToolSearchResult | None:
+    """从最近的有效 tool_search 结果返回消息位置、对应调用和激活名单。"""
+    results: dict[str, tuple[int, tuple[str, ...]]] = {}
+    for index in range(len(messages) - 1, -1, -1):
+        message = messages[index]
+        if message.get("role") == "tool":
+            call_id = message.get("tool_call_id")
+            content = message.get("content")
+            if isinstance(call_id, str) and isinstance(content, str) and (match := _ACTIVE_TOOLS_RESULT.match(content)):
+                results.setdefault(call_id, (index, tuple(match[1].splitlines())))
+        elif message.get("role") == "assistant" and results:
+            tool_calls = message.get("tool_calls")
+            calls = {}
+            for call in tool_calls if isinstance(tool_calls, list) else ():
+                if not isinstance(call, dict) or not isinstance(call.get("id"), str):
+                    continue
+                function = call.get("function")
+                if isinstance(function, dict) and function.get("name") == "tool_search":
+                    calls[call["id"]] = call
+            for call_id, (result_index, names) in results.items():
+                if call_id in calls:
+                    return ToolSearchResult(result_index, calls[call_id], names)
+            results.clear()
+    return None
 
 
 def _tokens(text: str) -> list[str]:
@@ -78,8 +119,8 @@ def build_tool_search(
     async def tool_search(args: ToolSearchArgs) -> str:
         """用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
 
-        已注册的命中工具从下一次模型请求起可直接调用。正在连接的历史工具会标注状态。
-        返回值列出其余命中的工具名称，最多 16 个，可用完整名称继续搜索以精确激活。
+        <active_mcp_tools> 列出本次激活的工具名。已注册的工具从下一次模型请求起可直接调用。
+        正在连接的工具在列表外单独说明。其余命中最多列出 16 个名称，可用完整名称继续搜索以精确激活。
         """
         tools = provider.deferred_mcp_tools
         connecting_names = {
@@ -91,8 +132,7 @@ def build_tool_search(
         }
         searchable_tools = {name: tool for name, tool in tools.items() if tool is not None or name in connecting_names}
         names = ToolSearchIndex(searchable_tools).search(args.query)
-        selected = names[:_MAX_ACTIVE]
-        provider.set_active_mcp_tools(selected)
+        selected = provider.set_active_mcp_tools(names[:_MAX_ACTIVE])
         additional = names[_MAX_ACTIVE:]
 
         def format_match(name: str) -> str:
@@ -100,14 +140,14 @@ def build_tool_search(
             suffix = "（MCP 正在连接）" if name in connecting_names else ""
             return f"- `{name}`{suffix}"
 
-        sections = []
+        sections = ["\n".join(("<active_mcp_tools>", *selected, "</active_mcp_tools>"))]
         pending = [name for name in selected if name in connecting_names]
         if pending:
             sections.append("等待加载的 MCP 工具\n\n" + "\n".join(map(format_match, pending)))
         if additional:
             sections.append("其他匹配的 MCP 工具\n\n" + "\n".join(map(format_match, additional)))
-        if sections:
-            return "\n\n".join(sections)
-        return "没有其他匹配的 MCP 工具。" if names else "没有匹配的 MCP 工具。"
+        if not names:
+            sections.append("没有匹配的 MCP 工具。")
+        return "\n\n".join(sections)
 
     return tool_search

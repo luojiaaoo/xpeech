@@ -15,7 +15,7 @@ from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import LiteralDumper
 from ..utils.ids import validate_session_id
 from .prompt.helper import remove_system_messages
-from .prompt.mcp import read_active_mcp_tools
+from .tools.mcp_search import find_last_tool_search
 
 
 @dataclass(frozen=True)
@@ -25,9 +25,10 @@ class SessionHistory:
 
     @staticmethod
     def parse(messages: list[dict[str, Any]]) -> "SessionHistory":
+        search = find_last_tool_search(messages)
         return SessionHistory(
             messages=remove_system_messages(messages),
-            active_mcp_tools=read_active_mcp_tools(messages),
+            active_mcp_tools=search.active_names if search is not None else (),
         )
 
 

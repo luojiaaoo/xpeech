@@ -39,7 +39,6 @@ class OpenAIProvider:
         self.default_tools: ToolRegistry = {}
         self.deferred_mcp_tools: dict[str, RegisteredTool | None] = {}
         self._active_mcp_tools: tuple[str, ...] = ()
-        self._active_mcp_tools_callbacks: list[Callable[[tuple[str, ...]], None]] = []
         self._support_image = support_image
         self._support_video = support_video
         self._support_json_output = support_json_output
@@ -130,17 +129,10 @@ class OpenAIProvider:
         else:
             self._publish_tool(name, registered)
 
-    def add_active_mcp_tools_changed_callback(self, callback: Callable[[tuple[str, ...]], None]) -> None:
-        """注册回调，在每次设置激活名单时传入完整名单。"""
-        self._active_mcp_tools_callbacks.append(callback)
-
     def set_active_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
-        if not self._active_mcp_tools_callbacks:
-            raise RuntimeError("An active MCP tools callback must be registered before activating MCP tools")
+        """仅激活当前会话延迟目录中仍然存在的工具。"""
         active_names = tuple(name for name in dict.fromkeys(names) if name in self.deferred_mcp_tools)
         self._active_mcp_tools = active_names
-        for callback in tuple(self._active_mcp_tools_callbacks):
-            callback(active_names)
         return active_names
 
     async def _parse_tools(self, funcs: list[Callable[..., Any]]) -> ToolRegistry:
