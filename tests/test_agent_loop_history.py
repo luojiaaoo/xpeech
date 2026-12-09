@@ -82,6 +82,7 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        set_active_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
@@ -279,6 +280,7 @@ async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatc
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        set_active_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
@@ -359,6 +361,7 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.provider = SimpleNamespace(
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        set_active_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
@@ -425,6 +428,7 @@ async def test_request_yaml_retains_new_messages_across_multiple_compressions(tm
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        set_active_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"

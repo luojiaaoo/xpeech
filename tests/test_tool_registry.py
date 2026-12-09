@@ -55,7 +55,7 @@ class FakeProvider:
         self.registered.append(tool.__name__)
         self.function_tools[tool.__name__] = tool
 
-    def register_mcp_tool(self, tool, *, tool_json):
+    def register_mcp_tool(self, tool, *, tool_json, defer_loading=False):
         self.registered.append(tool.__name__)
         self.mcp_tools.append((tool_json, tool))
 

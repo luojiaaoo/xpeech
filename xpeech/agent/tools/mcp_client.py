@@ -1136,9 +1136,7 @@ def get_mcp_status(registrations: Mapping[str, MCPServerRegistration]) -> dict[s
     return {"servers": {name: registration.get_status() for name, registration in registrations.items()}}
 
 
-def build_mcp_status_tool(
-    *, registrations: Mapping[str, MCPServerRegistration], deferred_servers: frozenset[str] = frozenset(),
-):
+def build_mcp_status_tool(*, registrations: Mapping[str, MCPServerRegistration]):
     async def query_mcp_status() -> str:
         """查询 MCP 状态及发现的工具。connecting 表示后台连接中；ready 后默认加载的工具会自动出现在后续模型调用中。
 
@@ -1146,8 +1144,6 @@ def build_mcp_status_tool(
         本工具立即返回，不等待连接；unavailable 表示上次连接失败，下次对话会立即在后台重试。
         """
         snapshot = get_mcp_status(registrations)
-        for name in deferred_servers:
-            snapshot["servers"][name]["defer_loading"] = True
         return json.dumps(snapshot, ensure_ascii=False)
 
     if registrations:
@@ -1159,10 +1155,6 @@ def build_mcp_status_tool(
             f"{inspect.cleandoc(query_mcp_status.__doc__)}\n\n"
             f"当前通道的 MCP 服务及用途：\n{json.dumps(descriptions, ensure_ascii=False)}"
         )
-        if deferred_servers:
-            query_mcp_status.__doc__ += (
-                f"\n延迟加载的服务通过 tool_search 激活工具：{', '.join(sorted(deferred_servers))}。"
-            )
     return query_mcp_status
 
 
@@ -1183,7 +1175,6 @@ def register_mcp_bindings(
         return
     # Keep this callback synchronous: chat must see either none or all of this
     # server's tools, with schemas and callables drawn from the same snapshot.
-    registration_options = {"defer_loading": True} if defer_loading else {}
     for binding in bindings:
         tool_json, tool_func = binding.schema, binding.func
         if any(
@@ -1209,4 +1200,4 @@ def register_mcp_bindings(
                 tool_json,
                 requires_confirmation=confirmation,
             )
-        provider.register_mcp_tool(tool_func, tool_json=tool_json, **registration_options)
+        provider.register_mcp_tool(tool_func, tool_json=tool_json, defer_loading=defer_loading)

@@ -12,6 +12,7 @@ from xpeech.agent.prompt.helper import is_system_message
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tools import mcp_client, registry
+from xpeech.agent.tools.mcp_search import ToolSearchArgs, ToolSearchIndex, build_tool_search
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters
@@ -29,14 +30,21 @@ def completion(*calls):
     return chunks()
 
 
+async def wait_for_discovery():
+    """tool_search 只在已加载的延迟工具中搜索；测试先等发现完成再断言。"""
+    for scope in mcp_client.MCP_CONNECTIONS.values():
+        for item in scope.values():
+            await item.start_tool_discovery()
+    await asyncio.sleep(0)
+
+
 @pytest.mark.asyncio
-async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_selection(
+async def test_deferred_mcp_accumulates_active_tools_and_restores_selection(
     tmp_path, monkeypatch, make_openai_sdk_client,
 ):
     archive_names = [f"mcp_crm_archive_{number:02d}" for number in range(26)]
     connected = set()
     executed = []
-    allow_discovery = asyncio.Event()
 
     class Session:
         def __init__(self, name):
@@ -44,7 +52,6 @@ async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_select
 
         async def list_tools(self):
             if self.name == "crm":
-                await allow_discovery.wait()
                 tools = [{"name": f"archive_{number:02d}", "description": "Archive a customer"} for number in range(26)]
                 tools.append({"name": "export_customers", "description": "导出客户资料"})
             else:
@@ -98,19 +105,15 @@ async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_select
             completion(("search", "tool_search", {"query": "archive"}), ("too-early", archive_names[0], {})),
             completion(("archive", archive_names[0], {}), ("overflow", archive_names[8], {}),
                        ("search-again", "tool_search", {"query": "archive"}),
-                       ("replace", "tool_search", {"query": "导出"})),
+                       ("add-export", "tool_search", {"query": "导出"})),
             completion(),
         ])
+        await wait_for_discovery()
         count_tools = AsyncMock(wraps=agent.provider.chat_count_tool_tokens)
         monkeypatch.setattr(agent.provider, "chat_count_tool_tokens", count_tools)
-        [health] = [item for scope in mcp_client.MCP_CONNECTIONS.values() for item in scope.values()
-                    if item.config.server_name == "health"]
-        await health.start_tool_discovery()
         results = {}
         async for event in agent.run(message):
-            if event["event"] == "tool_call":
-                allow_discovery.set()
-            elif event["event"] == "tool_call_result":
+            if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 results[result["tool_call_id"]] = result
 
@@ -118,11 +121,11 @@ async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_select
         first, second, third = stream.call_args_list
         assert mcp_names(first) == {"mcp_health_ping"}
         assert mcp_names(second) == {"mcp_health_ping", *archive_names[:8]}
-        assert mcp_names(third) == {"mcp_health_ping", "mcp_crm_export_customers"}
-        counted = count_tools.await_args.kwargs["tools"]
-        assert {name for name in counted if name.startswith("mcp_")} == mcp_names(third)
+        # 增量激活：后一次搜索加入导出工具，archive 前 8 个仍在列表里。
+        assert mcp_names(third) == {"mcp_health_ping", *archive_names[:8], "mcp_crm_export_customers"}
+        # 工具计数不再接收参数，已激活的延迟工具直接计入。
+        assert count_tools.await_args.kwargs == {}
         assert set(agent.provider.deferred_mcp_tools) == {*archive_names, "mcp_crm_export_customers"}
-        assert "mcp_crm_export_customers" not in agent.provider.mapping_tool_call_funcs
         markdown = results["search"]["result"]
         assert results["search-again"]["result"] == markdown
         assert markdown.splitlines()[2:] == [f"- `{name}`" for name in archive_names[8:24]]
@@ -130,11 +133,13 @@ async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_select
         assert not results["too-early"]["success"]
         assert not results["overflow"]["success"]
         assert executed == ["archive_00"]
+        # tool_search 激活后，名单立即写入系统提示词。
         reminder = next(message for message in third.kwargs["messages"] if "# 当前已激活" in str(message["content"]))
         assert "- mcp_crm_export_customers\n" in reminder["content"]
         saved = await history.load("alice", message.session_id, channel="crm")
         assert not any(is_system_message(message) for message in saved.messages)
-        assert saved.active_mcp_tools == ("mcp_crm_export_customers",)
+        # 名单随系统提示词落盘，供恢复时读取。
+        assert saved.active_mcp_tools == (*archive_names[:8], "mcp_crm_export_customers")
         assert SessionHistory.parse([{**reminder, "timestamp": 1}]).active_mcp_tools == ()
 
         restored, restored_stream = await make_loop([
@@ -148,7 +153,7 @@ async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_select
         assert [event async for event in restored.run(message)]
         summary_call, restored_call, _ = restored_stream.call_args_list
         assert "tools" not in summary_call.kwargs
-        assert mcp_names(restored_call) == {"mcp_health_ping", "mcp_crm_export_customers"}
+        assert mcp_names(restored_call) == {"mcp_health_ping", *archive_names[:8], "mcp_crm_export_customers"}
         assert reminder in restored_call.kwargs["messages"]
         assert executed[-1] == "export_customers"
 
@@ -157,11 +162,19 @@ async def test_deferred_mcp_changes_model_and_executor_tools_and_restores_select
         assert [event async for event in another_session.run(forged)]
         assert mcp_names(another_stream.call_args) == {"mcp_health_ping"}
 
-        clearing, clearing_stream = await make_loop([completion(("clear", "tool_search", {"query": "nohits"})), completion()])
-        assert [event async for event in clearing.run(message)]
-        assert mcp_names(clearing_stream.call_args) == {"mcp_health_ping"}
+        steady, steady_stream = await make_loop([completion(("clear", "tool_search", {"query": "nohits"})), completion()])
+        steady_results = {}
+        async for event in steady.run(message):
+            if event["event"] == "tool_call_result":
+                result = json.loads(event["context"])
+                steady_results[result["tool_call_id"]] = result
+        # 零命中不改变激活名单。
+        assert steady_results["clear"]["result"] == "没有匹配的 MCP 工具。"
+        assert mcp_names(steady_stream.call_args_list[0]) == {
+            "mcp_health_ping", *archive_names[:8], "mcp_crm_export_customers",
+        }
         saved = await history.load("alice", message.session_id, channel="crm")
-        assert saved.active_mcp_tools == ()
+        assert saved.active_mcp_tools == (*archive_names[:8], "mcp_crm_export_customers")
     finally:
         await mcp_client.close_all_mcp_connections()
 
@@ -188,13 +201,17 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
         await registry.register_tools(
             user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm", not_interactive=True,
         )
-        tools = provider.deferred_mcp_search
-        assert tools is not None
-        assert await tools.search("mcp_crm_find_customer_invoices") == [
+        await wait_for_discovery()
+        assert set(provider.deferred_mcp_tools) == {"mcp_crm_find_customer_invoices", "mcp_crm_find_customer"}
+
+        assert ToolSearchIndex(provider.deferred_mcp_tools).search("mcp_crm_find_customer_invoices") == [
             "mcp_crm_find_customer_invoices", "mcp_crm_find_customer",
         ]
-        assert set(provider.deferred_mcp_tools) == {"mcp_crm_find_customer_invoices", "mcp_crm_find_customer"}
-        with pytest.raises(mcp_client.MCPToolError, match="offline"):
-            await tools.search("nohits")
+
+        tool_search = build_tool_search(provider)
+        assert await tool_search(ToolSearchArgs(query="mcp_crm_find_customer_invoices")) == "没有其他匹配的 MCP 工具。"
+        assert provider.set_active_mcp_tools(()) == ("mcp_crm_find_customer_invoices", "mcp_crm_find_customer")
+        # 服务不可用不报错；零命中只返回提示。
+        assert await tool_search(ToolSearchArgs(query="nohits")) == "没有匹配的 MCP 工具。"
     finally:
         await mcp_client.close_all_mcp_connections()

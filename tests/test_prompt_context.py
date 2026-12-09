@@ -173,6 +173,7 @@ async def test_run_replaces_front_contexts_without_accumulating_versions(tmp_pat
         chat=AsyncMock(side_effect=lambda **_: response("answer")),
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        set_active_mcp_tools=lambda names: tuple(names),
     )
     agent.max_accept_token = 100_000
     agent._input_tokens = agent._output_tokens = agent._model_call_count = 0

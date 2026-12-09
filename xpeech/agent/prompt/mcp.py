@@ -11,7 +11,7 @@ _ACTIVE_LIST = re.compile(
 _INSTRUCTIONS = """# 当前已激活的延迟加载 MCP 工具
 
 下列工具可以直接调用，请按工具定义填写参数。
-需要其他工具时，使用 tool_search 按名称或用途搜索。每次成功搜索会用排名前 8 的命中替换此列表。
+需要其他工具时，使用 tool_search 按名称或用途搜索。每次成功搜索会把排名前 8 的命中加入此列表。
 tool_search 结果中列出的其他函数名可用于后续搜索。"""
 
 
@@ -29,7 +29,7 @@ def read_active_mcp_tools(messages: list[dict[str, Any]]) -> tuple[str, ...]:
     for message in messages:
         match = _match_active_mcp_context(message)
         if match is not None:
-            return tuple(dict.fromkeys(line[2:] for line in match[1].splitlines()))[:8]
+            return tuple(dict.fromkeys(line[2:] for line in match[1].splitlines()))
     return ()
 
 

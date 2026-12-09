@@ -11,7 +11,6 @@ from ..utils.session import create_workspace_templates
 from .loop import AgentLoop
 from .server.schema import InboundMessage
 from .server.session_guard import SessionInbox
-from .tools.mcp_search import build_tool_search
 from .tools.registry import register_tools
 
 
@@ -81,8 +80,6 @@ class AgentRunner:
             channel=self.channel,
             user_organization=self.user_organization,
         )
-        if provider.deferred_mcp_search is not None:
-            provider.register_function_tool(build_tool_search(provider.deferred_mcp_search, agent_loop.active_mcp_tools))
         self._agent_loop = agent_loop
 
     async def run(

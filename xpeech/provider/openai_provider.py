@@ -1,7 +1,7 @@
 import functools
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from fastapi import HTTPException, status
 from openai import AsyncOpenAI
@@ -20,9 +20,6 @@ from .schema import (
     ToolRegistry,
 )
 
-if TYPE_CHECKING:
-    from ..agent.tools.mcp_search import DeferredMCPTools
-
 
 class OpenAIProvider:
     """OpenAI 原生 SDK 的接口封装。"""
@@ -40,7 +37,6 @@ class OpenAIProvider:
         self.parameters = parameters
         self.default_tools: ToolRegistry = {}
         self.deferred_mcp_tools: ToolRegistry = {}
-        self.deferred_mcp_search: DeferredMCPTools | None = None
         self._active_mcp_tools: ToolRegistry = {}
         # 工具名到可执行函数的映射，供 ToolExecutor 初始化；与注册/解析的工具保持同步。
         self.mapping_tool_call_funcs: dict[str, Any] = {}
@@ -132,18 +128,16 @@ class OpenAIProvider:
             self._publish_tool(name, registered)
 
     def set_active_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
-        """Replace the deferred tools in the shared schema and execution registries."""
-        for name, tool in self._active_mcp_tools.items():
-            if self.default_tools.get(name) is tool:
-                del self.default_tools[name]
-                self.mapping_tool_call_funcs.pop(name, None)
-        self._active_mcp_tools.clear()
+        """增量激活延迟加载的 MCP 工具，返回包含输入名称的完整激活名单。
+
+        名称尚未加载完成时保留在名单里，由后续请求继续补激活；
+        已激活的工具从下一次模型请求起可直接调用。
+        """
         for name in names:
             tool = self.deferred_mcp_tools.get(name)
-            if tool is not None and name not in self.default_tools:
-                self._publish_tool(name, tool)
+            if tool is not None:
                 self._active_mcp_tools[name] = tool
-        return tuple(self._active_mcp_tools)
+        return tuple(dict.fromkeys([*names, *self._active_mcp_tools]))
 
     async def _parse_tools(self, funcs: list[Callable[..., Any]]) -> ToolRegistry:
         """解析普通函数工具。"""
@@ -166,7 +160,7 @@ class OpenAIProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        return self.default_tools | parsed_tools
+        return self.default_tools | self._active_mcp_tools | parsed_tools
 
     async def chat_count_tokens(
         self,
@@ -177,11 +171,10 @@ class OpenAIProvider:
         registered_tools = await self._resolve_tools(tools)
         return await token_counter(messages, tools=[tool.tool_json for tool in registered_tools.values()] or None)
 
-    async def chat_count_tool_tokens(self, *, tools: ToolRegistry | None = None) -> dict[str, int]:
-        """分别通过 vLLM 计算已注册的系统工具和 MCP 工具定义。"""
+    async def chat_count_tool_tokens(self) -> dict[str, int]:
+        """分别通过 vLLM 计算系统工具和 MCP 工具定义（含已激活的延迟工具）。"""
         counts = {}
-        default_tools = self.default_tools if tools is None else tools
-        registered_tools = tuple(default_tools.values())
+        registered_tools = (*self.default_tools.values(), *self._active_mcp_tools.values())
         for source in ("system_tools", "mcp_tools"):
             schemas = [tool.tool_json for tool in registered_tools if tool.source == source]
             counts[source] = await token_counter(tools=schemas) if schemas else 0

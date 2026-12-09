@@ -342,7 +342,7 @@ async def test_mcp_only_registers_public_and_matching_servers(
             get_status=lambda: {"status": "ready"},
         )
 
-    def register_mcp_tool(_tool, *, tool_json):
+    def register_mcp_tool(_tool, *, tool_json, defer_loading=False):
         registered.append(tool_json["function"]["name"])
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
