@@ -19,8 +19,8 @@ from .tools.helper import get_tool_model_cls
 TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
 # read_skill 直接返回完整技能正文。
-# tool_search 的候选名称最多 16 个，保留完整的 Markdown 列表。
-TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "tool_search"})
+# activate_defer_mcp_tools 直接返回完整的 JSON 结果。
+TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "activate_defer_mcp_tools"})
 
 
 @dataclass(frozen=True)

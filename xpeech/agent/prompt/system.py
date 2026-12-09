@@ -27,7 +27,7 @@ def _get_guidelines(channel: str) -> str:
                 - Run Python and pip only through `uv`, for example `uv run python script.py` and `uv pip install package`.
 
                 ## Tools / Skills Guidelines
-                - When `tool_search` is available, use it if the task needs a capability from a deferred MCP service and no suitable tool is already callable. The description of `query_unloaded_mcp_servers` lists deferred services and their purposes. Search with the service name and the needed action or business object. Call the matching tool once its definition appears in a later request.
+                - When `activate_defer_mcp_tools` is available, use it if the task needs a capability from a defer MCP service and no suitable tool is already callable. The description of `query_unloaded_mcp_servers` lists defer services and their purposes. Search with the service name and the needed action or business object. Call the matching tool once its definition appears in a later request.
                 - Read a skill's SKILL.md through `read_skill` using its exact catalog name.
                 - Resolve relative paths in a skill's entry instructions from its root directory. Resolve relative links in supporting documents from the containing document's directory. Do not rely on installation-specific absolute paths.
                 - State intent before tool calls, but NEVER predict or claim results before receiving them.

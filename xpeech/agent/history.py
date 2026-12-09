@@ -14,21 +14,12 @@ from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import LiteralDumper
 from ..utils.ids import validate_session_id
 from .prompt.helper import remove_system_messages
-from .tools.mcp_search import find_last_tool_search
 
 
 @dataclass(frozen=True)
 class SessionHistory:
     messages: list[dict[str, Any]] = field(default_factory=list)
-    active_mcp_tools: tuple[str, ...] = ()
-
-    @staticmethod
-    def parse(messages: list[dict[str, Any]]) -> "SessionHistory":
-        search = find_last_tool_search(messages)
-        return SessionHistory(
-            messages=remove_system_messages(messages),
-            active_mcp_tools=search.active_names if search is not None else (),
-        )
+    active_defer_mcp_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -220,10 +211,23 @@ class YamlHistoryRepository:
     @staticmethod
     async def _load_path(path: Path) -> SessionHistory:
         """读取并校验指定历史文件的内容。"""
-        content = yaml.safe_load(await LockedFile(path).read_text()) or []
-        if not isinstance(content, list) or any(not isinstance(message, dict) for message in content):
+        data = yaml.safe_load(await LockedFile(path).read_text())
+        if isinstance(data, dict):
+            context = data.get("context")
+            active_defer_mcp_tools = data.get("active_defer_mcp_tools", [])
+        else:
+            # TODO: 旧版列表格式的会话历史全部迁移后，移除此兼容分支。
+            context = [] if data is None else data
+            active_defer_mcp_tools = []
+        if not isinstance(context, list) or any(not isinstance(message, dict) for message in context):
             raise ValueError(f"Invalid session history format: {path.name}")
-        history = SessionHistory.parse(content)
+        if not isinstance(active_defer_mcp_tools, list) or any(not isinstance(name, str) for name in active_defer_mcp_tools):
+            logger.warning("Invalid active MCP tool names path={}", path.name)
+            active_defer_mcp_tools = []
+        history = SessionHistory(
+            messages=remove_system_messages(context),
+            active_defer_mcp_tools=tuple(active_defer_mcp_tools),
+        )
         logger.info("Session history loaded messages={}", len(history.messages))
         return history
 
@@ -234,11 +238,12 @@ class YamlHistoryRepository:
         history: list[dict[str, Any]],
         *,
         channel: str,
+        active_defer_mcp_tools: tuple[str, ...] = (),
     ) -> None:
-        """原子保存会话的完整历史。"""
+        """原子保存会话上下文和选中的延迟 MCP 工具。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         serialized = yaml.dump(
-            history,
+            {"context": history, "active_defer_mcp_tools": list(active_defer_mcp_tools)},
             Dumper=LiteralDumper,
             default_flow_style=False,
             allow_unicode=True,

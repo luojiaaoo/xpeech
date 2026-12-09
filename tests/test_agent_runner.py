@@ -7,7 +7,7 @@ import pytest
 from xpeech.agent import runner as runner_module
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
-from xpeech.config.settings import ExtraUserInfoConfig, settings
+from xpeech.config.settings import ExtraUserInfoConfig, ToolConfig, settings
 
 
 class FakeProvider:
@@ -40,7 +40,7 @@ def make_config(workspace_base_path: Path):
             support_video=False,
             support_json_output=True,
         ),
-        tool=object(),
+        tool=ToolConfig(),
         extra_user_info=ExtraUserInfoConfig(),
     )
 

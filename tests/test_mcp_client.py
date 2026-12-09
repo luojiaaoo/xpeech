@@ -46,12 +46,28 @@ def test_qualified_tool_names_distinguish_boundaries_and_normalized_names():
         ("sales.ops", "list"),
         ("sales__ops", "list"),
         ("sales_ops", "list"),
+        ("客户CRM", "导出客户"),
+        ("销售CRM", "导出客户"),
         (long_server, long_tool + "a"),
         (long_server, long_tool + "b"),
     ]
     names = [tool_name(server, tool) for server, tool in identities]
     assert len(set(names)) == len(identities)
     assert all(re.fullmatch(r"mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+", name) and len(name) <= 64 for name in names)
+    for (server, _), name in zip(identities, names):
+        assert name.startswith(mcp_client.mcp_tool_name_prefixes(server))
+
+
+@pytest.mark.parametrize("server_name", ["", "  ", "___", "...", "客户服务"])
+def test_rejects_mcp_server_names_that_sanitize_to_empty(tmp_path, server_name):
+    error = "MCP server name cannot be empty after sanitization"
+    with pytest.raises(ValueError, match=error):
+        mcp_client.create_mcp_registration(
+            server_name=server_name, url="https://example.test/mcp", workspace=tmp_path,
+            skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        )
+    with pytest.raises(ValueError, match=error):
+        mcp_client.mcp_tool_name_prefixes(server_name)
 
 
 @pytest.mark.asyncio
@@ -1104,9 +1120,9 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
             "user-2", "demo", config.model_copy(update={"headers": {"X-Test": "other"}}), tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
-        deferred_config = config.model_copy(update={"defer_loading": True})
-        deferred = await mcp_client.get_session_mcp_registration_from_config(
-            "user-2", "demo", deferred_config, tmp_path,
+        defer_config = config.model_copy(update={"defer_loading": True})
+        defer = await mcp_client.get_session_mcp_registration_from_config(
+            "user-2", "demo", defer_config, tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
         changed_workspace = await mcp_client.get_session_mcp_registration_from_config(
@@ -1121,9 +1137,9 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
         server_key = hashlib.sha256(b"demo").hexdigest()
         assert first.config.workspace == tmp_path / "cache" / "mcp" / f"server__{server_key}"
         assert first.config.workspace.is_dir()
-        assert len({id(first), id(changed_config), id(deferred), id(scoped)}) == 4
+        assert len({id(first), id(changed_config), id(defer), id(scoped)}) == 4
         assert not first.defer_loading
-        assert deferred.defer_loading
+        assert defer.defer_loading
         assert scoped.config.workspace == tmp_path
     finally:
         await mcp_client.close_all_mcp_connections()
@@ -1133,7 +1149,7 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
 async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_path):
     config = MCPServerSettings(url="https://example.test/mcp", enabled_tools=["ping"])
     skills_loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
-    server_names = ("crm.ops", "crm_ops", "客户系统")
+    server_names = ("crm.ops", "crm_ops", "CRM客户系统")
 
     try:
         registrations = [
@@ -1147,11 +1163,11 @@ async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_pat
         assert len(roots) == len(server_names)
         assert all(root.is_dir() for root in roots)
 
-        names = [next(iter(registration.configured_tool_names())) for registration in registrations]
+        names = [mcp_client._mcp_tool_name(registration.config.server_name, "ping") for registration in registrations]
         assert len(set(names)) == len(server_names)
         assert names[0].startswith("mcp__crm_ops__ping__")
         assert names[1] == "mcp__crm_ops__ping"
-        assert names[2].startswith("mcp__server__ping__")
+        assert names[2].startswith("mcp__CRM__ping__")
     finally:
         await mcp_client.close_all_mcp_connections()
 

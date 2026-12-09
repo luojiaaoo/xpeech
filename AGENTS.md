@@ -555,7 +555,9 @@ Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥
 OAuth2 用户标识配置使用 `user_id_claim`。
 
 会话历史按用户 ID 编码后的子目录隔离，保存在 `session_history_path` 目录中，文件名固定为
-`channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。普通会话和后台任务执行历史使用相同格式，
+`channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。YAML 顶层的 `context` 保存上下文消息列表，
+`active_defer_mcp_tools` 保存当前会话选中的延迟 MCP 工具名，恢复时直接读取名单。模型请求只启用名单内当前已注册的延迟工具。
+普通会话和后台任务执行历史使用相同格式，
 不保存执行类型。后台任务每次执行时生成 UUIDv7 格式的 `session_id`，保存历史时直接复用此 ID；
 执行时间以文件修改时间为准。旧版包含 `type` 字段的历史文件不做兼容。
 `llm.max_history_days` 控制历史文件的保留天数。加载历史时会清理超过保留天数未更新的文件，
@@ -793,11 +795,11 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 ## MCP 工具
 
-外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
+外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
-服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `tool_search` 按名称和说明做 BM25 搜索并激活。每次搜索以前 8 个命中替换激活名单，从下一次模型请求起，名单内已注册的延迟工具可以调用。搜索只覆盖已就绪的延迟 MCP 服务中已注册的工具。返回值的 `<active_mcp_tools>` 内每行只放一个已激活的工具名，零命中返回空块。标签外另列其余最多 16 个候选名称，以及本次跳过的、正在连接的延迟 MCP 服务名称。恢复会话时从最近一次有效的 `tool_search` 结果读取工具名单，每次模型请求只启用其中已注册的延迟工具。上下文压缩保留最近一次有效搜索的调用和结果。默认加载的工具持续可用。
+服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `activate_defer_mcp_tools` 按名称和说明做 BM25 搜索并激活。每次搜索以前 8 个命中替换激活名单，从下一次模型请求起，名单内已注册的延迟工具可以调用。搜索只覆盖已就绪的延迟 MCP 服务中已注册的工具。返回值为 JSON 对象，`activated_tools` 列出本次激活的工具名，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出本次跳过的、正在连接的延迟 MCP 服务名。三个字段始终返回，没有条目时为空数组。恢复会话时读取 YAML 的 `active_defer_mcp_tools`，旧版列表格式从空名单开始。每次模型请求只启用名单内已注册的延迟工具。上下文压缩按普通历史处理工具搜索记录。默认加载的工具持续可用。
 
 Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道尚未就绪或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出一个 MCP 的配置名称、描述、状态和是否延迟加载。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
 
@@ -866,7 +868,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
-- `defer_loading`：为 `true` 时，工具经 `tool_search` 命中后才向模型发送完整定义，默认 `false`。
+- `defer_loading`：为 `true` 时，工具经 `activate_defer_mcp_tools` 命中后才向模型发送完整定义，默认 `false`。
 - `execution_request_tools`：需要用户确认的 MCP 原始工具名或通配模式，默认 `[]`；`["*"]` 表示所有已启用工具都需要确认。例如 `["write_*", "delete_*"]`。
 - `execution_request_tool_prompts`：工具名或通配模式到判断提示词的字典，默认 `{}`。仅对 `execution_request_tools` 命中的工具生效；匹配提示词后由模型填写 `request_user_confirmation` 决定是否询问，未匹配时每次都询问。多个 key 匹配时，使用配置顺序中的第一个。
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。

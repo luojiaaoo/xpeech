@@ -45,7 +45,7 @@ class TestYamlHistoryRepository:
             f"channel=feishu&session_id={session_id}.yaml"
             for session_id in session_ids
         ]
-        assert {yaml.safe_load(path.read_text(encoding="utf-8"))[0]["content"] for path in paths} == {
+        assert {yaml.safe_load(path.read_text(encoding="utf-8"))["context"][0]["content"] for path in paths} == {
             "run a",
             "run b",
         }
@@ -76,7 +76,31 @@ class TestYamlHistoryRepository:
         saved = yaml.safe_load(
             history_path(tmp_path, "session", "web", SESSION_IDS[0]).read_text(encoding="utf-8")
         )
-        assert saved == history
+        assert saved == {"context": history, "active_defer_mcp_tools": []}
+
+    @pytest.mark.asyncio
+    async def test_tool_selection_comes_from_yaml_attribute(self, tmp_path: Path):
+        repository = YamlHistoryRepository(tmp_path)
+        path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
+        tool_name = "mcp__crm__export"
+        legacy_messages = [
+            {"role": "assistant", "tool_calls": [{"id": "search", "function": {"name": "tool_search"}}]},
+            {"role": "tool", "tool_call_id": "search", "content": f"<active_defer_mcp_tools>\n{tool_name}\n</active_defer_mcp_tools>"},
+        ]
+        path.parent.mkdir()
+        path.write_text(yaml.safe_dump(legacy_messages), encoding="utf-8")
+        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory(legacy_messages)
+
+        selected = ("mcp__crm__import", "mcp__crm__find")
+        await repository.save("alice", SESSION_IDS[0], legacy_messages, channel="web", active_defer_mcp_tools=selected)
+        assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
+            "context": legacy_messages, "active_defer_mcp_tools": list(selected),
+        }
+        assert len(await repository.list_sessions("alice")) == 1
+        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory(legacy_messages, selected)
+
+        path.write_text(yaml.safe_dump({"context": legacy_messages, "active_defer_mcp_tools": [False]}), encoding="utf-8")
+        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory(legacy_messages)
 
     @pytest.mark.asyncio
     async def test_load_filters_system_prompts_from_existing_files(self, tmp_path: Path):

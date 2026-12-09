@@ -58,19 +58,26 @@ async def test_context_commands_continue_with_trailing_prompt(
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
-        add_active_mcp_tools_changed_callback=lambda callback: None,
-        set_active_mcp_tools=Mock(),
+        active_mcp_tool_names=(),
+        set_active_defer_mcp_tools=Mock(),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
     agent_loop.user_organization = "公司/研发/平台"
     old_prompt = {"role": "user", "content": "old context"}
-    search_call = {"id": "search", "type": "function", "function": {"name": "tool_search", "arguments": "{}"}}
-    old_history = SessionHistory.parse([
+    search_call = {
+        "id": "search",
+        "type": "function",
+        "function": {"name": "activate_defer_mcp_tools", "arguments": "{}"},
+    }
+    old_history = SessionHistory(messages=[
         old_prompt,
         {"role": "assistant", "content": "", "tool_calls": [search_call]},
-        {"role": "tool", "tool_call_id": "search", "content": "<active_mcp_tools>\nmcp__crm__export\n</active_mcp_tools>"},
-    ])
+        {
+            "role": "tool", "tool_call_id": "search",
+            "content": '{"activated_tools": ["mcp__crm__export"], "other_matches": [], "connecting_servers": []}',
+        },
+    ], active_defer_mcp_tools=("mcp__crm__export",))
     load_results = [old_history, SessionHistory()] if consolidates_memory else [SessionHistory()]
     agent_loop.history = SimpleNamespace(
         load=AsyncMock(side_effect=load_results),
@@ -110,12 +117,11 @@ async def test_context_commands_continue_with_trailing_prompt(
     if consolidates_memory:
         assert agent_loop.history.load.await_count == 2
         memory_chat.assert_awaited_once()
-        assert old_history.active_mcp_tools == ("mcp__crm__export",)
         assert memory_chat.await_args.kwargs["messages"][2:-1] == old_history.messages
     else:
         agent_loop.history.load.assert_awaited_once_with("session-1", "chat-1", channel="test")
         memory_chat.assert_not_awaited()
-    agent_loop.provider.set_active_mcp_tools.assert_called_once_with(())
+    agent_loop.provider.set_active_defer_mcp_tools.assert_called_once_with(())
 
     model_messages = agent_loop.chat.await_args.kwargs["messages"]
     assert [item["role"] for item in model_messages] == ["system", "user"]

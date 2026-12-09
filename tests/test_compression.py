@@ -72,7 +72,7 @@ class TestMessageUtils:
 class TestConversationCompressor:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("target_tokens", [20, 200])
-    async def test_can_discard_deferred_tool_search_when_compressing(self, target_tokens):
+    async def test_compression_treats_mcp_activation_as_normal_history(self, target_tokens):
         async def count_tokens(*, messages):
             return sum(len(message["content"]) for message in messages)
 
@@ -85,21 +85,24 @@ class TestConversationCompressor:
         messages = [
             old,
             {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "search", "function": {"name": "tool_search"}},
+                {"id": "search", "function": {"name": "activate_defer_mcp_tools"}},
             ]},
-            {"role": "tool", "tool_call_id": "search", "content": "<active_mcp_tools>\nmcp__crm__export\n</active_mcp_tools>"},
+            {
+                "role": "tool", "tool_call_id": "search",
+                "content": '{"activated_tools": ["mcp__crm__export"], "other_matches": [], "connecting_servers": []}',
+            },
             recent,
         ]
 
-        compressed = await compressor.compress(messages, preserve_deferred_tools=False)
+        compressed = await compressor.compress(messages)
 
         if target_tokens == 20:
             chat.assert_awaited_once()
-            assert chat.await_args.kwargs["messages"][1:-1] == [old]
+            assert chat.await_args.kwargs["messages"][1:-1] == messages[:-1]
             assert compressed == [{"role": "assistant", "content": "summary"}, recent]
         else:
             chat.assert_not_awaited()
-            assert compressed == [old, recent]
+            assert compressed == messages
 
     @pytest.mark.asyncio
     async def test_days_strategy_takes_priority_over_turn_limit(self):

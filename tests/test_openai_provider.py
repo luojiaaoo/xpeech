@@ -232,7 +232,7 @@ async def test_mcp_tools_keep_schema_and_callable(make_openai_sdk_client, defer_
     result = provider.register_mcp_tool(mcp_tool, tool_json=tool_json, defer_loading=defer_loading)
 
     assert result is None
-    tools = provider.deferred_mcp_tools if defer_loading else provider.default_tools
+    tools = provider.total_defer_mcp_tools if defer_loading else provider.default_tools
     registered_tool = tools["mcp_tool"]
     assert registered_tool.func.__wrapped__ is mcp_tool
     assert registered_tool.tool_json is tool_json

@@ -16,7 +16,7 @@ import json
 import platform
 import re
 import shutil
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -29,9 +29,9 @@ import httpx
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from ...config.settings import MCPServerSettings, settings
+from ...config.settings import MCPServerSettings, ToolConfig, settings
 from ...utils.command_template import execute_command_template
-from ...utils.filter_expr import parse_filter
+from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filter
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
 from ..skills.skill import SkillsLoader
@@ -81,11 +81,25 @@ def _sanitize_name(name: str) -> str:
     return _SANITIZE_RE.sub("_", re.sub(r"[^a-zA-Z0-9_-]", "_", name)).strip("_")
 
 
+def _sanitize_server_name(server_name: str) -> str:
+    name = _sanitize_name(server_name)
+    if not name:
+        raise ValueError("MCP server name cannot be empty after sanitization")
+    return name
+
+
+def mcp_tool_name_prefixes(server_name: str) -> tuple[str, str]:
+    """返回该服务工具名中的普通前缀和截短后的前缀。"""
+    server = _sanitize_server_name(server_name)
+    shortened = server[:(_MAX_TOOL_NAME_LENGTH - _HASH_LENGTH - 2) // 2].rstrip("_")
+    return f"mcp__{server}__", f"mcp__{shortened}__"
+
+
 def _mcp_tool_name(server_name: str, tool_name: str) -> str:
-    server = _sanitize_name(server_name) or "server"
+    prefix, shortened_prefix = mcp_tool_name_prefixes(server_name)
     tool = _sanitize_name(tool_name) or "tool"
-    name = f"mcp__{server}__{tool}"
-    if (server, tool) == (server_name, tool_name) and len(name) <= _MAX_TOOL_NAME_LENGTH:
+    name = prefix + tool
+    if prefix == f"mcp__{server_name}__" and tool == tool_name and len(name) <= _MAX_TOOL_NAME_LENGTH:
         return name
 
     # Hash the raw pair when normalization or truncation loses information.
@@ -94,11 +108,15 @@ def _mcp_tool_name(server_name: str, tool_name: str) -> str:
     suffix = f"__{digest}"
     max_name_length = _MAX_TOOL_NAME_LENGTH - len(suffix)
     if len(name) > max_name_length:
-        server = server[:max_name_length // 2].rstrip("_")
-        prefix = f"mcp__{server}__"
-        tool = tool[:max_name_length - len(prefix)].rstrip("_")
-        name = prefix + tool
+        tool = tool[:max_name_length - len(shortened_prefix)].rstrip("_")
+        name = shortened_prefix + tool
     return name + suffix
+
+
+def iter_visible_mcp_servers(config: ToolConfig, context: FilterContext) -> Iterator[tuple[str, MCPServerSettings]]:
+    for server_name, server_config in config.mcp_servers.items():
+        if filter_allows_access(server_config.filter, context):
+            yield server_name, server_config
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -394,8 +412,7 @@ class MCPServerConfig:
     description: str = ""
 
     def __post_init__(self) -> None:
-        if not self.server_name.strip():
-            raise ValueError("MCP server name cannot be empty")
+        _sanitize_server_name(self.server_name)
         if not self.command and not self.url:
             raise ValueError("MCP server must define either command or url")
         if self.command and self.url:
@@ -477,14 +494,6 @@ class MCPServerRegistration:
             discover(), name=f"mcp-{self.config.server_name}-discovery"
         )
         return self._discovery_task
-
-    def configured_tool_names(self) -> dict[str, str]:
-        """为配置中明确列出的工具返回包装名到原始名的映射。"""
-        return {
-            _mcp_tool_name(self.config.server_name, name): name
-            for name in self.config.enabled_tools
-            if not any(char in name for char in "*?[")
-        }
 
     def get_status(self) -> dict[str, Any]:
         """Read connection/discovery state without performing MCP I/O."""
@@ -1182,13 +1191,13 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
         unavailable 表示上次连接失败，disconnected 表示未连接。
         """
         lines = []
-        for name, purpose, status, deferred in unloaded_services():
-            lines.append(f"- {name} | {purpose} | 状态 {status} | 延迟加载 {'是' if deferred else '否'}")
+        for name, purpose, status, defer in unloaded_services():
+            lines.append(f"- {name} | {purpose} | 状态 {status} | 延迟加载 {'是' if defer else '否'}")
         return "\n".join(lines) or "当前没有未加载的 MCP 服务。"
 
     services = "\n".join(
-        f"- {name} | {purpose}" + (" | 延迟加载" if deferred else "")
-        for name, purpose, _, deferred in unloaded_services()
+        f"- {name} | {purpose}" + (" | 延迟加载" if defer else "")
+        for name, purpose, _, defer in unloaded_services()
     )
     if services:
         query_unloaded_mcp_servers.__doc__ = (
@@ -1207,6 +1216,12 @@ def register_mcp_bindings(
     execution_request_tool_prompts: Mapping[str, str] | None,
     not_interactive: bool,
 ) -> None:
+    if not task.done() or task.cancelled():
+        return
+    bindings = task.result()
+    if registration.get_status()["status"] != "ready":
+        return
+
     def confirmation_for(tool_name: str) -> ExecutionConfirmationParam | None:
         """按原始工具名匹配执行确认规则。"""
         if not any(fnmatchcase(tool_name, pattern) for pattern in execution_request_tools):
@@ -1220,20 +1235,6 @@ def register_mcp_bindings(
         )
         return ExecutionConfirmationParam(prompt=prompt)
 
-    if not task.done():
-        if registration.defer_loading:
-            for name, original_name in registration.configured_tool_names().items():
-                confirmation = confirmation_for(original_name)
-                if not_interactive and confirmation is not None and confirmation.prompt is None:
-                    continue
-                provider.deferred_mcp_tools.setdefault(name, None)
-        return
-
-    if task.cancelled():
-        return
-    bindings = task.result()
-    if registration.get_status()["status"] != "ready":
-        return
     # Keep this callback synchronous: chat must see either none or all of this
     # server's tools, with schemas and callables drawn from the same snapshot.
     for binding in bindings:

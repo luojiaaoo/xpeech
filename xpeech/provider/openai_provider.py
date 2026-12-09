@@ -37,8 +37,8 @@ class OpenAIProvider:
         self.default_model = default_model
         self.parameters = parameters
         self.default_tools: ToolRegistry = {}
-        self.deferred_mcp_tools: dict[str, RegisteredTool | None] = {}
-        self._active_mcp_tools: tuple[str, ...] = ()
+        self.total_defer_mcp_tools: ToolRegistry = {}
+        self._active_defer_mcp_tools: tuple[str, ...] = ()
         self._support_image = support_image
         self._support_video = support_video
         self._support_json_output = support_json_output
@@ -70,8 +70,13 @@ class OpenAIProvider:
 
     @property
     def active_mcp_tool_names(self) -> tuple[str, ...]:
+        """返回当前激活名单，包括暂未注册的延迟工具。"""
+        return self._active_defer_mcp_tools
+
+    @property
+    def loaded_active_mcp_tool_names(self) -> tuple[str, ...]:
         """按激活顺序返回已注册的延迟工具名。"""
-        return tuple(name for name in self._active_mcp_tools if self.deferred_mcp_tools.get(name) is not None)
+        return tuple(name for name in self._active_defer_mcp_tools if name in self.total_defer_mcp_tools)
 
     def _build_function_tool(
         self,
@@ -125,14 +130,14 @@ class OpenAIProvider:
         registered = RegisteredTool(func=tool.func, tool_json=tool.tool_json, source="mcp_tools")
         name = func_.__name__
         if defer_loading:
-            self.deferred_mcp_tools[name] = registered
+            self.total_defer_mcp_tools[name] = registered
         else:
             self._publish_tool(name, registered)
 
-    def set_active_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
+    def set_active_defer_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
         """记录搜索或历史选中的工具名，返回其中已注册的工具名。"""
-        self._active_mcp_tools = tuple(dict.fromkeys(names))
-        return self.active_mcp_tool_names
+        self._active_defer_mcp_tools = tuple(dict.fromkeys(names))
+        return self.loaded_active_mcp_tool_names
 
     async def _parse_tools(self, funcs: list[Callable[..., Any]]) -> ToolRegistry:
         """解析普通函数工具。"""
@@ -155,12 +160,12 @@ class OpenAIProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        active_mcp_tools: ToolRegistry = {}
-        for name in self._active_mcp_tools:
-            tool = self.deferred_mcp_tools.get(name)
+        active_defer_mcp_tools: ToolRegistry = {}
+        for name in self._active_defer_mcp_tools:
+            tool = self.total_defer_mcp_tools.get(name)
             if tool is not None:
-                active_mcp_tools[name] = tool
-        return self.default_tools | active_mcp_tools | parsed_tools
+                active_defer_mcp_tools[name] = tool
+        return self.default_tools | active_defer_mcp_tools | parsed_tools
 
     async def chat_count_tokens(
         self,
