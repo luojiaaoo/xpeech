@@ -142,11 +142,12 @@ async def register_tools(
             not_interactive=not_interactive,
             defer_loading=server_config.defer_loading,
         )
-        if task.done():
-            register_bindings(task)
-        else:
+        register_bindings(task)
+        if not task.done():
             task.add_done_callback(register_bindings)
 
-    # 延迟加载的 MCP 工具经 tool_search 在已加载的定义中搜索并增量激活。
-    if any(config.mcp_servers[name].defer_loading for name in registrations):
-        provider.register_function_tool(build_tool_search(provider))
+    deferred_registrations = [
+        registration for name, registration in registrations.items() if config.mcp_servers[name].defer_loading
+    ]
+    if deferred_registrations:
+        provider.register_function_tool(build_tool_search(provider, registrations=deferred_registrations))

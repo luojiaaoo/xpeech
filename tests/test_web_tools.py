@@ -277,8 +277,12 @@ async def test_baidu_library_swallowed_error_and_empty_result_count_as_success(t
         raise OSError("offline")
 
     monkeypatch.setattr(baidusearch.session, "get", offline)
-    executor = ToolExecutor(tmp_path, 10000, {"baidu_search": web.baidu_search})
-    result = await executor.execute_one(ToolCallRequest(id="baidu-empty", name="baidu_search", arguments={"query": "test"}), channel="web_client")
+    executor = ToolExecutor(tmp_path, 10000)
+    result = await executor.execute_one(
+        ToolCallRequest(id="baidu-empty", name="baidu_search", arguments={"query": "test"}),
+        tool_call_funcs={"baidu_search": web.baidu_search},
+        channel="web_client",
+    )
     assert result.succeeded is True
     assert "未找到" in result.value
 
@@ -307,11 +311,13 @@ async def test_search_error_is_reported_as_failed_execution(tmp_path, monkeypatc
     monkeypatch.setattr(web, "_baidu_search", fail)
     mock_http(fail)
     name = f"{engine}_search"
-    executor = ToolExecutor(tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={name: getattr(web, name)})
+    executor = ToolExecutor(tmp_path, max_result_chars=10_000)
     results = [
         result
         async for result in executor.execute(
-            [ToolCallRequest(id="search-1", name=name, arguments={"query": "test"})], channel="web_client",
+            [ToolCallRequest(id="search-1", name=name, arguments={"query": "test"})],
+            tool_call_funcs={name: getattr(web, name)},
+            channel="web_client",
         )
     ]
     assert not results[0].succeeded

@@ -65,7 +65,7 @@ def response(content):
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
 
 @pytest.mark.asyncio
@@ -173,6 +173,7 @@ async def test_run_replaces_front_contexts_without_accumulating_versions(tmp_pat
         chat=AsyncMock(side_effect=lambda **_: response("answer")),
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        add_active_mcp_tools_changed_callback=lambda callback: None,
         set_active_mcp_tools=lambda names: tuple(names),
     )
     agent.max_accept_token = 100_000

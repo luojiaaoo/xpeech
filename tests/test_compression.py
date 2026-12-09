@@ -15,7 +15,7 @@ def make_response(content: str) -> LLMResponse:
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
 
 @pytest.fixture(autouse=True)

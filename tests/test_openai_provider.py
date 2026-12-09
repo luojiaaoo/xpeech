@@ -9,6 +9,7 @@ import pytest
 from fastapi import HTTPException
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
+from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, RegisteredTool, ToolCallChunk, ToolCallRequest
 from xpeech.utils.helper import token_counter
@@ -170,10 +171,11 @@ async def test_removal_options_apply_only_to_chat(options, expected_names, make_
     count = await provider.chat_count_tokens(messages=messages, tools=tools)
     await provider.chat(messages=messages, tools=tools)
     full_tools = captured_kwargs["tools"]
-    await provider.chat(**request)
+    response = await provider.chat(**request)
 
     actual_tools = captured_kwargs.get("tools")
     assert [tool["function"]["name"] for tool in actual_tools or []] == expected_names
+    assert list(response.tool_call_funcs) == expected_names
     assert count == await token_counter(messages, tools=full_tools)
     if expected_names:
         assert count > await token_counter(messages)
@@ -215,7 +217,8 @@ async def test_registered_tools_keep_schema_and_callable(make_openai_sdk_client)
 
 
 @pytest.mark.asyncio
-async def test_mcp_tools_keep_schema_and_callable(make_openai_sdk_client):
+@pytest.mark.parametrize("defer_loading", [False, True])
+async def test_mcp_tools_keep_schema_and_callable(make_openai_sdk_client, defer_loading):
     async def mcp_tool() -> str:
         return "ok"
 
@@ -226,12 +229,14 @@ async def test_mcp_tools_keep_schema_and_callable(make_openai_sdk_client):
         parameters=LLMParameters(),
     )
 
-    result = provider.register_mcp_tool(mcp_tool, tool_json=tool_json)
+    result = provider.register_mcp_tool(mcp_tool, tool_json=tool_json, defer_loading=defer_loading)
 
     assert result is None
-    assert provider.default_tools["mcp_tool"].func.__wrapped__ is mcp_tool
-    assert provider.default_tools["mcp_tool"].tool_json is tool_json
-    assert await provider.default_tools["mcp_tool"].func() == "ok"
+    tools = provider.deferred_mcp_tools if defer_loading else provider.default_tools
+    registered_tool = tools["mcp_tool"]
+    assert registered_tool.func.__wrapped__ is mcp_tool
+    assert registered_tool.tool_json is tool_json
+    assert await registered_tool.func() == "ok"
 
 
 @pytest.mark.asyncio
@@ -267,21 +272,54 @@ async def test_chat_uses_all_registered_tools(make_openai_sdk_client):
     provider.register_function_tool(interactive_tool)
     provider.register_function_tool(regular_tool)
 
-    await provider.chat(
+    response = await provider.chat(
         messages=[{"role": "user", "content": "hello"}],
     )
 
     assert captured_kwargs is not None
     assert [tool["function"]["name"] for tool in captured_kwargs["tools"]] == ["interactive_tool", "regular_tool"]
-    assert set(provider.mapping_tool_call_funcs) == {"interactive_tool", "regular_tool"}
+    assert response.tool_call_funcs == {name: tool.func for name, tool in provider.default_tools.items()}
     assert set(provider.default_tools) == {"interactive_tool", "regular_tool"}
 
-    await provider.chat(messages=[{"role": "user", "content": "hello"}])
+    response = await provider.chat(messages=[{"role": "user", "content": "hello"}])
 
     assert [tool["function"]["name"] for tool in captured_kwargs["tools"]] == [
         "interactive_tool", "regular_tool"
     ]
-    assert set(provider.mapping_tool_call_funcs) == {"interactive_tool", "regular_tool"}
+    assert response.tool_call_funcs == {name: tool.func for name, tool in provider.default_tools.items()}
+
+
+@pytest.mark.asyncio
+async def test_concurrent_responses_execute_their_own_tools(tmp_path, monkeypatch, make_openai_sdk_client):
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    executor = ToolExecutor(workspace=tmp_path, max_result_chars=1000)
+    streams_started = asyncio.Barrier(2)
+
+    async def upstream():
+        await streams_started.wait()
+        yield stream_chunk(finish_reason="stop")
+
+    monkeypatch.setattr(provider._stream_client, "create", lambda **_: upstream())
+
+    def make_tool(result):
+        async def search() -> str:
+            """Run the request's search."""
+            return result
+
+        return search
+
+    async def run_request(result):
+        response = await provider.chat(messages=[], tools=[make_tool(result)], remove_default_tools=True)
+        await response.flush()
+        execution = await executor.execute_one(
+            ToolCallRequest(id=result, name="search", arguments={}),
+            tool_call_funcs=response.tool_call_funcs,
+        )
+        assert execution.succeeded
+        return execution.value
+
+    results = await asyncio.wait_for(asyncio.gather(run_request("first"), run_request("second")), timeout=1)
+    assert results == ["first", "second"]
 
 
 @pytest.mark.asyncio
@@ -325,7 +363,7 @@ async def test_parse_response_streams_text_and_assembles_tool_calls(make_openai_
         default_model="test",
         parameters=LLMParameters(),
     )
-    response = provider._parse_response(upstream())
+    response = provider._parse_response(upstream(), tool_call_funcs={})
     assert response.finish_reason is None
 
     chunks = [chunk async for chunk in response.iter_mix_chunks]

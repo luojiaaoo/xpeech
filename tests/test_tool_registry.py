@@ -88,14 +88,18 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
         provider=provider, workspace=workspace, config=config,
     )
     executor = ToolExecutor(
-        workspace=workspace, max_result_chars=config.max_result_chars, mapping_tool_call_funcs=provider.function_tools,
+        workspace=workspace, max_result_chars=config.max_result_chars
     )
     schema = as_tool(provider.function_tools["read_skill"])["function"]["parameters"]
     assert set(schema["properties"]) == {"name"}
     assert schema["required"] == ["name"]
 
     async def read_skill(**arguments):
-        return await executor.execute_one(ToolCallRequest(id="skill", name="read_skill", arguments=arguments), channel="web_client")
+        return await executor.execute_one(
+            ToolCallRequest(id="skill", name="read_skill", arguments=arguments),
+            tool_call_funcs=provider.function_tools,
+            channel="web_client",
+        )
 
     result = await read_skill(name="custom")
     assert result.succeeded
@@ -114,14 +118,14 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     ):
         reference = await executor.execute_one(ToolCallRequest(
             id="reference", name="read_file", arguments={"path": str(path)},
-        ), channel="web_client")
+        ), tool_call_funcs=provider.function_tools, channel="web_client")
         assert reference.succeeded
         assert instructions in reference.value
 
     write = await executor.execute_one(ToolCallRequest(
         id="write-reference", name="write_file",
         arguments={"path": str(parent_dir / "child-folder" / "SKILL.md"), "content": "changed"},
-    ), channel="web_client")
+    ), tool_call_funcs=provider.function_tools, channel="web_client")
     assert not write.succeeded
     assert "Built-in skills are read-only" in write.value
 
@@ -305,13 +309,13 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
     [result] = [
         result
         async for result in ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=provider.function_tools,
+            workspace=tmp_path, max_result_chars=10_000
         ).execute(
             [
                 ToolCallRequest(
                     id="1", name="shell", arguments={"command": command, "execution_description": "测试检查"}
                 )
-            ], channel="web_client",
+            ], tool_call_funcs=provider.function_tools, channel="web_client",
         )
     ]
     process.communicate.assert_awaited_once_with(command.encode())
@@ -430,9 +434,11 @@ async def test_registers_supported_default_and_mcp_tools(
     [result] = [
         result
         async for result in ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=provider.function_tools,
+            workspace=tmp_path, max_result_chars=10_000
         ).execute(
-            [ToolCallRequest(id="shell-1", name="shell", arguments={"execution_description": "测试"})], channel="web_client",
+            [ToolCallRequest(id="shell-1", name="shell", arguments={"execution_description": "测试"})],
+            tool_call_funcs=provider.function_tools,
+            channel="web_client",
         )
     ]
     if not_interactive:
@@ -465,10 +471,12 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
     assert properties["text"]["type"] == "string"
 
     executor = ToolExecutor(
-        workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=provider.function_tools,
+        workspace=tmp_path, max_result_chars=10_000
     )
     result = await executor.execute_one(
-        ToolCallRequest(id="fragment-1", name="fragment", arguments={"text": "这段文本不会被回显"}), channel="web_client",
+        ToolCallRequest(id="fragment-1", name="fragment", arguments={"text": "这段文本不会被回显"}),
+        tool_call_funcs=provider.function_tools,
+        channel="web_client",
     )
     assert result.succeeded
     assert result.value == ""
@@ -547,13 +555,12 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()},
             ).execute(
                 [
                     ToolCallRequest(id="1", name="mcp_alpha_echo", arguments={"text": "hello", "extra": 1}),
                     ToolCallRequest(id="2", name="mcp_alpha_ping", arguments={}),
                     ToolCallRequest(id="3", name="mcp_beta_echo", arguments={"text": "world", "style": None}),
-                ], channel="web_client",
+                ], tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()}, channel="web_client",
             )
         ]
 
@@ -673,9 +680,10 @@ async def test_mcp_confirmation_selection_at_registration(
                 async for result in ToolExecutor(
                     workspace=tmp_path,
                     max_result_chars=10_000,
-                    mapping_tool_call_funcs={tool_name: tools[tool_name].func},
                 ).execute(
-                    [ToolCallRequest(id="1", name=tool_name, arguments=arguments)], channel="web_client",
+                    [ToolCallRequest(id="1", name=tool_name, arguments=arguments)],
+                    tool_call_funcs={tool_name: tools[tool_name].func},
+                    channel="web_client",
                 )
             ]
             if needs_confirmation:
@@ -764,8 +772,12 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
         if request_user_confirmation is not None:
             arguments["request_user_confirmation"] = request_user_confirmation
         result = await ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={tool.__name__: tool},
-        ).execute_one(ToolCallRequest(id="prompt", name=tool.__name__, arguments=arguments), channel="web_client")
+            workspace=tmp_path, max_result_chars=10_000
+        ).execute_one(
+            ToolCallRequest(id="prompt", name=tool.__name__, arguments=arguments),
+            tool_call_funcs={tool.__name__: tool},
+            channel="web_client",
+        )
         if request_user_confirmation:
             session.call_tool.assert_not_awaited()
             if not_interactive:
@@ -879,8 +891,12 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         await asyncio.wait_for(fast.start_tool_discovery(), timeout=1)
 
         [result] = [result async for result in ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=providers[0].function_tools,
-        ).execute([ToolCallRequest(id="status", name="query_mcp_status", arguments={})], channel="web_client")]
+            workspace=tmp_path, max_result_chars=10_000
+        ).execute(
+            [ToolCallRequest(id="status", name="query_mcp_status", arguments={})],
+            tool_call_funcs=providers[0].function_tools,
+            channel="web_client",
+        )]
         assert result.succeeded
         status = json.loads(result.value)["servers"]
         assert set(status) == {"slow", "fast"}
@@ -1016,8 +1032,8 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
     chats_scheduled_mid_registration = []
     register_mcp_tool = provider.register_mcp_tool
 
-    def register_and_schedule_chat(tool, *, tool_json):
-        register_mcp_tool(tool, tool_json=tool_json)
+    def register_and_schedule_chat(tool, *, tool_json, defer_loading):
+        register_mcp_tool(tool, tool_json=tool_json, defer_loading=defer_loading)
         if tool.__name__ == "mcp_demo_echo":
             # Schedule chat after the first insertion; it must only run once
             # the synchronous registration callback has published both tools.
@@ -1025,12 +1041,12 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
 
     monkeypatch.setattr(provider, "register_mcp_tool", register_and_schedule_chat)
     config = ToolConfig.model_validate({"mcpServers": {
-        "demo": {"command": "demo", "description": "查询模型评测、对比模型能力和成本"},
+        "demo": {"url": "https://example.test/mcp", "description": "查询模型评测、对比模型能力和成本"},
     }})
     try:
         await registry.register_tools(channel="web_client", user_id="next-model-call", provider=provider, workspace=tmp_path, config=config)
         first = await provider.chat(messages=[])
-        assert "query_mcp_status" in provider.mapping_tool_call_funcs
+        assert "query_mcp_status" in first.tool_call_funcs
         status_schema = next(
             tool for tool in completion.call_args.kwargs["tools"]
             if tool["function"]["name"] == "query_mcp_status"
@@ -1038,7 +1054,7 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
         assert "demo" in status_schema["function"]["description"]
         assert "查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
         assert "是否需要等待" in status_schema["function"]["description"]
-        assert "mcp_demo_echo" not in provider.mapping_tool_call_funcs
+        assert "mcp_demo_echo" not in first.tool_call_funcs
         assert "mcp_demo_echo" not in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
         assert [chunk async for chunk in first.iter_mix_chunks] == []
 
@@ -1047,14 +1063,23 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
         await asyncio.wait_for(registration.start_tool_discovery(), timeout=1)
         assert len(chats_scheduled_mid_registration) == 1
         [concurrent] = await asyncio.gather(*chats_scheduled_mid_registration)
-        assert {"mcp_demo_echo", "mcp_demo_ping"} <= provider.mapping_tool_call_funcs.keys()
+        assert {"mcp_demo_echo", "mcp_demo_ping"} <= concurrent.tool_call_funcs.keys()
         assert {"mcp_demo_echo", "mcp_demo_ping"} <= {
             tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]
         }
         assert [chunk async for chunk in concurrent.iter_mix_chunks] == []
         second = await provider.chat(messages=[])
-        assert "mcp_demo_echo" in provider.mapping_tool_call_funcs
+        assert "mcp_demo_echo" in second.tool_call_funcs
         assert "mcp_demo_echo" in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
         assert [chunk async for chunk in second.iter_mix_chunks] == []
+
+        executor = ToolExecutor(workspace=tmp_path, max_result_chars=1000)
+        assert provider.default_tools["mcp_demo_echo"].func is second.tool_call_funcs["mcp_demo_echo"]
+        result = await executor.execute_one(
+            ToolCallRequest(id="late", name="mcp_demo_echo", arguments={}),
+            tool_call_funcs=first.tool_call_funcs,
+        )
+        assert not result.succeeded
+        assert "Tool is not registered for this request" in result.value
     finally:
         await mcp_client.close_all_mcp_connections()

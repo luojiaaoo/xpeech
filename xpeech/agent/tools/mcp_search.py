@@ -1,12 +1,12 @@
-"""在已加载的延迟 MCP 工具中搜索并增量激活。"""
-
 import math
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from .mcp_client import MCPServerRegistration
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _HAN_CHARACTER = re.compile(r"([㐀-䶿一-鿿\U00020000-\U000323af])")
@@ -35,9 +35,11 @@ class ToolSearchIndex:
             # The registered name includes the server, while the original name may
             # preserve separators or words dropped when shortening the identifier.
             name_tokens = Counter(_tokens(name.removeprefix("mcp_")))
-            name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
+            if tool is not None:
+                name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
             counts = Counter({term: frequency * _NAME_WEIGHT for term, frequency in name_tokens.items()})
-            counts.update(_tokens(tool.tool_json["function"].get("description") or ""))
+            if tool is not None:
+                counts.update(_tokens(tool.tool_json["function"].get("description") or ""))
             lengths[name] = counts.total()
             for term, frequency in counts.items():
                 self._postings.setdefault(term, []).append((name, frequency))
@@ -68,18 +70,44 @@ class ToolSearchArgs(BaseModel):
     query: str = Field(pattern=r"\S", description="工具名称、动作或业务对象的关键词。")
 
 
-def build_tool_search(provider: Any) -> Callable[[ToolSearchArgs], Awaitable[str]]:
+def build_tool_search(
+    provider: Any,
+    *,
+    registrations: Sequence[MCPServerRegistration] = (),
+) -> Callable[[ToolSearchArgs], Awaitable[str]]:
     async def tool_search(args: ToolSearchArgs) -> str:
-        """搜索延迟加载的 MCP 工具并激活，每次最多激活前 8 个。
+        """用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
 
-        激活的工具从下一次模型请求起可直接调用，并加入系统提示词中的激活列表。
+        已注册的命中工具从下一次模型请求起可直接调用。正在连接的历史工具会标注状态。
         返回值列出其余命中的工具名称，最多 16 个，可用完整名称继续搜索以精确激活。
         """
-        names = ToolSearchIndex(provider.deferred_mcp_tools).search(args.query)
-        provider.set_active_mcp_tools(names[:_MAX_ACTIVE])
+        tools = provider.deferred_mcp_tools
+        connecting_names = {
+            name
+            for registration in registrations
+            if registration.get_status()["status"] == "connecting"
+            for name in registration.configured_tool_names()
+            if name in tools and tools[name] is None
+        }
+        searchable_tools = {name: tool for name, tool in tools.items() if tool is not None or name in connecting_names}
+        names = ToolSearchIndex(searchable_tools).search(args.query)
+        selected = names[:_MAX_ACTIVE]
+        provider.set_active_mcp_tools(selected)
         additional = names[_MAX_ACTIVE:]
+
+        def format_match(name: str) -> str:
+            """格式化命中项，并标记正在连接的工具。"""
+            suffix = "（MCP 正在连接）" if name in connecting_names else ""
+            return f"- `{name}`{suffix}"
+
+        sections = []
+        pending = [name for name in selected if name in connecting_names]
+        if pending:
+            sections.append("等待加载的 MCP 工具\n\n" + "\n".join(map(format_match, pending)))
         if additional:
-            return "其他匹配的 MCP 工具\n\n" + "\n".join(f"- `{name}`" for name in additional)
+            sections.append("其他匹配的 MCP 工具\n\n" + "\n".join(map(format_match, additional)))
+        if sections:
+            return "\n\n".join(sections)
         return "没有其他匹配的 MCP 工具。" if names else "没有匹配的 MCP 工具。"
 
     return tool_search

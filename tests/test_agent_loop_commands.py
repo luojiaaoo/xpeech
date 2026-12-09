@@ -22,7 +22,7 @@ def make_response(content: str) -> LLMResponse:
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
 
 @pytest.mark.asyncio
@@ -57,6 +57,7 @@ async def test_context_commands_continue_with_trailing_prompt(
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
+        add_active_mcp_tools_changed_callback=lambda callback: None,
         set_active_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path

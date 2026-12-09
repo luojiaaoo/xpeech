@@ -18,13 +18,14 @@ from xpeech.agent.record import (
     create_db_and_tables,
 )
 from xpeech.agent.server.schema import InboundMessage, InputText
-from xpeech.provider.schema import LLMResponse, ToolCallChunk, ToolCallRequest
+from xpeech.provider.schema import LLMResponse, ToolCallChunk, ToolCallRequest, ToolFunc
 from xpeech.utils.database import get_async_database_engine
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
 
 def make_response(
+    tool_call_funcs: dict[str, ToolFunc],
     content: str | None = None,
     tool_calls: list[ToolCallRequest] | None = None,
     usage=None,
@@ -45,6 +46,7 @@ def make_response(
 
     response = LLMResponse(
         iter_mix_chunks=chunks(),
+        tool_call_funcs=tool_call_funcs,
     )
     response.usage.update(usage or {})
     return response
@@ -149,6 +151,7 @@ async def test_chat_warns_when_provider_does_not_return_token_usage(monkeypatch)
     class Provider:
         async def chat(self, **_kwargs):
             return make_response(
+                tool_call_funcs={},
                 content="answer",
                 usage={"prompt_tokens": 0, "completion_tokens": None, "total_tokens": None},
             )
@@ -202,9 +205,11 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
             make_response(
                 content="working",
                 tool_calls=[tool_call],
+                tool_call_funcs={"fake_tool": fake_tool},
                 usage=usages[0],
             ),
             make_response(
+                tool_call_funcs={},
                 content="final answer",
                 usage=usages[1],
             ),
@@ -215,11 +220,17 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
         default_context_token = 100_000
         default_model = "test"
 
+        def __init__(self):
+            self.deferred_mcp_tools = {}
+
         async def chat(self, **_kwargs):
             return next(responses)
 
         async def chat_count_tool_tokens(self, **_kwargs):
             return {"system_tools": 0, "mcp_tools": 0}
+
+        def add_active_mcp_tools_changed_callback(self, callback):
+            pass
 
         def set_active_mcp_tools(self, names):
             return tuple(names)
@@ -246,7 +257,6 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
         provider=Provider(),
         workspace=tmp_path / "workspace",
         channel="crm",
-        mapping_tool_call_funcs={"fake_tool": fake_tool},
     )
     agent_loop.history = YamlHistoryRepository(tmp_path / "history")
     engine = get_async_database_engine()

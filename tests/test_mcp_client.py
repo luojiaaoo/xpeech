@@ -56,8 +56,12 @@ async def test_mcp_failures_reach_executor_as_failed_results(tmp_path, monkeypat
         return await registration.call_tool("echo", {})
 
     try:
-        executor = ToolExecutor(tmp_path, 10000, {"call_mcp": call_mcp})
-        result = await executor.execute_one(ToolCallRequest(id="mcp-error", name="call_mcp", arguments={}), channel="web_client")
+        executor = ToolExecutor(tmp_path, 10000)
+        result = await executor.execute_one(
+            ToolCallRequest(id="mcp-error", name="call_mcp", arguments={}),
+            tool_call_funcs={"call_mcp": call_mcp},
+            channel="web_client",
+        )
         assert result.succeeded is False
         assert result.call.id == "mcp-error"
         assert expected in result.value

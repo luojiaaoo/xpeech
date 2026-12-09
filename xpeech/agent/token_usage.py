@@ -8,6 +8,7 @@ from ..provider.openai_provider import OpenAIProvider
 from ..utils.helper import token_counter
 from .helper import strip_internal_message_metadata
 from .prompt.helper import remove_system_messages
+from .prompt.mcp import is_active_mcp_context
 
 
 def format_token_count(value: int) -> str:
@@ -40,6 +41,9 @@ class TokenUsage:
             "系统工具": tool_tokens["system_tools"],
             "MCP 工具": tool_tokens["mcp_tools"],
         }
+        mcp_context = next((message for message in messages if is_active_mcp_context(message)), None)
+        if mcp_context is not None:
+            components["用户上下文"] = components.get("用户上下文", 0) + await token_counter([mcp_context])
         total = sum(components.values())
         limit = self.compression_threshold
         ratio = min(1, total / limit)

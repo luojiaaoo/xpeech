@@ -576,11 +576,12 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
         for call_id, command in [("failed", "aaaa"), ("succeeded", "echo aaaa")]
     ]
     agent = AgentLoop.__new__(AgentLoop)
-    agent.tool_executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={"shell": shell})
+    agent.tool_executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
     results = {}
 
     async def events(*_args, **_kwargs):
-        async for event in agent.tool_call(SimpleNamespace(tool_calls=calls, content=""), [], 0, "alice", "session", "Alice", channel="test"):
+        response = SimpleNamespace(tool_calls=calls, content="", tool_call_funcs={"shell": shell})
+        async for event in agent.tool_call(response, [], 0, "alice", "session", "Alice", channel="test"):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 results[result["tool_call_id"]] = result["success"]

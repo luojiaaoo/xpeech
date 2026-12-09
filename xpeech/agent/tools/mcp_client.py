@@ -466,6 +466,14 @@ class MCPServerRegistration:
         )
         return self._discovery_task
 
+    def configured_tool_names(self) -> dict[str, str]:
+        """为配置中明确列出的工具返回包装名到原始名的映射。"""
+        return {
+            _mcp_tool_name(self.config.server_name, name): name
+            for name in self.config.enabled_tools
+            if not any(char in name for char in "*?[")
+        }
+
     def get_status(self) -> dict[str, Any]:
         """Read connection/discovery state without performing MCP I/O."""
         task = self._discovery_task
@@ -1168,6 +1176,28 @@ def register_mcp_bindings(
     not_interactive: bool,
     defer_loading: bool = False,
 ) -> None:
+    def confirmation_for(tool_name: str) -> ExecutionConfirmationParam | None:
+        """按原始工具名匹配执行确认规则。"""
+        if not any(fnmatchcase(tool_name, pattern) for pattern in execution_request_tools):
+            return None
+        prompt = next(
+            (
+                prompt for pattern, prompt in (execution_request_tool_prompts or {}).items()
+                if fnmatchcase(tool_name, pattern)
+            ),
+            None,
+        )
+        return ExecutionConfirmationParam(prompt=prompt)
+
+    if not task.done():
+        if defer_loading:
+            for name, original_name in registration.configured_tool_names().items():
+                confirmation = confirmation_for(original_name)
+                if not_interactive and confirmation is not None and confirmation.prompt is None:
+                    continue
+                provider.deferred_mcp_tools.setdefault(name, None)
+        return
+
     if task.cancelled():
         return
     bindings = task.result()
@@ -1177,20 +1207,10 @@ def register_mcp_bindings(
     # server's tools, with schemas and callables drawn from the same snapshot.
     for binding in bindings:
         tool_json, tool_func = binding.schema, binding.func
-        if any(
-            fnmatchcase(tool_func.mcp_original_name, pattern)
-            for pattern in execution_request_tools
-        ):
-            prompt = next(
-                (
-                    prompt for pattern, prompt in (execution_request_tool_prompts or {}).items()
-                    if fnmatchcase(tool_func.mcp_original_name, pattern)
-                ),
-                None,
-            )
-            if not_interactive and prompt is None:
+        confirmation = confirmation_for(tool_func.mcp_original_name)
+        if confirmation is not None:
+            if not_interactive and confirmation.prompt is None:
                 continue
-            confirmation = ExecutionConfirmationParam(prompt=prompt)
             tool_func = build_execution_request_tool(
                 tool_func,
                 requires_confirmation=confirmation,

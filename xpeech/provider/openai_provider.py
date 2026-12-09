@@ -17,6 +17,7 @@ from .schema import (
     RegisteredTool,
     StreamChunk,
     ToolCallChunk,
+    ToolFunc,
     ToolRegistry,
 )
 
@@ -36,10 +37,9 @@ class OpenAIProvider:
         self.default_model = default_model
         self.parameters = parameters
         self.default_tools: ToolRegistry = {}
-        self.deferred_mcp_tools: ToolRegistry = {}
-        self._active_mcp_tools: ToolRegistry = {}
-        # 工具名到可执行函数的映射，供 ToolExecutor 初始化；与注册/解析的工具保持同步。
-        self.mapping_tool_call_funcs: dict[str, Any] = {}
+        self.deferred_mcp_tools: dict[str, RegisteredTool | None] = {}
+        self._active_mcp_tools: tuple[str, ...] = ()
+        self._active_mcp_tools_callbacks: list[Callable[[tuple[str, ...]], None]] = []
         self._support_image = support_image
         self._support_video = support_video
         self._support_json_output = support_json_output
@@ -69,6 +69,11 @@ class OpenAIProvider:
 
         return self._support_json_output
 
+    @property
+    def active_mcp_tool_names(self) -> tuple[str, ...]:
+        """按激活顺序返回工具名，包含仍在加载的工具。"""
+        return self._active_mcp_tools
+
     def _build_function_tool(
         self,
         func_: Callable[[type[BaseModel] | None], str | list | InteractionRequest],
@@ -97,10 +102,8 @@ class OpenAIProvider:
         )
 
     def _publish_tool(self, name: str, tool: RegisteredTool) -> None:
-        """登记工具定义，并同步可执行函数映射。"""
-
+        """登记默认工具定义。"""
         self.default_tools[name] = tool
-        self.mapping_tool_call_funcs[name] = tool.func
 
     def register_function_tool(
         self,
@@ -127,17 +130,18 @@ class OpenAIProvider:
         else:
             self._publish_tool(name, registered)
 
-    def set_active_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
-        """增量激活延迟加载的 MCP 工具，返回包含输入名称的完整激活名单。
+    def add_active_mcp_tools_changed_callback(self, callback: Callable[[tuple[str, ...]], None]) -> None:
+        """注册回调，在每次设置激活名单时传入完整名单。"""
+        self._active_mcp_tools_callbacks.append(callback)
 
-        名称尚未加载完成时保留在名单里，由后续请求继续补激活；
-        已激活的工具从下一次模型请求起可直接调用。
-        """
-        for name in names:
-            tool = self.deferred_mcp_tools.get(name)
-            if tool is not None:
-                self._active_mcp_tools[name] = tool
-        return tuple(dict.fromkeys([*names, *self._active_mcp_tools]))
+    def set_active_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
+        if not self._active_mcp_tools_callbacks:
+            raise RuntimeError("An active MCP tools callback must be registered before activating MCP tools")
+        active_names = tuple(name for name in dict.fromkeys(names) if name in self.deferred_mcp_tools)
+        self._active_mcp_tools = active_names
+        for callback in tuple(self._active_mcp_tools_callbacks):
+            callback(active_names)
+        return active_names
 
     async def _parse_tools(self, funcs: list[Callable[..., Any]]) -> ToolRegistry:
         """解析普通函数工具。"""
@@ -160,7 +164,12 @@ class OpenAIProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        return self.default_tools | self._active_mcp_tools | parsed_tools
+        active_mcp_tools: ToolRegistry = {}
+        for name in self._active_mcp_tools:
+            tool = self.deferred_mcp_tools.get(name)
+            if tool is not None:
+                active_mcp_tools[name] = tool
+        return self.default_tools | active_mcp_tools | parsed_tools
 
     async def chat_count_tokens(
         self,
@@ -174,7 +183,7 @@ class OpenAIProvider:
     async def chat_count_tool_tokens(self) -> dict[str, int]:
         """分别通过 vLLM 计算系统工具和 MCP 工具定义（含已激活的延迟工具）。"""
         counts = {}
-        registered_tools = (*self.default_tools.values(), *self._active_mcp_tools.values())
+        registered_tools = (await self._resolve_tools()).values()
         for source in ("system_tools", "mcp_tools"):
             schemas = [tool.tool_json for tool in registered_tools if tool.source == source]
             counts[source] = await token_counter(tools=schemas) if schemas else 0
@@ -201,8 +210,7 @@ class OpenAIProvider:
             tools, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
         )
         tool_jsons = [tool.tool_json for tool in registered_tools.values()]
-        # 本次请求传入的内置函数也需要登记到可执行函数映射。
-        self.mapping_tool_call_funcs.update({tool_name: tool.func for tool_name, tool in registered_tools.items()})
+        tool_call_funcs = {name: tool.func for name, tool in registered_tools.items()}
 
         # 参数构建
         extra_body = {
@@ -233,11 +241,12 @@ class OpenAIProvider:
             completion_kwargs["tool_choice"] = "auto"
         response = self._stream_client.create(**completion_kwargs)
 
-        return self._parse_response(response)
+        return self._parse_response(response, tool_call_funcs=tool_call_funcs)
 
     def _parse_response(
         self,
         response: AsyncGenerator[Any, None],
+        tool_call_funcs: dict[str, ToolFunc],
     ) -> LLMResponse:
         """将 OpenAI 的流式响应解析为统一的混合内容流。"""
         response_holder: dict[str, LLMResponse] = {}
@@ -288,6 +297,7 @@ class OpenAIProvider:
 
         parsed_response = LLMResponse(
             iter_mix_chunks=iter_mix_chunks(),
+            tool_call_funcs=tool_call_funcs,
         )
         response_holder["response"] = parsed_response
         return parsed_response

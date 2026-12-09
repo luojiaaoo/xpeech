@@ -795,9 +795,9 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
-启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始；恢复已有激活列表时，对应工具在发现完成后自动补激活。
+启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
-服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `tool_search` 在已加载的延迟 MCP 工具中按名称和说明做 BM25 搜索并激活。每次最多把前 8 个命中增量激活，从下一次模型请求起可直接调用；其余命中最多 16 个名称以 Markdown 列表返回，可用完整名称继续搜索以精确激活。零命中不改变已有激活名单。激活名单在 tool_search 激活后立即写入前置 `user` 消息中的 `<active_mcp_tools>` 系统提示词，随会话历史保存；恢复会话时从该消息读取名单，尚未加载完成的工具在发现后自动补激活。默认加载的工具持续可用。
+服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `tool_search` 按名称和说明做 BM25 搜索并激活。每次搜索以前 8 个命中替换激活名单，零命中时清空。从下一次模型请求起，只有名单内已注册的延迟工具可以调用。其余命中最多 16 个名称以 Markdown 列表返回，可用完整名称继续搜索以精确激活。最新激活名单立即写入前置 `user` 消息中的 `<active_mcp_tools>` 系统提示词，随会话历史保存；清空时移除该消息。恢复会话时按当前会话的延迟工具目录筛选历史名单。`enabled_tools` 中明确列出的工具名会在连接期间进入目录，搜索命中时标注「MCP 正在连接」，发现后可以调用。通配模式匹配的工具名在发现后进入目录。默认加载的工具持续可用。
 
 Agent 可调用无参数的 `query_mcp_status` 工具，立即查询当前通道允许访问的 MCP 状态。返回的 `servers` 按配置名称列出 `description`、`status`（`connecting`、`ready`、`unavailable`、`disconnected`）、`transport`、`tool_count`、`tools` 和 `error`。`error` 仅包含异常类型；查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
 

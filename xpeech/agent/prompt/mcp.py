@@ -10,8 +10,8 @@ _ACTIVE_LIST = re.compile(
 )
 _INSTRUCTIONS = """# 当前已激活的延迟加载 MCP 工具
 
-下列工具可以直接调用，请按工具定义填写参数。
-需要其他工具时，使用 tool_search 按名称或用途搜索。每次成功搜索会把排名前 8 的命中加入此列表。
+下列工具已选中，当前请求提供相应工具定义后即可调用，请按工具定义填写参数。
+需要其他工具时，使用 tool_search 按名称或用途搜索。每次搜索以排名前 8 的命中替换此列表，零命中时清空。
 tool_search 结果中列出的其他函数名可用于后续搜索。"""
 
 
@@ -33,16 +33,12 @@ def read_active_mcp_tools(messages: list[dict[str, Any]]) -> tuple[str, ...]:
     return ()
 
 
-def update_active_mcp_context(messages: list[dict[str, Any]], names: tuple[str, ...]) -> dict[str, Any]:
+def update_active_mcp_context(messages: list[dict[str, Any]], names: tuple[str, ...]) -> None:
+    messages[:] = [message for message in messages if not is_active_mcp_context(message)]
+    if not names:
+        return
+
     tools = "".join(f"- {name}\n" for name in names)
     context = build_system_reminder(f"{_INSTRUCTIONS}\n\n<active_mcp_tools>\n{tools}</active_mcp_tools>")
-    for index, message in enumerate(messages):
-        if is_active_mcp_context(message):
-            messages[index] = context
-            break
-        if not is_system_message(message):
-            messages.insert(index, context)
-            break
-    else:
-        messages.append(context)
-    return context
+    index = next((index for index, message in enumerate(messages) if not is_system_message(message)), len(messages))
+    messages.insert(index, context)
