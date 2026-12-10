@@ -560,7 +560,7 @@ async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_whe
 
 
 @pytest.mark.asyncio
-async def test_brief_mode_consumes_thinking_and_combines_tool_calls(monkeypatch):
+async def test_brief_mode_consumes_thinking_and_sends_one_card_per_tool_call(monkeypatch):
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
     bridge.delivery.channel_send = AsyncMock()
@@ -586,38 +586,42 @@ async def test_brief_mode_consumes_thinking_and_combines_tool_calls(monkeypatch)
             ("two", "read_file", {}),
             ("three", "another_tool", {}),
         ])
+        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "three", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "write", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "two", "result": ""})
-        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "three", "result": ""})
         yield ChatEvent(event=ChatEventType.COMMAND, context="done")
 
     first_entry = 'shell · {"command":"`echo` **text** [link](example) <&>"}'
     argument_prefix = '{"content":"<svg>'
     preview = argument_prefix + "图" * (159 - len(argument_prefix)) + "…"
-    summary = f"{first_entry}\nwrite_file · {preview}\nread_file · {{}}\nanother…"
+    expected_entries = [first_entry, f"write_file · {preview}", "read_file · {}", "another_tool · {}"]
     monkeypatch.setattr(conversation_module, "iter_chat_events", events)
     monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "BRIEF_TOOL_LIST_MAX_CHARS", len(summary))
     await bridge.consume([message()])
 
     channel = bridge.channel
-    assert channel.create_card_instance.await_count == 1
-    panel = channel.create_card_instance.await_args.args[0]["body"]["elements"][0]
-    assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
-    assert panel["header"]["title"]["content"] == "> 调用工具中..."
-    assert panel["elements"] == [{
-        "tag": "div", "element_id": "main", "text": {"tag": "plain_text", "content": first_entry},
-    }]
-    channel.update_card_element_content.assert_not_awaited()
-    channel.patch_card_element.assert_any_await(
-        "card-0", "main", {"text": {"tag": "plain_text", "content": summary}}, sequence=3,
-    )
-    assert [
-        call.args[2]["header"]["title"]["content"]
-        for call in channel.patch_card_element.await_args_list if call.args[1] == "panel"
-    ] == [
-        "> 完成工具调用", "> 调用工具中...", "> 完成工具调用",
+    assert channel.create_card_instance.await_count == len(expected_entries)
+    for creation, entry in zip(channel.create_card_instance.await_args_list, expected_entries, strict=True):
+        [panel] = creation.args[0]["body"]["elements"]
+        assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
+        assert panel["header"]["title"]["content"] == "> 调用工具中..."
+        assert panel["elements"] == [{
+            "tag": "div", "element_id": "main", "text": {"tag": "plain_text", "content": entry},
+        }]
+    card_ids = ["card-0", "card-1", "card-2", "card-3"]
+    assert [send.args for send in channel.send_card_by_reference.await_args_list] == [
+        ("chat", card_id) for card_id in card_ids
     ]
-    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=5)
+    channel.update_card_element_content.assert_not_awaited()
+    updates = channel.patch_card_element.await_args_list
+    assert [update.args[:2] for update in updates] == [(card_id, "panel") for card_id in (
+        "card-0", "card-3", "card-1", "card-2",
+    )]
+    for update in updates:
+        assert update.args[2]["header"]["title"]["content"] == "> 完成工具调用"
+        assert update.kwargs["sequence"] == 1
+    assert channel.finish_streaming_card.await_count == len(card_ids)
+    for card_id in card_ids:
+        channel.finish_streaming_card.assert_any_await(card_id, sequence=2)
     assert bridge.delivery.channel_send.await_count == 1
     assert bridge.delivery.channel_send.await_args.kwargs["message_type"] == ChatEventType.COMMAND

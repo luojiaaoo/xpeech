@@ -8,7 +8,7 @@ from typing import Literal
 from ..schema import ChatEvent, ChatEventType
 from .delivery import FeishuDelivery
 from .formatting import FeishuEventFormatter
-from .tools import FeishuBriefTools, FeishuTools, ToolProgress
+from .tools import FeishuTools, ToolProgress
 
 
 class FeishuProgress:
@@ -27,7 +27,6 @@ class FeishuProgress:
         self.formatter = formatter
         self.mode = mode
         self.progress = ToolProgress()
-        self.brief_tools = FeishuBriefTools(tools.channel, formatter)
 
     async def send_thinking(self, to: str, event: ChatEvent, user_id: str, sender_name: str) -> None:
         if self.mode == "brief":
@@ -45,16 +44,10 @@ class FeishuProgress:
             )
 
     async def send_tool(self, to: str, event: ChatEvent) -> None:
-        if self.mode == "detailed":
-            if event.event == ChatEventType.TOOL_CALL:
-                await self.tools.finish_tool_progress(self.progress)
-                self.progress = ToolProgress()
-            await self.tools.send_tool_progress(to, event, self.progress)
-            return
-        await self.brief_tools.send_tool_progress(to, event)
+        if event.event == ChatEventType.TOOL_CALL:
+            await self.tools.finish_tool_progress(self.progress)
+            self.progress = ToolProgress()
+        await self.tools.send_tool_progress(to, event, self.progress, brief=self.mode == "brief")
 
     async def finish(self) -> None:
-        if self.mode == "detailed":
-            await self.tools.finish_tool_progress(self.progress)
-        else:
-            await self.brief_tools.finish_tool_progress()
+        await self.tools.finish_tool_progress(self.progress)

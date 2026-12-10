@@ -188,5 +188,5 @@ tool_timeout = 120
 [feishu]
 app_id = "cli_aa8fcbaccae41cba"
 app_secret = "xxxxxxx"
-# detailed：显示思考和每次工具调用详情；brief：隐藏思考并汇总工具名称和参数
+# detailed 显示思考和工具调用详情，brief 隐藏思考并为每次工具调用发送简要卡片
 output_mode = "detailed"
