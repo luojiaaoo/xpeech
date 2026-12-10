@@ -1243,7 +1243,8 @@ def register_mcp_bindings(
     # server's tools, with schemas and callables drawn from the same snapshot.
     for binding in bindings:
         tool_json, tool_func = binding.schema, binding.func
-        confirmation = confirmation_for(tool_func.mcp_original_name)
+        original_name = tool_func.mcp_original_name
+        confirmation = confirmation_for(original_name)
         if confirmation is not None:
             if not_interactive and confirmation.prompt is None:
                 continue
@@ -1252,6 +1253,7 @@ def register_mcp_bindings(
                 requires_confirmation=confirmation,
                 not_interactive=not_interactive,
             )
+            tool_func.mcp_original_name = original_name
             tool_json = execution_request_schema(
                 tool_json,
                 requires_confirmation=confirmation,

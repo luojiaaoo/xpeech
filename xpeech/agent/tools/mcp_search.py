@@ -109,9 +109,6 @@ class ToolSearchIndex:
                 weight = count * (_K1 + 1) / (count + self._length_norm[name])
                 scores[name] += inverse_frequency * weight
 
-        exact = query.strip()
-        if exact in self._length_norm:
-            scores[exact] = math.inf
         return sorted(scores, key=lambda name: (-scores[name], name))[:_MAX_ACTIVE + _MAX_ADDITIONAL]
 
 
@@ -119,9 +116,9 @@ class ActivateDeferMCPToolsArgs(BaseModel):
     query: str = Field(
         pattern=r"\S",
         description=(
-            "在开头使用 query_unloaded_mcp_servers 返回的服务名，可限定服务，再追加工具名或用途关键词，"
-            "例如 `crm export_customers` 或 `crm 导出客户`。"
-            "已知工具的完整注册名时直接填写，例如 `mcp__crm__export_customers`。"
+            "只填 query_unloaded_mcp_servers 返回的服务名可列出该服务的工具。"
+            "在服务名后追加工具名或用途关键词可在该服务内搜索，例如 `crm export_customers` 或 `crm 导出客户`。"
+            "填写完整注册名可精确激活单个工具，例如 `mcp__crm__export_customers`。"
         ),
     )
 
@@ -148,16 +145,21 @@ def build_activate_defer_mcp_tools(
             name for name, registration in servers.items() if registration.get_status()["status"] == "connecting"
         ]
         query = args.query.strip()
-        service_name = query.split(maxsplit=1)[0] if query else ""
         searchable_tools = provider.total_defer_mcp_tools
-        requested_server = service_name if service_name in servers and query not in searchable_tools else None
-        if requested_server is not None:
+        parts = query.split(maxsplit=1)
+        if re.fullmatch(_MCP_TOOL_NAME, query):
+            names = [query] if query in searchable_tools else []
+        elif parts and parts[0] in servers:
+            service_name = parts[0]
             searchable_tools = {
-                name: tool for name, tool in searchable_tools.items() if tool.mcp_server_name == requested_server
+                name: tool for name, tool in searchable_tools.items() if tool.mcp_server_name == service_name
             }
-        names = ToolSearchIndex(searchable_tools).search(query)
-        if not names and requested_server is not None and query == service_name:
-            names = sorted(searchable_tools)[:_MAX_ACTIVE + _MAX_ADDITIONAL]
+            if len(parts) == 1:
+                names = sorted(searchable_tools)[:_MAX_ACTIVE + _MAX_ADDITIONAL]
+            else:
+                names = ToolSearchIndex(searchable_tools).search(parts[1])
+        else:
+            names = ToolSearchIndex(searchable_tools).search(query)
         return _format_activation_result(names[:_MAX_ACTIVE], names[_MAX_ACTIVE:], connecting_servers)
 
     return activate_defer_mcp_tools
