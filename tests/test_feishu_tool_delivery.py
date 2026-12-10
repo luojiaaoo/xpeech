@@ -560,7 +560,7 @@ async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_whe
 
 
 @pytest.mark.asyncio
-async def test_brief_mode_consumes_thinking_and_sends_one_card_per_model_reply(monkeypatch):
+async def test_brief_mode_combines_tool_batches_until_the_next_visible_reply(monkeypatch):
     bridge = bridge_with_channel()
     channel = bridge.channel
     bridge.conversation.output_mode = "brief"
@@ -573,6 +573,12 @@ async def test_brief_mode_consumes_thinking_and_sends_one_card_per_model_reply(m
         yield "private thought"
         consumed.append("end")
 
+    async def send_reply(**kwargs):
+        assert kwargs["message_type"] == ChatEventType.ASSISTANT
+        channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=4)
+
+    bridge.delivery.channel_send.side_effect = send_reply
+
     async def events(*_args, **_kwargs):
         yield ChatEvent(event=ChatEventType.THINKING, context=thinking())
         assert consumed == ["start", "end"]
@@ -582,28 +588,32 @@ async def test_brief_mode_consumes_thinking_and_sends_one_card_per_model_reply(m
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
             "id": "one", "result": "private result",
         })
-        channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=2)
+        channel.patch_card_element.assert_not_awaited()
+        yield ChatEvent(event=ChatEventType.THINKING, context=thinking())
+        assert consumed == ["start", "end", "start", "end"]
+        yield tool_event(ChatEventType.TOOL_CALL, [("one", "write_file", {"content": long_content, "path": "poster.svg"})])
+        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "one", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL, [
-            ("one", "write_file", {"content": long_content, "path": "poster.svg"}),
             ("two", "read_file", {}),
             ("three", "another_tool", {}),
         ])
-        assert channel.create_card_instance.await_count == 2
+        assert channel.create_card_instance.await_count == 1
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "three", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "three", "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "unknown", "result": ""})
-        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "two", "result": ""})
-        assert channel.patch_card_element.await_count == 1
-        assert channel.finish_streaming_card.await_count == 1
-        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "one", "result": "error", "success": False})
+        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "two", "result": "error", "success": False})
         assert channel.patch_card_element.await_count == 2
-        channel.finish_streaming_card.assert_awaited_with("card-1", sequence=2)
-        yield ChatEvent(event=ChatEventType.COMMAND, context="done")
+        channel.finish_streaming_card.assert_not_awaited()
+        yield ChatEvent(event=ChatEventType.ASSISTANT, context="Continuing")
+        yield tool_event(ChatEventType.TOOL_CALL, [("one", "echo", {})])
+        yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "one", "result": "done"})
 
     first_entry = 'shell · {"command":"`echo` **text** [link](example) <&>"}'
     argument_prefix = '{"content":"<svg>'
     preview = argument_prefix + "图" * (159 - len(argument_prefix)) + "…"
-    expected_entries = [first_entry, f"write_file · {preview}\nread_file · {{}}\nanother_tool · {{}}"]
+    expected_entries = [first_entry, "echo · {}"]
+    appended_entry = f"{first_entry}\nwrite_file · {preview}"
+    full_list = f"{appended_entry}\nread_file · {{}}\nanother_tool · {{}}"
     monkeypatch.setattr(conversation_module, "iter_chat_events", events)
     monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     await bridge.consume([message()])
@@ -621,16 +631,18 @@ async def test_brief_mode_consumes_thinking_and_sends_one_card_per_model_reply(m
         ("chat", card_id) for card_id in card_ids
     ]
     channel.update_card_element_content.assert_not_awaited()
-    updates = channel.patch_card_element.await_args_list
-    assert [update.args[:2] for update in updates] == [(card_id, "panel") for card_id in card_ids]
-    for update in updates:
+    first_append, second_append, first_completion, second_completion = channel.patch_card_element.await_args_list
+    for sequence, update, content in [(1, first_append, appended_entry), (2, second_append, full_list)]:
+        assert update.args == ("card-0", "main", {"text": {"tag": "plain_text", "content": content}})
+        assert update.kwargs["sequence"] == sequence
+    for card_id, sequence, update in [("card-0", 3, first_completion), ("card-1", 1, second_completion)]:
+        assert update.args[:2] == (card_id, "panel")
         assert update.args[2]["header"]["title"]["content"] == "> 完成工具调用"
-        assert update.kwargs["sequence"] == 1
+        assert update.kwargs["sequence"] == sequence
     assert channel.finish_streaming_card.await_count == len(card_ids)
-    for card_id in card_ids:
-        channel.finish_streaming_card.assert_any_await(card_id, sequence=2)
-    assert bridge.delivery.channel_send.await_count == 1
-    assert bridge.delivery.channel_send.await_args.kwargs["message_type"] == ChatEventType.COMMAND
+    channel.finish_streaming_card.assert_any_await("card-0", sequence=4)
+    channel.finish_streaming_card.assert_any_await("card-1", sequence=2)
+    bridge.delivery.channel_send.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -638,16 +650,19 @@ async def test_brief_card_stays_incomplete_if_a_truncated_call_has_no_result(mon
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
     monkeypatch.setattr(tools, "BRIEF_TOOL_LIST_MAX_CHARS", len("shell · {}\nr…"))
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def events(*_args, **_kwargs):
-        yield tool_event(ChatEventType.TOOL_CALL, [("one", "shell", {}), ("two", "read_file", {})])
+        yield tool_event(ChatEventType.TOOL_CALL, [("one", "shell", {})])
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"id": "one", "result": ""})
+        yield tool_event(ChatEventType.TOOL_CALL, [("two", "read_file", {})])
 
     monkeypatch.setattr(conversation_module, "iter_chat_events", events)
     await bridge.consume([message()])
 
     channel = bridge.channel
-    [panel] = channel.create_card_instance.await_args.args[0]["body"]["elements"]
-    assert panel["elements"][0]["text"]["content"] == "shell · {}\nr…"
-    channel.patch_card_element.assert_not_awaited()
-    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=1)
+    channel.create_card_instance.assert_awaited_once()
+    channel.patch_card_element.assert_awaited_once_with(
+        "card-0", "main", {"text": {"tag": "plain_text", "content": "shell · {}\nr…"}}, sequence=1,
+    )
+    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=2)

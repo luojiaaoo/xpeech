@@ -188,5 +188,5 @@ tool_timeout = 120
 [feishu]
 app_id = "cli_aa8fcbaccae41cba"
 app_secret = "xxxxxxx"
-# detailed 显示思考和工具调用详情，brief 隐藏思考并按单次模型回复汇总工具调用
+# detailed 显示思考和工具调用详情，brief 隐藏思考并合并两条助手正文之间的工具调用
 output_mode = "detailed"

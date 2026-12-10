@@ -114,6 +114,8 @@ class FeishuConversation:
                 formatted = self.formatter._format_chat_event(event)
                 if formatted:
                     message, iter_content = formatted
+                    if event.event == ChatEventType.ASSISTANT:
+                        await progress.before_assistant_reply()
                     await self.delivery.channel_send(
                         to=chat_id,
                         message=message,

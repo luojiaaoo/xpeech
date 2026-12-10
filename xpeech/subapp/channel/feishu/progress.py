@@ -53,6 +53,10 @@ class FeishuProgress:
             self.progress = ToolProgress()
         await self.tools.send_tool_progress(to, event, self.progress)
 
+    async def before_assistant_reply(self) -> None:
+        if self.mode == "brief":
+            await self.brief_tools.finish_tool_progress()
+
     async def finish(self) -> None:
         if self.mode == "brief":
             await self.brief_tools.finish_tool_progress()
