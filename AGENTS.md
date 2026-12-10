@@ -555,7 +555,7 @@ Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥
 OAuth2 用户标识配置使用 `user_id_claim`。
 
 会话历史按用户 ID 编码后的子目录隔离，保存在 `session_history_path` 目录中，文件名固定为
-`channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。YAML 顶层的 `context` 保存上下文消息列表。
+`channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。YAML 顶层直接保存原始上下文消息列表。
 延迟 MCP 工具的激活名单根据上下文中保留的搜索结果生成。读取时，无法解析或不符合当前格式的 YAML 历史文件会被删除，当前聊天按空会话继续。
 普通会话和后台任务执行历史使用相同格式，
 不保存执行类型。后台任务每次执行时生成 UUIDv7 格式的 `session_id`，保存历史时直接复用此 ID；

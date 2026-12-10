@@ -213,15 +213,14 @@ class YamlHistoryRepository:
         """读取当前格式的历史，并在同一次文件事务中删除无效内容。"""
         async with LockedFile(path).transaction() as file:
             try:
-                data = yaml.safe_load(await file.read_text())
-                context = data["context"] if isinstance(data, dict) and data.keys() == {"context"} else None
-                if not isinstance(context, list) or any(not isinstance(message, dict) for message in context):
+                history = yaml.safe_load(await file.read_text())
+                if not isinstance(history, list) or any(not isinstance(message, dict) for message in history):
                     raise ValueError("Invalid session history format")
             except (yaml.YAMLError, ValueError, RecursionError) as error:
                 await anyio.Path(file.path).unlink(missing_ok=True)
                 logger.warning("Invalid session history content deleted path={}", path.name)
                 raise FileNotFoundError(path) from error
-        messages = remove_system_messages(context)
+        messages = remove_system_messages(history)
         logger.info("Session history loaded messages={}", len(messages))
         return messages
 
@@ -236,7 +235,7 @@ class YamlHistoryRepository:
         """原子保存会话上下文。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         serialized = yaml.dump(
-            {"context": history},
+            history,
             Dumper=LiteralDumper,
             default_flow_style=False,
             allow_unicode=True,

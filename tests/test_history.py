@@ -45,7 +45,7 @@ class TestYamlHistoryRepository:
             f"channel=feishu&session_id={session_id}.yaml"
             for session_id in session_ids
         ]
-        assert {yaml.safe_load(path.read_text(encoding="utf-8"))["context"][0]["content"] for path in paths} == {
+        assert {yaml.safe_load(path.read_text(encoding="utf-8"))[0]["content"] for path in paths} == {
             "run a",
             "run b",
         }
@@ -76,14 +76,14 @@ class TestYamlHistoryRepository:
         saved = yaml.safe_load(
             history_path(tmp_path, "session", "web", SESSION_IDS[0]).read_text(encoding="utf-8")
         )
-        assert saved == {"context": history}
+        assert saved == history
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("content", [
-        pytest.param(b"- role: user\n  content: legacy\n", id="legacy-list"),
+        pytest.param(b"context:\n- role: user\n  content: legacy\n", id="legacy-context"),
         pytest.param(b"context: []\nactive_defer_mcp_tools: []\n", id="legacy-selection"),
-        pytest.param(b"context: [broken", id="invalid-yaml"),
-        pytest.param(b"context: [null]\n", id="invalid-context"),
+        pytest.param(b"[broken", id="invalid-yaml"),
+        pytest.param(b"[null]\n", id="invalid-message"),
         pytest.param(b"\xff", id="invalid-utf8"),
         pytest.param(b"", id="empty-file"),
     ])
@@ -104,7 +104,7 @@ class TestYamlHistoryRepository:
         repository = YamlHistoryRepository(tmp_path)
         path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
         path.parent.mkdir()
-        path.write_text("context: []\ntype: old\n", encoding="utf-8")
+        path.write_text("context: []\n", encoding="utf-8")
 
         with pytest.raises(FileNotFoundError, match="Session history not found"):
             await repository.load_session("alice", SESSION_IDS[0])
@@ -118,13 +118,13 @@ class TestYamlHistoryRepository:
         path.parent.mkdir()
         path.write_text(
             yaml.safe_dump(
-                {"context": [
+                [
                     {"role": "system", "content": "legacy system prompt"},
                     {"role": "user", "content": "hello"},
                     {"role": "system", "content": "another internal prompt"},
                     {"role": "user", "content": "<system-reminder>\nold skills\n</system-reminder>"},
                     {"role": "assistant", "content": "answer"},
-                ]}
+                ]
             ),
             encoding="utf-8",
         )
