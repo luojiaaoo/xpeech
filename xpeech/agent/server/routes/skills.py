@@ -77,13 +77,17 @@ async def list_skills(
         bool,
         Query(description="对应的聊天请求是否会注入飞书用户访问令牌"),
     ] = False,
+    profile: Annotated[
+        str | None,
+        Query(description="对应聊天请求的资源配置名称，供内置 Skill 的过滤表达式匹配"),
+    ] = None,
 ) -> list[SkillInfo]:
     """返回内置技能，以及 JWT 用户可用的 SKILL 列表。"""
     workspace = _user_workspace(user_id)
     user_organization = await settings.organization.resolve_user_organization(user_id)
     try:
         return await SkillsLoader(
-            workspace, channel=auth.channel, user_organization=user_organization,
+            workspace, channel=auth.channel, user_organization=user_organization, profile=profile,
         ).list_skill_info(has_lark_user_access_token=has_lark_user_access_token)
     except PathProtectionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None

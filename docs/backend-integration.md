@@ -79,7 +79,7 @@ secret_key = "replace-with-a-distinct-crm-secret-at-least-32-characters"
 
 `jwt.secret_key` 仅供 backend、飞书任务 API 等内部服务互信。内部 JWT 不带 `kid` 或 `sub`，不能调用本文的聊天、答题、文件、技能接口；`/statistics` 及其子接口、飞书内部任务管理接口也不属于外部通道的权限范围。
 
-通道名就是 JWT header 的 `kid`，由服务端按验签后的 `kid` 读取，接入方不能通过 payload、请求头或元数据覆盖。内置技能与 MCP 支持 `filter` 过滤表达式。省略配置的资源为公共资源，配置了表达式的资源仅在求值为真时可见。表达式支持 `channel("...")` 匹配通道名、`org("...")` 匹配组织前缀、`profile("...")` 匹配本次聊天选择的资源配置名称。
+通道名就是 JWT header 的 `kid`，由服务端按验签后的 `kid` 读取，接入方不能通过 payload、请求头或元数据覆盖。内置技能与 MCP 支持 `filter` 过滤表达式。省略配置的资源为公共资源，配置了表达式的资源仅在求值为真时可见。表达式支持 `channel("...")` 匹配通道名、`org("...")` 匹配组织前缀、`profile("...")` 匹配本次请求传入的资源配置名称。
 
 `org()` 依赖服务端通过 `[organization].command_template` 查询当前已鉴权 `user_id` 的组织字符串，使用 stdout 作为组织值。命令必须包含 `${user_id}` 或 `$user_id`，默认超时 10 秒；JWT 或请求元数据不能覆盖组织。无查询命令、查询失败或空结果时组织视为未知，`org()` 不匹配任何前缀。过滤表达式的完整语法与配置示例见 README。
 
@@ -152,6 +152,10 @@ SSE 一旦建立，不会因 Token 在流中途过期而中断；`/answer_questi
 查询技能列表时，`GET /skills?has_lark_user_access_token=true` 返回注入模式的技能列表，
 其中飞书内置技能为 `lark-skills-token`。省略此布尔参数或传 `false` 时，飞书内置技能为
 `lark-skills` 和 `lark-cli-auth`。列表查询只需携带用户 JWT 和对应的模式参数。
+
+### 2.6 按 profile 查询技能列表（可选）
+
+`GET /skills?profile=sales` 使用 `sales` 匹配内置技能的 `filter` 表达式，同时按当前用户的 JWT 通道和组织求值。查询时可传入与聊天表单相同的 `profile`，也可与 `has_lark_user_access_token` 一起传入。`profile` 区分大小写，省略时 `profile("sales")` 为假。
 
 ---
 

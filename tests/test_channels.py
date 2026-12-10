@@ -106,7 +106,7 @@ def test_custom_channel_rejects_wrong_key(channels):
     assert response.status_code == 401
 
 
-def test_skill_api_filters_using_channel(
+def test_skill_api_filters_using_channel_and_profile(
     channels,
     mock_builtin_skill_dirs, monkeypatch,
     tmp_path,
@@ -119,6 +119,7 @@ def test_skill_api_filters_using_channel(
         ("erp-skill", 'channel("erp")'),
         ("shared", 'channel("crm", "erp")'),
         ("web-skill", 'channel("web_client")'),
+        ("crm-finance", 'channel("crm") and profile("finance")'),
     ]:
         skill_file = tmp_path / "builtin" / name / "SKILL.md"
         skill_file.parent.mkdir(parents=True)
@@ -134,7 +135,7 @@ def test_skill_api_filters_using_channel(
 
     client = TestClient(app)
 
-    def visible_skills(kid, key, **extra_claims):
+    def visible_skills(kid, key, *, params=None, **extra_claims):
         token = jwt.encode(
             {"exp": datetime.now(UTC) + timedelta(seconds=60), "sub": "tag-user", **extra_claims},
             key,
@@ -143,6 +144,7 @@ def test_skill_api_filters_using_channel(
         )
         response = client.get(
             "/skills",
+            params=params,
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 200
@@ -150,10 +152,13 @@ def test_skill_api_filters_using_channel(
 
     # 工作区技能由用户自己放置，不受过滤表达式限制；内置技能仍按渠道过滤。
     all_user_skills = {"user-public", "user-crm", "user-erp"}
-    assert visible_skills(
-        "crm", CRM_KEY, channel="erp"
-    ) == all_user_skills | {"public", "crm-skill", "shared"}
-    assert visible_skills("erp", ERP_KEY) == all_user_skills | {"public", "erp-skill", "shared"}
+    crm_skills = all_user_skills | {"public", "crm-skill", "shared"}
+    assert visible_skills("crm", CRM_KEY, channel="erp", profile="finance") == crm_skills
+    assert visible_skills("crm", CRM_KEY, params={"profile": "Finance"}) == crm_skills
+    assert visible_skills("crm", CRM_KEY, params={"profile": "finance"}) == crm_skills | {"crm-finance"}
+    assert visible_skills("erp", ERP_KEY, params={"profile": "finance"}) == all_user_skills | {
+        "public", "erp-skill", "shared",
+    }
     assert visible_skills(
         "web_client", settings.jwt.channels["web_client"].secret_key, channel="crm"
     ) == all_user_skills | {"public", "web-skill"}
