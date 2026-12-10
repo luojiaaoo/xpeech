@@ -14,6 +14,8 @@ from .config import FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 from .delivery import ensure_send_success
 from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, collapsible_header, plain_text
 
+BRIEF_TOOL_LIST_MAX_CHARS = 3000
+
 
 @dataclass
 class ToolCardProgress:
@@ -22,7 +24,6 @@ class ToolCardProgress:
     sequence: int = 0
     header: dict[str, Any] = field(default_factory=dict)
     success: bool | None = None
-    completed: bool = False
 
 
 @dataclass
@@ -37,9 +38,7 @@ class FeishuTools:
         self.channel = channel
         self.formatter = formatter
 
-    async def send_tool_progress(
-        self, to: str, event: ChatEvent, progress: ToolProgress, *, brief: bool = False,
-    ) -> None:
+    async def send_tool_progress(self, to: str, event: ChatEvent, progress: ToolProgress) -> None:
         """每个工具调用使用独立卡片，按调用 ID 更新结果和标题。"""
         if ChatEventType.TOOL_CALL not in OUTPUT_EVENT_TYPES:
             return
@@ -48,22 +47,12 @@ class FeishuTools:
             for entry in payload:
                 call_id = entry["tool_call_id"]
                 if call_id not in progress.cards:
-                    await self._create_tool_progress(to, entry, progress, brief=brief)
+                    await self._create_tool_progress(to, entry, progress)
             return
 
         call_id = payload["tool_call_id"]
         state = progress.cards.get(call_id)
         if state is None:
-            return
-
-        if brief:
-            if not state.completed:
-                await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
-                state.sequence += 1
-                await self.channel.patch_card_element(
-                    state.card_id, "panel", {"header": collapsible_header("完成工具调用")}, sequence=state.sequence,
-                )
-                state.completed = True
             return
 
         success = payload.get("success")
@@ -96,29 +85,16 @@ class FeishuTools:
         to: str,
         call: dict[str, Any],
         progress: ToolProgress,
-        *,
-        brief: bool,
     ) -> None:
-        state = ToolCardProgress(title=self.formatter._format_tool_title(call, single_line=brief))
+        state = ToolCardProgress(title=self.formatter._format_tool_title(call))
         progress.cards[call["tool_call_id"]] = state
-        if brief:
-            card = {
-                "schema": "2.0",
-                "config": {"streaming_mode": True, "summary": {"content": ""}},
-                "body": {"elements": [{
-                    "tag": "collapsible_panel", "element_id": "panel", "expanded": False,
-                    "header": collapsible_header("调用工具中..."),
-                    "elements": [{"tag": "div", "element_id": "main", "text": plain_text(state.title)}],
-                }]},
-            }
-        else:
-            message, _ = self.formatter._format_chat_event(
-                ChatEvent(event=ChatEventType.TOOL_CALL, context="执行中…"),
-                title=state.title,
-            )
-            card = message["card"]
-            panel = card["body"]["elements"][0]
-            state.header = panel["header"]
+        message, _ = self.formatter._format_chat_event(
+            ChatEvent(event=ChatEventType.TOOL_CALL, context="执行中…"),
+            title=state.title,
+        )
+        card = message["card"]
+        panel = card["body"]["elements"][0]
+        state.header = panel["header"]
         state.card_id = await self.channel.create_card_instance(card)
         send_result = await self.channel.send_card_by_reference(to, state.card_id)
         ensure_send_success(send_result, operation="send tool card")
@@ -142,3 +118,66 @@ class FeishuTools:
                     await self.channel.finish_streaming_card(state.card_id, sequence=state.sequence)
                 except Exception:  # noqa: BLE001 - 继续关闭其余工具卡片。
                     logger.exception("Failed to finish Feishu tool card card_id={}", state.card_id)
+
+
+class FeishuBriefTools:
+    """为单次模型回复的工具调用维护一张折叠卡片。"""
+
+    def __init__(self, channel: XpeechFeishuChannel, formatter: FeishuEventFormatter):
+        self.channel = channel
+        self.formatter = formatter
+        self.card_id: str | None = None
+        self.sequence = 0
+        self.pending: set[str] = set()
+
+    async def send_tool_progress(self, to: str, event: ChatEvent) -> None:
+        if ChatEventType.TOOL_CALL not in OUTPUT_EVENT_TYPES:
+            return
+        payload = json.loads(event.context)
+        if event.event == ChatEventType.TOOL_CALL:
+            await self.finish_tool_progress()
+            if payload:
+                await self._create_card(to, payload)
+            return
+
+        if self.card_id is None:
+            return
+        self.pending.discard(payload["tool_call_id"])
+        if self.pending:
+            return
+        await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
+        self.sequence += 1
+        await self.channel.patch_card_element(
+            self.card_id, "panel", {"header": collapsible_header("完成工具调用")}, sequence=self.sequence,
+        )
+        await self.finish_tool_progress()
+
+    async def _create_card(self, to: str, calls: list[dict[str, Any]]) -> None:
+        self.pending = {call["tool_call_id"] for call in calls}
+        self.sequence = 0
+        text = "\n".join(self.formatter._format_tool_title(call, single_line=True) for call in calls)
+        text = self.formatter._truncate(text, BRIEF_TOOL_LIST_MAX_CHARS)
+        card = {
+            "schema": "2.0",
+            "config": {"streaming_mode": True, "summary": {"content": ""}},
+            "body": {"elements": [{
+                "tag": "collapsible_panel", "element_id": "panel", "expanded": False,
+                "header": collapsible_header("调用工具中..."),
+                "elements": [{"tag": "div", "element_id": "main", "text": plain_text(text)}],
+            }]},
+        }
+        self.card_id = await self.channel.create_card_instance(card)
+        result = await self.channel.send_card_by_reference(to, self.card_id)
+        ensure_send_success(result, operation="send brief tool card")
+
+    async def finish_tool_progress(self) -> None:
+        if self.card_id is None:
+            return
+        card_id = self.card_id
+        self.sequence += 1
+        try:
+            await self.channel.finish_streaming_card(card_id, sequence=self.sequence)
+        except Exception:  # noqa: BLE001 - 卡片清理失败不应中断聊天。
+            logger.exception("Failed to finish Feishu tool card card_id={}", card_id)
+        self.card_id = None
+        self.pending.clear()

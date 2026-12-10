@@ -218,7 +218,7 @@ Swagger 会调用 `/token` 校验密钥并签发带 channel `kid`、有效期
 
 - `feishu.app_id`：飞书应用 ID
 - `feishu.app_secret`：飞书应用密钥
-- `feishu.output_mode` 可设为 `detailed`（默认，显示思考和工具详情）或 `brief`。简要模式隐藏思考，每次工具调用各发一张折叠卡片，显示工具名称、参数预览和进度。
+- `feishu.output_mode` 可设为 `detailed`（默认，显示思考和工具详情）或 `brief`。简要模式隐藏思考，将单次模型回复中的工具调用汇总到一张折叠卡片，全部调用结束后显示「完成工具调用」。
 
 Docker 镜像会从 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.89` 标签编译
 `lark-cli` 和非阻塞的 `/usr/local/bin/lark-cli-auth`。独立的 `lark-token-manager` 服务负责设备授权、
