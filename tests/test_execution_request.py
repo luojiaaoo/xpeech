@@ -46,16 +46,14 @@ def provider():
 
 def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1):
     agent_loop = AgentLoop.__new__(AgentLoop)
-    mapping_tool_call_funcs = {name: tool.func for name, tool in current_provider.default_tools.items()}
-    agent_loop.mapping_tool_call_funcs = mapping_tool_call_funcs
     agent_loop.tool_executor = ToolExecutor(
         workspace=tmp_path,
         max_result_chars=10_000,
-        mapping_tool_call_funcs=mapping_tool_call_funcs,
         max_tool_timeout=tool_timeout,
     )
     response = SimpleNamespace(
         tool_calls=calls,
+        tool_call_funcs={name: tool.func for name, tool in current_provider.default_tools.items()},
         content="",
     )
     return agent_loop.tool_call(
@@ -93,8 +91,8 @@ async def test_placeholder_returns_marker_without_running_original_function(tmp_
         async for result in ToolExecutor(
             workspace=tmp_path,
             max_result_chars=10_000,
-            mapping_tool_call_funcs={"shell": current_provider.default_tools["shell"].func},
-        ).execute([call], channel="web_client")
+        ).execute([call], tool_call_funcs={"shell": current_provider.default_tools["shell"].func},
+                          channel="web_client")
     ]
     assert result.succeeded
     assert result.value == EXECUTION_REQUEST
@@ -593,7 +591,7 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
     )
     call = ToolCallRequest(
         id="1",
-        name="mcp_demo_echo",
+        name="mcp__demo__echo",
         arguments={
             "text": "hello",
             "extra": 1,

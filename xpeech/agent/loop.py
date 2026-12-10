@@ -75,7 +75,6 @@ class AgentLoop:
         max_iterations: int,
         channel: str,
         user_organization: str | None = None,
-        mapping_tool_call_funcs: dict[str, Any] | None = None,
         profile: str | None = None,
     ):
         """初始化模型提供方、会话组件和循环配置。"""
@@ -87,7 +86,6 @@ class AgentLoop:
         self.channel = channel
         self.user_organization = user_organization
         self.profile = profile
-        self.mapping_tool_call_funcs = mapping_tool_call_funcs if mapping_tool_call_funcs is not None else {}
         self.max_accept_token = int(self.provider.default_context_token * 0.9 - self.summary_tokens)
         self.history = YamlHistoryRepository(
             settings.path.session_history_path,
@@ -100,7 +98,6 @@ class AgentLoop:
         self.tool_executor = ToolExecutor(
             workspace=self.workspace,
             max_result_chars=settings.tool.max_result_chars,
-            mapping_tool_call_funcs=self.mapping_tool_call_funcs,
             max_tool_timeout=settings.tool.max_tool_timeout,
         )
         self.compressor = ConversationCompressor(
@@ -160,145 +157,147 @@ class AgentLoop:
 
         # 执行工具调用
         with_metas = []
-        async for execution in self.tool_executor.execute(
+        async with aclosing(self.tool_executor.execute(
             response.tool_calls,
+            tool_call_funcs=response.tool_call_funcs,
             loop_count=loop_count,
             session_metadata=session_metadata,
             user_id=user_id,
             sender_name=sender_name,
             channel=channel,
             session_id=session_id,
-        ):
-            tool_call = execution.call
-            result = execution.value
-            success = execution.succeeded
-            duration_seconds = execution.duration_seconds
+        )) as executions:
+            async for execution in executions:
+                tool_call = execution.call
+                result = execution.value
+                success = execution.succeeded
+                duration_seconds = execution.duration_seconds
 
-            def append_tool_result_messages_yaml(tool_call: ToolCallRequest, result_: Any):
-                """将一次工具调用结果转换为对话历史消息。"""
-                # 创建工具调用结果消息
-                if isinstance(result_, str):
-                    _append_turn_message(
-                        messages_yaml, turn_messages,
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": result_,
-                        }
-                    )
-                elif isinstance(result_, list):
-                    # 把带_meta属性的字典过滤出来
-                    others = []
-                    for i in result_:
-                        if isinstance(i, dict) and "_meta" in i:
-                            # 提取_meta属性，组装成消息
-                            _meta = i.pop("_meta")
-                            with_metas.extend([{"type": "text", "text": _meta}, i])
-                        else:
-                            others.append(i)
-                    _append_turn_message(
-                        messages_yaml, turn_messages,
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_call.id,
-                            "content": others,
-                        }
-                    )
-
-            if isinstance(execution.value, InteractionRequest) and success:
-                if isinstance(execution.value, ExecutionRequest):
-                    execution_function = self.mapping_tool_call_funcs[tool_call.name].execution_function
-                    arguments = {key: value for key, value in tool_call.arguments.items() if key != EXECUTION_DESCRIPTION}
-                    question = build_execution_question(
-                        tool_call.name, arguments, tool_call.arguments[EXECUTION_DESCRIPTION]
-                    )
-                    # 等待用户确认本次执行。
-                    logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
-                    session_key = (user_id, session_id)
-                    question_event = QuestionEvent(event=asyncio.Event())
-                    self.SESSION_QUESTION_EVENT[session_key] = question_event
-                    question_start_time = time.perf_counter()
-                    timed_out = False
-                    try:
-                        yield {"event": "question", "context": question}
-                        await asyncio.wait_for(question_event.event.wait(), timeout=USER_TIMEOUT)
-                        logger.info("User answered the question {}", question_event.answer)
-                    except TimeoutError:
-                        timed_out = True
-                        logger.warning("User timeout answering the question")
-                    finally:
-                        self.SESSION_QUESTION_EVENT.pop(session_key, None)
-                    # 覆盖方法调用的时间，遵守实际用户回答耗时
-                    duration_seconds = time.perf_counter() - question_start_time
-                    decision = question_event.answer
-                    if not timed_out and "confirm" in decision and "cancel" not in decision:
-                        execution_result = await self.tool_executor.execute_function(
-                            tool_call,
-                            execution_function,
-                            arguments,
-                            loop_count=loop_count,
-                            session_metadata=session_metadata,
-                            user_id=user_id,
-                            sender_name=sender_name,
-                            channel=channel,
-                            session_id=session_id,
+                def append_tool_result_messages_yaml(tool_call: ToolCallRequest, result_: Any):
+                    """将一次工具调用结果转换为对话历史消息。"""
+                    # 创建工具调用结果消息
+                    if isinstance(result_, str):
+                        _append_turn_message(
+                            messages_yaml, turn_messages,
+                            {
+                                "role": "tool",
+                                "tool_call_id": tool_call.id,
+                                "content": result_,
+                            }
                         )
-                        result = execution_result.value
-                        duration_seconds += execution_result.duration_seconds
-                        success = execution_result.succeeded
-                    elif timed_out:
-                        success = False
-                        result = "用户确认超时，工具未执行。"
-                    elif "cancel" in decision:
-                        success = False
-                        result = "用户取消执行，工具未执行。"
-                    else:
-                        success = False
-                        result = "执行确认回复格式异常，工具未执行。"
+                    elif isinstance(result_, list):
+                        # 把带_meta属性的字典过滤出来
+                        others = []
+                        for i in result_:
+                            if isinstance(i, dict) and "_meta" in i:
+                                # 提取_meta属性，组装成消息
+                                _meta = i.pop("_meta")
+                                with_metas.extend([{"type": "text", "text": _meta}, i])
+                            else:
+                                others.append(i)
+                        _append_turn_message(
+                            messages_yaml, turn_messages,
+                            {
+                                "role": "tool",
+                                "tool_call_id": tool_call.id,
+                                "content": others,
+                            }
+                        )
 
+                if isinstance(execution.value, InteractionRequest) and success:
+                    if isinstance(execution.value, ExecutionRequest):
+                        execution_function = response.tool_call_funcs[tool_call.name].execution_function
+                        arguments = {key: value for key, value in tool_call.arguments.items() if key != EXECUTION_DESCRIPTION}
+                        question = build_execution_question(
+                            tool_call.name, arguments, tool_call.arguments[EXECUTION_DESCRIPTION]
+                        )
+                        # 等待用户确认本次执行。
+                        logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
+                        session_key = (user_id, session_id)
+                        question_event = QuestionEvent(event=asyncio.Event())
+                        self.SESSION_QUESTION_EVENT[session_key] = question_event
+                        question_start_time = time.perf_counter()
+                        timed_out = False
+                        try:
+                            yield {"event": "question", "context": question}
+                            await asyncio.wait_for(question_event.event.wait(), timeout=USER_TIMEOUT)
+                            logger.info("User answered the question {}", question_event.answer)
+                        except TimeoutError:
+                            timed_out = True
+                            logger.warning("User timeout answering the question")
+                        finally:
+                            self.SESSION_QUESTION_EVENT.pop(session_key, None)
+                        # 覆盖方法调用的时间，遵守实际用户回答耗时
+                        duration_seconds = time.perf_counter() - question_start_time
+                        decision = question_event.answer
+                        if not timed_out and "confirm" in decision and "cancel" not in decision:
+                            execution_result = await self.tool_executor.execute_function(
+                                tool_call,
+                                execution_function,
+                                arguments,
+                                loop_count=loop_count,
+                                session_metadata=session_metadata,
+                                user_id=user_id,
+                                sender_name=sender_name,
+                                channel=channel,
+                                session_id=session_id,
+                            )
+                            result = execution_result.value
+                            duration_seconds += execution_result.duration_seconds
+                            success = execution_result.succeeded
+                        elif timed_out:
+                            success = False
+                            result = "用户确认超时，工具未执行。"
+                        elif "cancel" in decision:
+                            success = False
+                            result = "用户取消执行，工具未执行。"
+                        else:
+                            success = False
+                            result = "执行确认回复格式异常，工具未执行。"
+
+                        append_tool_result_messages_yaml(tool_call, result)
+                        tool_result_content = result
+                    elif isinstance(execution.value, SendFileRequest):
+                        # 发送文件
+                        logger.info("Sending file {}", execution.value.source)
+                        tool_result_content = f"文件已发送：{execution.value.source}"
+                        append_tool_result_messages_yaml(tool_call, tool_result_content)
+                        yield {"event": "send_file", "context": execution.value.source}
+                    elif isinstance(execution.value, QuestionRequest):
+                        # 等待用户输入
+                        logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
+                        session_key = (user_id, session_id)
+                        question_event = QuestionEvent(event=asyncio.Event())
+                        self.SESSION_QUESTION_EVENT[session_key] = question_event
+                        question_start_time = time.perf_counter()
+                        try:
+                            yield {"event": "question", "context": execution.value.question}
+                            await asyncio.wait_for(question_event.event.wait(), timeout=USER_TIMEOUT)
+                            logger.info("User answered the question {}", question_event.answer)
+                        except TimeoutError:
+                            logger.warning("User timeout answering the question")
+                        finally:
+                            self.SESSION_QUESTION_EVENT.pop(session_key, None)
+                        # 覆盖方法调用的时间，遵守实际用户回答耗时
+                        duration_seconds = time.perf_counter() - question_start_time
+                        answer = question_event.answer
+                        append_tool_result_messages_yaml(tool_call, answer)
+                        tool_result_content = answer
+                    else:
+                        raise TypeError(
+                            f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call.name})"
+                        )
+                else:
                     append_tool_result_messages_yaml(tool_call, result)
                     tool_result_content = result
-                elif isinstance(execution.value, SendFileRequest):
-                    # 发送文件
-                    logger.info("Sending file {}", execution.value.source)
-                    tool_result_content = f"文件已发送：{execution.value.source}"
-                    append_tool_result_messages_yaml(tool_call, tool_result_content)
-                    yield {"event": "send_file", "context": execution.value.source}
-                elif isinstance(execution.value, QuestionRequest):
-                    # 等待用户输入
-                    logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
-                    session_key = (user_id, session_id)
-                    question_event = QuestionEvent(event=asyncio.Event())
-                    self.SESSION_QUESTION_EVENT[session_key] = question_event
-                    question_start_time = time.perf_counter()
-                    try:
-                        yield {"event": "question", "context": execution.value.question}
-                        await asyncio.wait_for(question_event.event.wait(), timeout=USER_TIMEOUT)
-                        logger.info("User answered the question {}", question_event.answer)
-                    except TimeoutError:
-                        logger.warning("User timeout answering the question")
-                    finally:
-                        self.SESSION_QUESTION_EVENT.pop(session_key, None)
-                    # 覆盖方法调用的时间，遵守实际用户回答耗时
-                    duration_seconds = time.perf_counter() - question_start_time
-                    answer = question_event.answer
-                    append_tool_result_messages_yaml(tool_call, answer)
-                    tool_result_content = answer
-                else:
-                    raise TypeError(
-                        f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call.name})"
-                    )
-            else:
-                append_tool_result_messages_yaml(tool_call, result)
-                tool_result_content = result
 
-            tool_call_result = {
-                "id": tool_call.id,
-                "name": tool_call.name,
-                "result": tool_result_content,
-                "duration_seconds": duration_seconds,
-            }
-            yield {"event": "tool_call_result", "context": json.dumps(tool_call_result)}
+                tool_call_result = {
+                    "id": tool_call.id,
+                    "name": tool_call.name,
+                    "result": tool_result_content,
+                    "duration_seconds": duration_seconds,
+                }
+                yield {"event": "tool_call_result", "context": json.dumps(tool_call_result)}
 
         # 如果包含_meta属性，则把这类消息转成user消息
         if with_metas:

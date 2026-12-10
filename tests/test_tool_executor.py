@@ -291,9 +291,10 @@ class TestToolExecutor:
         [result] = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=32, mapping_tool_call_funcs={"shell": shell},
+                workspace=tmp_path, max_result_chars=32,
             ).execute(
                 [ToolCallRequest(id="1", name="shell", arguments={"command": "sleep 10", "timeout_ms": 500})],
+                tool_call_funcs={"shell": shell},
                 channel="web_client",
             )
         ]
@@ -327,9 +328,10 @@ class TestToolExecutor:
         results = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={"echo": echo},
+                workspace=tmp_path, max_result_chars=10_000,
             ).execute(
                 calls,
+                tool_call_funcs={"echo": echo},
                 loop_count=3,
                 channel="web_client",
             )
@@ -359,11 +361,10 @@ class TestToolExecutor:
         ]
         executor = ToolExecutor(
             workspace=tmp_path, max_result_chars=10_000,
-            mapping_tool_call_funcs={"slow_tool": slow_tool, "fast_tool": fast_tool},
         )
         results = []
         async with asyncio.timeout(1):
-            async for result in executor.execute(calls, channel="web_client"):
+            async for result in executor.execute(calls, tool_call_funcs={"slow_tool": slow_tool, "fast_tool": fast_tool}, channel="web_client"):
                 results.append(result)
                 if result.call.id == "fast":
                     assert not release_slow.is_set()
@@ -391,7 +392,6 @@ class TestToolExecutor:
 
         executor = ToolExecutor(
             workspace=tmp_path, max_result_chars=10_000,
-            mapping_tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool},
         )
 
         async def consume():
@@ -400,6 +400,7 @@ class TestToolExecutor:
                     ToolCallRequest(id="stuck", name="stuck_tool", arguments={}),
                     ToolCallRequest(id="fast", name="fast_tool", arguments={}),
                 ],
+                tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool},
                 channel="web_client",
             ):
                 assert result.call.id == "fast"
@@ -417,8 +418,8 @@ class TestToolExecutor:
 
     @pytest.mark.asyncio
     async def test_empty_tool_calls_end_iteration(self, tmp_path: Path):
-        executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={})
-        assert [result async for result in executor.execute([], channel="web_client")] == []
+        executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
+        assert [result async for result in executor.execute([], tool_call_funcs={}, channel="web_client")] == []
 
     @pytest.mark.asyncio
     async def test_timed_out_tool_does_not_block_other_results(self, tmp_path: Path):
@@ -442,9 +443,9 @@ class TestToolExecutor:
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool},
                 max_tool_timeout=0.02,
-            ).execute(calls, channel="web_client")
+            ).execute(calls, tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool},
+                             channel="web_client")
         ]
 
         assert cancelled.is_set()
@@ -464,10 +465,10 @@ class TestToolExecutor:
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={"network_tool": network_tool},
                 max_tool_timeout=300,
             ).execute(
                 [ToolCallRequest(id="1", name="network_tool", arguments={})],
+                tool_call_funcs={"network_tool": network_tool},
                 channel="web_client",
             )
         ]
@@ -504,9 +505,9 @@ class TestToolExecutor:
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={"echo": echo, "context": context_only, "plain": plain},
             ).execute(
                 calls,
+                tool_call_funcs={"echo": echo, "context": context_only, "plain": plain},
                 session_metadata=metadata,
                 channel="web_client",
             )
@@ -531,9 +532,10 @@ class TestToolExecutor:
         [result] = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={"context": context},
+                workspace=tmp_path, max_result_chars=10_000,
             ).execute(
                 [ToolCallRequest(id="1", name="context", arguments={"text": "ok"})],
+                tool_call_funcs={"context": context},
                 session_metadata={"source": "test"},
                 user_id="session-1",
                 sender_name="Alice",
@@ -559,12 +561,12 @@ class TestToolExecutor:
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={"orchestrator": orchestrator, "plain": plain},
             ).execute(
                 [
                     ToolCallRequest(id="1", name="orchestrator", arguments={"text": "a"}),
                     ToolCallRequest(id="2", name="plain", arguments={"text": "b"}),
                 ],
+                tool_call_funcs={"orchestrator": orchestrator, "plain": plain},
                 channel="web_client",
             )
         ]
@@ -588,12 +590,12 @@ class TestToolExecutor:
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={"with_channel": with_channel, "without_channel": without_channel},
             ).execute(
                 [
                     ToolCallRequest(id="1", name="with_channel", arguments={"text": "a"}),
                     ToolCallRequest(id="2", name="without_channel", arguments={"text": "b"}),
                 ],
+                tool_call_funcs={"with_channel": with_channel, "without_channel": without_channel},
                 channel="feishu",
             )
         ]
@@ -606,8 +608,9 @@ class TestToolExecutor:
 
         [result] = [
             result async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={},
-            ).execute([call], channel="web_client")
+                workspace=tmp_path, max_result_chars=10_000,
+            ).execute([call], tool_call_funcs={},
+                              channel="web_client")
         ]
 
         assert not result.succeeded
@@ -624,9 +627,10 @@ class TestToolExecutor:
         [result] = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=12, mapping_tool_call_funcs={"large_tool": large_result},
+                workspace=tmp_path, max_result_chars=12,
             ).execute(
                 [call],
+                tool_call_funcs={"large_tool": large_result},
                 channel="web_client",
             )
         ]
@@ -650,9 +654,10 @@ class TestToolExecutor:
         [result] = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=12, mapping_tool_call_funcs={"read_file": read_file},
+                workspace=tmp_path, max_result_chars=12,
             ).execute(
                 [call],
+                tool_call_funcs={"read_file": read_file},
                 channel="web_client",
             )
         ]
@@ -677,9 +682,10 @@ class TestToolExecutor:
         [result] = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=8, mapping_tool_call_funcs={"multimodal": multimodal_result},
+                workspace=tmp_path, max_result_chars=8,
             ).execute(
                 [call],
+                tool_call_funcs={"multimodal": multimodal_result},
                 channel="web_client",
             )
         ]
@@ -697,9 +703,10 @@ class TestToolExecutor:
         [result] = [
             result
             async for result in ToolExecutor(
-                workspace=tmp_path, max_result_chars=16, mapping_tool_call_funcs={"failure": failing_tool},
+                workspace=tmp_path, max_result_chars=16,
             ).execute(
                 [call],
+                tool_call_funcs={"failure": failing_tool},
                 channel="web_client",
             )
         ]

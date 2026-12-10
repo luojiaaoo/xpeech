@@ -240,21 +240,19 @@ async def test_chat_uses_all_registered_tools():
     provider.register_function_tool(interactive_tool)
     provider.register_function_tool(regular_tool)
 
-    await provider.chat(
-        messages=[{"role": "user", "content": "hello"}],
-    )
+    response = await provider.chat(messages=[{"role": "user", "content": "hello"}])
 
     assert captured_kwargs is not None
     assert [tool["function"]["name"] for tool in captured_kwargs["tools"]] == ["interactive_tool", "regular_tool"]
-    assert set(provider.mapping_tool_call_funcs) == {"interactive_tool", "regular_tool"}
+    assert set(response.tool_call_funcs) == {"interactive_tool", "regular_tool"}
     assert set(provider.default_tools) == {"interactive_tool", "regular_tool"}
 
-    await provider.chat(messages=[{"role": "user", "content": "hello"}])
+    response = await provider.chat(messages=[{"role": "user", "content": "hello"}])
 
     assert [tool["function"]["name"] for tool in captured_kwargs["tools"]] == [
         "interactive_tool", "regular_tool"
     ]
-    assert set(provider.mapping_tool_call_funcs) == {"interactive_tool", "regular_tool"}
+    assert set(response.tool_call_funcs) == {"interactive_tool", "regular_tool"}
 
 
 @pytest.mark.asyncio
@@ -299,7 +297,7 @@ async def test_parse_response_streams_text_and_assembles_tool_calls():
         default_model="test",
         parameters=LLMParameters(),
     )
-    response = provider._parse_response(upstream())
+    response = provider._parse_response(upstream(), tool_call_funcs={})
     assert response.finish_reason is None
 
     chunks = [chunk async for chunk in response.iter_mix_chunks]

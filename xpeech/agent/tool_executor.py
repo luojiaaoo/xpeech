@@ -6,10 +6,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+import anyio
 from loguru import logger
 
 from ..exceptions import PathProtectionError
-from ..provider.schema import ToolCallRequest
+from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import format_exception2llm, format_now
 from .tools.helper import get_tool_model_cls
@@ -17,7 +18,8 @@ from .tools.helper import get_tool_model_cls
 TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
 # read_skill 直接返回完整技能正文。
-TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill"})
+# 激活结果中的标签用于决定后续模型请求可见的 MCP 工具。
+TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "activate_defer_mcp_tools"})
 
 
 @dataclass(frozen=True)
@@ -37,7 +39,6 @@ class ToolExecutor:
         self,
         workspace: Path,
         max_result_chars: int,
-        mapping_tool_call_funcs: dict[str, Any],
         max_tool_timeout: float = 300.0,
     ) -> None:
         if max_result_chars < 1:
@@ -47,7 +48,6 @@ class ToolExecutor:
         self._workspace = workspace.resolve()
         self._max_result_chars = max_result_chars
         self._max_tool_timeout = max_tool_timeout
-        self.mapping_tool_call_funcs = mapping_tool_call_funcs
 
     async def _limit_text(self, tool_call: ToolCallRequest, text: str, max_chars: int) -> str:
         if len(text) <= max_chars:
@@ -71,6 +71,7 @@ class ToolExecutor:
         self,
         tool_call: ToolCallRequest,
         *,
+        tool_call_funcs: dict[str, ToolFunc],
         loop_count: int | None = None,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -79,7 +80,7 @@ class ToolExecutor:
         session_id: str | None = None,
     ) -> ToolExecutionResult:
         """执行单个工具调用，并将异常转换为模型可读的结果。"""
-        tool_call_func = self.mapping_tool_call_funcs.get(tool_call.name)
+        tool_call_func = tool_call_funcs.get(tool_call.name)
 
         async def invoke() -> Any:
             if tool_call_func is None:
@@ -237,23 +238,32 @@ class ToolExecutor:
         session_id: str | None = None,
         *,
         channel: str | None = None,
+        tool_call_funcs: dict[str, ToolFunc],
     ) -> AsyncIterator[ToolExecutionResult]:
         """并发执行工具调用，每完成一个就立即产出对应结果。"""
 
-        async with asyncio.TaskGroup() as task_group:
-            tasks = [
-                task_group.create_task(
-                    self.execute_one(
-                        tool_call,
-                        loop_count=loop_count,
-                        session_metadata=session_metadata,
-                        user_id=user_id,
-                        sender_name=sender_name,
-                        channel=channel,
-                        session_id=session_id,
-                    )
+        # 执行结果可能在等待用户确认时暂停产出，显式关闭时同步清理未完成的工具任务。
+        tasks = [
+            asyncio.create_task(
+                self.execute_one(
+                    tool_call,
+                    tool_call_funcs=tool_call_funcs,
+                    loop_count=loop_count,
+                    session_metadata=session_metadata,
+                    user_id=user_id,
+                    sender_name=sender_name,
+                    channel=channel,
+                    session_id=session_id,
                 )
-                for tool_call in tool_calls
-            ]
+            )
+            for tool_call in tool_calls
+        ]
+        try:
             for completed in asyncio.as_completed(tasks):
                 yield await completed
+        finally:
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*tasks, return_exceptions=True)

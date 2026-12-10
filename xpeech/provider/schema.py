@@ -18,6 +18,18 @@ class RegisteredTool:
 
     func: ToolFunc
     tool_json: dict[str, Any]
+    source: Literal["system_tools", "mcp_tools"] = "system_tools"
+
+    @property
+    def mcp_server_name(self) -> str | None:
+        """从已注册的 MCP 函数名读取服务名字段。"""
+        if self.source != "mcp_tools":
+            return None
+
+        parts = getattr(self.func, "__name__", "").split("__", 2)
+        if len(parts) == 3 and parts[0] == "mcp" and parts[1] and parts[2]:
+            return parts[1]
+        return None
 
 
 ToolRegistry: TypeAlias = dict[str, RegisteredTool]
@@ -88,11 +100,13 @@ class LLMResponse:
         self,
         *,
         iter_mix_chunks: AsyncGenerator[StreamChunk, None],
+        tool_call_funcs: dict[str, ToolFunc],
     ) -> None:
         self._stream_done = asyncio.Event()
         self._chunks: list[ChunkMix] = []
         self._completion_callbacks: list[Callable[["LLMResponse"], None]] = []
         self.iter_mix_chunks = self._record(iter_mix_chunks)
+        self.tool_call_funcs = tool_call_funcs
         self.finish_reason: str | None = None
         self.usage: Usage = {}
 

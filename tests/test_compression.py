@@ -9,7 +9,7 @@ def make_response(content: str) -> LLMResponse:
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(iter_mix_chunks=chunks(), tool_call_funcs={})
 
 
 class TestMessageUtils:

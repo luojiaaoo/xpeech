@@ -139,6 +139,7 @@ class MCPServerSettings(BaseModel):
     headers: dict[str, str] | None = None
     verify_tls: bool = Field(default=True, validation_alias="verify_tls")
     enabled_tools: list[str] = Field(default_factory=lambda: ["*"], validation_alias="enabled_tools")
+    defer_loading: bool = Field(default=False, description="通过 activate_defer_mcp_tools 按需向模型披露工具定义")
     execution_request_tools: list[str] = Field(default_factory=list)
     tool_timeout: float = Field(default=30.0, validation_alias="tool_timeout")
     connect_timeout: float = Field(default=30.0, gt=0, validation_alias="connect_timeout")

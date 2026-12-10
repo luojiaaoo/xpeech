@@ -18,12 +18,12 @@ from xpeech.agent.tools.interactions import ExecutionRequest, QuestionRequest
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 
 
-def response(*chunks):
+def response(*chunks, tool_call_funcs=None):
     async def stream():
         for chunk in chunks:
             yield chunk
 
-    return LLMResponse(iter_mix_chunks=stream())
+    return LLMResponse(iter_mix_chunks=stream(), tool_call_funcs=tool_call_funcs or {})
 
 
 @pytest.fixture
@@ -98,7 +98,7 @@ async def test_interruption_persists_existing_context(turn, exit_kind):
         reading.set()
         await anyio.sleep_forever()
 
-    agent.chat.return_value = LLMResponse(iter_mix_chunks=chunks())
+    agent.chat.return_value = LLMResponse(iter_mix_chunks=chunks(), tool_call_funcs={})
     if exit_kind == "close":
         events = agent.run(message)
         await anext(events)
@@ -135,13 +135,12 @@ async def test_closing_or_cancelling_question_clears_waiter_immediately(turn, co
         return ExecutionRequest() if confirmation else QuestionRequest(question='{"fields":[]}')
 
     ask.execution_function = execute
-    agent.mapping_tool_call_funcs = {"ask": ask}
     agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs=agent.mapping_tool_call_funcs,
+        workspace=agent.workspace, max_result_chars=1000,
     )
     agent.chat.return_value = response(("tool_calls", ToolCallChunk(
         index=0, id="question-1", name="ask", arguments='{"' + EXECUTION_DESCRIPTION + '":"确认执行"}',
-    )))
+    )), tool_call_funcs={"ask": ask})
     key = (message.user_id, message.session_id)
     events = agent.run(message)
     question_received = asyncio.Event()

@@ -1,7 +1,6 @@
 """验证技能和 MCP 服务统一按用户组织查询结果进行筛选。"""
 
 import asyncio
-import json
 import shlex
 import sys
 from types import SimpleNamespace
@@ -117,7 +116,12 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
             future.set_result([])
             return future
 
-        return SimpleNamespace(config=server_config, start_tool_discovery=discover, get_status=lambda: {"status": "ready"})
+        return SimpleNamespace(
+            config=server_config,
+            defer_loading=server_config.defer_loading,
+            start_tool_discovery=discover,
+            get_status=lambda: {"status": "connecting"},
+        )
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
     tools = []
@@ -132,9 +136,10 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
         expected.append("engineering" if "研发" in user_organization else "sales")
     assert requested == [("alice", name) for name in expected]
     assert discovered == expected
-    status = next(tool for tool in tools if tool.__name__ == "query_mcp_status")
-    assert set(json.loads(await status())["servers"]) == set(expected)
-    assert "other-channel" not in status.__doc__
+    status = next(tool for tool in tools if tool.__name__ == "query_unloaded_mcp_servers")
+    assert (await status()).splitlines() == [
+        f"- {name} | 未配置用途说明 | 状态 connecting | 延迟加载 否" for name in expected
+    ]
 
 
 def test_mcp_filter_is_preserved_in_cache_key(tmp_path):
@@ -147,7 +152,7 @@ def test_mcp_filter_is_preserved_in_cache_key(tmp_path):
         skills_loader=SkillsLoader(tmp_path, channel="web_client"),
     )
     assert private.config.filter == 'org("公司/")'
-    assert mcp_client._persistent_registration_key(public.config) != mcp_client._persistent_registration_key(private.config)
+    assert mcp_client._persistent_registration_key(public) != mcp_client._persistent_registration_key(private)
 
 
 def test_skill_api_looks_up_authenticated_user_and_ignores_claims(mock_builtin_skill_dirs, monkeypatch, tmp_path):

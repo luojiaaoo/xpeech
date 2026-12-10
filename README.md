@@ -756,11 +756,11 @@ def echo(message: Message):
 
 ## MCP 工具
 
-可以在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置 MCP Server。启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具，首次对话无需等待 MCP 连接。每个 Server 就绪后，其工具会自动注册，并从后续模型调用开始可用。同一用户的并发会话共享连接和工具发现任务。
+可以在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置 MCP Server。启动会话时，Xpeech 会在后台并发连接并发现工具，首次对话无需等待 MCP 连接。同一用户的并发会话共享连接和发现任务。默认情况下，服务就绪后，其工具会自动出现在后续模型请求中。
 
-Agent 可调用无参数的 `query_mcp_status` 工具，立即查询当前通道允许访问的 MCP 状态。返回的 `servers` 按配置名称列出 `description`、`status`（`connecting`、`ready`、`unavailable`、`disconnected`）、`transport`、`tool_count`、`tools` 和 `error`。`error` 仅包含异常类型；查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
+设置 `defer_loading = true` 后，发现的工具先进入目录，模型通过 `activate_defer_mcp_tools` 按需查找。可以使用服务名列举工具，在服务名后加名称或关键词进行搜索，也可按完整注册名查找单个工具。每次最多激活 8 个命中，另列出最多 16 个备选。工具定义从下一次模型请求起可用。只要调用及其结果仍保留在当前上下文中，激活就会继续生效。
 
-每个 MCP 可配置 `description` 说明用途。当前通道可访问的服务名称和用途会直接写入 `query_mcp_status` 的工具描述，模型从首次请求起就能判断是否需要等待某个 MCP，无需先完成连接或调用状态查询。状态查询结果也会返回用途说明。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `query_mcp_status`。
+`query_unloaded_mcp_servers` 即时列出尚未就绪或启用了延迟加载的服务，包含模型可见服务名、用途和状态（`connecting`、`ready`、`unavailable`、`disconnected`）。连接失败后，下次对话会在后台重试。对于延迟服务，用途优先取服务端的初始化说明，其次取服务端描述和本地配置的 `description`。只有通过当前通道、组织和 profile 过滤条件的服务才会连接并出现在工具目录中。
 
 stdio Server 示例：
 
@@ -780,6 +780,7 @@ tool_timeout = 30
 [tool.mcpServers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
+defer_loading = true
 transport = "sse"
 command_authorization_token = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
 headers = { Authorization = "Bearer ${authorization_token}", X-User-ID = "$user_id" }
@@ -789,7 +790,7 @@ tool_timeout = 120
 ```
 
 stdio MCP 始终绑定用户沙盒，使用当前用户 workspace 作为 MCP workspace root，不受 `user_scoped` 设置影响。
-远程 MCP 的用户隔离模式使用当前用户 workspace，共享模式使用 `<cache_path>/mcp/<server_name>` 作为 MCP workspace root。stdio MCP
+远程 MCP 的用户隔离模式使用当前用户 workspace，共享模式使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP workspace root，哈希基于原始服务名计算。stdio MCP
 进程通过与 Shell 共用的 bubblewrap 沙盒启动，以用户 workspace 作为 `cwd`，并将 `HOME` 设置为
 `<workspace>/home`，覆盖继承的 HOME；MCP 的 `env` 禁止配置 `PATH` 和 `HOME`。工作区可读写，系统运行时、公共 HOME 配置和内置技能只读挂载；
 进程使用独立 PID 命名空间，仅保留 `CAP_DAC_OVERRIDE` 以访问宿主机挂载目录，连接关闭时清理子进程。只读挂载仍禁止写入，网络保持可用。
@@ -823,6 +824,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
+- `defer_loading`：默认 `false`。设为 `true` 后，仅将当前上下文中已激活的工具定义发送给模型。
 - `execution_request_tools`：需要用户确认的 MCP 原始工具名或通配模式，默认 `[]`；`["*"]` 表示所有已启用工具都需要确认。例如 `["write_*", "delete_*"]`。
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。
 - `tool_timeout`：单次 MCP 工具调用超时时间，单位秒。
@@ -836,11 +838,11 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 运行时字符串替换。仅使用用户 ID 请求头而不配置取 token 命令时，需设置 `user_scoped = true`。
 
 stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token` 或 `user_scoped = true` 时同样隔离，
-各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/<server_name>` 作为 MCP roots。
+各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
 MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
 
-注册后的工具名会加上 `mcp_<server>_` 前缀，例如 `filesystem` Server 暴露的 `read_file` 会注册为 `mcp_filesystem_read_file`。
+模型可见的工具名称采用 `mcp__<server>__<tool>` 格式，例如 `mcp__filesystem__read_file`。服务字段最多 25 字符，完整名称最多 64 字符。需要规范化或截短时，以原始名称计算哈希后缀。
 `enabled_tools` 和 `execution_request_tools` 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。
 
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。

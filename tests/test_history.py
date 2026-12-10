@@ -49,7 +49,8 @@ class TestYamlHistoryRepository:
             "run a",
             "run b",
         }
-        assert await repository.load("alice", "00000000-0000-7000-8000-000000000000", channel="feishu") == normal_history
+        loaded = await repository.load("alice", "00000000-0000-7000-8000-000000000000", channel="feishu")
+        assert loaded == normal_history
 
     @pytest.mark.asyncio
     async def test_save_preserves_system_messages_and_load_excludes_them(self, tmp_path: Path):
@@ -65,14 +66,47 @@ class TestYamlHistoryRepository:
             channel="web",
         )
 
-        messages = await repository.load("session", SESSION_IDS[0], channel="web")
+        loaded = await repository.load("session", SESSION_IDS[0], channel="web")
 
-        assert messages == [{"role": "user", "content": "hello"}]
+        assert loaded == [{"role": "user", "content": "hello"}]
         assert history_path(tmp_path, "session", "web", SESSION_IDS[0]).is_file()
         saved = yaml.safe_load(
             history_path(tmp_path, "session", "web", SESSION_IDS[0]).read_text(encoding="utf-8")
         )
         assert saved == history
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", [
+        pytest.param(b"context:\n- role: user\n  content: legacy\n", id="legacy-context"),
+        pytest.param(b"context: []\nactive_defer_mcp_tools: []\n", id="legacy-selection"),
+        pytest.param(b"[broken", id="invalid-yaml"),
+        pytest.param(b"[null]\n", id="invalid-message"),
+        pytest.param(b"\xff", id="invalid-utf8"),
+        pytest.param(b"", id="empty-file"),
+    ])
+    async def test_load_removes_unreadable_history(self, tmp_path: Path, content: bytes):
+        repository = YamlHistoryRepository(tmp_path)
+        path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
+        path.parent.mkdir()
+        path.write_bytes(content)
+        messages = [{"role": "user", "content": "valid history"}]
+        await repository.save("alice", SESSION_IDS[1], messages, channel="web")
+
+        assert await repository.load("alice", SESSION_IDS[0], channel="web") == []
+        assert not path.exists()
+        assert await repository.load_session("alice", SESSION_IDS[1]) == messages
+
+    @pytest.mark.asyncio
+    async def test_read_session_removes_invalid_history_and_reports_it_missing(self, tmp_path: Path):
+        repository = YamlHistoryRepository(tmp_path)
+        path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
+        path.parent.mkdir()
+        path.write_text("context: []\n", encoding="utf-8")
+
+        with pytest.raises(FileNotFoundError, match="Session history not found"):
+            await repository.load_session("alice", SESSION_IDS[0])
+        assert not path.exists()
+        assert await repository.list_sessions("alice") == []
 
     @pytest.mark.asyncio
     async def test_load_filters_system_prompts_from_existing_files(self, tmp_path: Path):
@@ -294,7 +328,8 @@ class TestYamlHistoryRepository:
         messages = [{"role": "user", "content": "uuidv7 session"}]
 
         await repository.save("alice", "00000000-0000-7000-8000-000000000000", messages, channel="web")
-        assert await repository.load("alice", "00000000-0000-7000-8000-000000000000", channel="web") == messages
+        loaded = await repository.load("alice", "00000000-0000-7000-8000-000000000000", channel="web")
+        assert loaded == messages
 
         for invalid in ("chat-1", "01234567-89ab-4def-8123-456789abcdef"):
             with pytest.raises(PathProtectionError, match="UUIDv7"):

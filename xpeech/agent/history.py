@@ -186,7 +186,10 @@ class YamlHistoryRepository:
         if not candidates:
             raise FileNotFoundError("Session history not found for the current user")
         history = max(candidates, key=lambda item: (item.modified_ns, item.path.name))
-        return await self._load_path(history.path)
+        try:
+            return await self._load_path(history.path)
+        except FileNotFoundError:
+            raise FileNotFoundError("Session history not found for the current user") from None
 
     async def load(
         self,
@@ -195,20 +198,29 @@ class YamlHistoryRepository:
         *,
         channel: str,
     ) -> list[dict[str, Any]]:
-        """加载历史、移除失效的系统提示词，并触发文件清理。"""
+        """加载对话历史并触发文件清理。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         await self._maintain_history_files(user_id=user_id, protected_session_id=session_id)
         if not await anyio.Path(path).is_file():
             return []
-        return await self._load_path(path)
+        try:
+            return await self._load_path(path)
+        except FileNotFoundError:
+            return []
 
     @staticmethod
     async def _load_path(path: Path) -> list[dict[str, Any]]:
-        """读取并校验指定历史文件的内容。"""
-        content = yaml.safe_load(await LockedFile(path).read_text()) or []
-        if not isinstance(content, list) or any(not isinstance(message, dict) for message in content):
-            raise ValueError(f"Invalid session history format: {path.name}")
-        messages = remove_system_messages(content)
+        """读取当前格式的历史，并在同一次文件事务中删除无效内容。"""
+        async with LockedFile(path).transaction() as file:
+            try:
+                history = yaml.safe_load(await file.read_text())
+                if not isinstance(history, list) or any(not isinstance(message, dict) for message in history):
+                    raise ValueError("Invalid session history format")
+            except (yaml.YAMLError, ValueError, RecursionError) as error:
+                await anyio.Path(file.path).unlink(missing_ok=True)
+                logger.warning("Invalid session history content deleted path={}", path.name)
+                raise FileNotFoundError(path) from error
+        messages = remove_system_messages(history)
         logger.info("Session history loaded messages={}", len(messages))
         return messages
 
@@ -220,7 +232,7 @@ class YamlHistoryRepository:
         *,
         channel: str,
     ) -> None:
-        """原子保存会话的完整历史。"""
+        """原子保存会话上下文。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         serialized = yaml.dump(
             history,

@@ -23,7 +23,7 @@ def make_response(content: str) -> LLMResponse:
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(iter_mix_chunks=chunks(), tool_call_funcs={})
 
 
 @pytest.mark.asyncio
@@ -58,7 +58,7 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
     agent_loop.profile = None
     agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=[]), save=AsyncMock())
     agent_loop.compressor = SimpleNamespace(should_compress=AsyncMock(return_value=False))
-    agent_loop.chat = AsyncMock(return_value=LLMResponse(iter_mix_chunks=chunks()))
+    agent_loop.chat = AsyncMock(return_value=LLMResponse(iter_mix_chunks=chunks(), tool_call_funcs={}))
     agent_loop.records = SimpleNamespace(append=AsyncMock())
     agent_loop.tools = []
     agent_loop.max_iterations = 2
@@ -321,11 +321,11 @@ async def test_request_yaml_retains_new_messages_across_multiple_compressions(tm
     async def search() -> str:
         return "uncompressed tool output"
 
-    response = LLMResponse(iter_mix_chunks=tool_chunks())
+    response = LLMResponse(iter_mix_chunks=tool_chunks(), tool_call_funcs={"search": search})
     agent_loop.chat = AsyncMock(side_effect=[response, make_response("final answer")])
 
     agent_loop.tool_executor = ToolExecutor(
-        workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={"search": search},
+        workspace=tmp_path, max_result_chars=10_000,
     )
     agent_loop.records = SimpleNamespace(append=AsyncMock())
     agent_loop.tools = []

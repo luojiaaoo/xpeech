@@ -1,5 +1,5 @@
 import functools
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from typing import Any
 
@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from ..agent.tools.helper import as_tool, get_custom_tool_func
 from ..agent.tools.interactions import InteractionRequest
+from ..agent.tools.mcp_search import active_defer_mcp_tool_names
 from ..utils.helper import ensure_async, token_counter
 from .helper import LiteLLMRetryClient
 from .schema import (
@@ -17,6 +18,7 @@ from .schema import (
     RegisteredTool,
     StreamChunk,
     ToolCallChunk,
+    ToolFunc,
     ToolRegistry,
 )
 
@@ -43,8 +45,7 @@ class LiteLLMProvider:
         self.default_model = default_model
         self.parameters = parameters
         self.default_tools: ToolRegistry = {}
-        # 工具名到可执行函数的映射，供 ToolExecutor 初始化；与注册/解析的工具保持同步。
-        self.mapping_tool_call_funcs: dict[str, Any] = {}
+        self.total_defer_mcp_tools: ToolRegistry = {}
         self._support_image = support_image
         self._support_video = support_video
         self._support_json_output = support_json_output
@@ -103,10 +104,8 @@ class LiteLLMProvider:
         )
 
     def _publish_tool(self, name: str, tool: RegisteredTool) -> None:
-        """登记工具定义，并同步可执行函数映射。"""
-
+        """登记默认工具定义。"""
         self.default_tools[name] = tool
-        self.mapping_tool_call_funcs[name] = tool.func
 
     def register_function_tool(
         self,
@@ -121,10 +120,17 @@ class LiteLLMProvider:
         func_: Callable[[type[BaseModel] | None], str | list],
         *,
         tool_json: dict[str, Any],
+        defer_loading: bool = False,
     ) -> None:
-        """注册已绑定的 MCP 函数，保留服务器提供的 schema。"""
+        """注册 MCP 函数。启用延迟加载时，工具在激活之前仅进入 MCP 目录。"""
 
-        self._publish_tool(func_.__name__, self._build_function_tool(func_, tool_json=tool_json))
+        tool = self._build_function_tool(func_, tool_json=tool_json)
+        registered = RegisteredTool(func=tool.func, tool_json=tool.tool_json, source="mcp_tools")
+        name = func_.__name__
+        if defer_loading:
+            self.total_defer_mcp_tools[name] = registered
+        else:
+            self._publish_tool(name, registered)
 
     async def _parse_tools(self, funcs: list[Callable[[type[BaseModel] | None], str | list]]) -> ToolRegistry:
         """解析普通函数工具。"""
@@ -139,6 +145,7 @@ class LiteLLMProvider:
         self,
         tools: list[str | Callable[[type[BaseModel] | None], str | list]] | None = None,
         *,
+        messages: Sequence[dict[str, Any]] = (),
         remove_all_tools: bool = False,
         remove_default_tools: bool = False,
     ) -> ToolRegistry:
@@ -149,17 +156,21 @@ class LiteLLMProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        return self.default_tools | parsed_tools
+        active_names = active_defer_mcp_tool_names(messages) if self.total_defer_mcp_tools else ()
+        active_defer_mcp_tools = {
+            name: self.total_defer_mcp_tools[name]
+            for name in active_names
+            if name in self.total_defer_mcp_tools
+        }
+        return self.default_tools | active_defer_mcp_tools | parsed_tools
 
     async def chat_count_tokens(
         self,
         messages: list[dict[str, Any]],
         tools: list[str | Callable[[type[BaseModel] | None], str | list]] | None = None,
     ) -> int:
-        """估算消息和实际启用的工具定义占用的上下文，强制不排除默认工具。"""
-        registered_tools = await self._resolve_tools(
-            tools, remove_all_tools=False, remove_default_tools=False
-        )
+        """估算消息和当前启用的工具定义占用的上下文。"""
+        registered_tools = await self._resolve_tools(tools, messages=messages)
         return await token_counter(messages, tools=[tool.tool_json for tool in registered_tools.values()] or None)
 
     async def chat(
@@ -180,11 +191,10 @@ class LiteLLMProvider:
         parameters = self.parameters if parameters is None else self.parameters.copy_with(parameters)
 
         registered_tools = await self._resolve_tools(
-            tools, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
+            tools, messages=messages, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
         )
         tool_jsons = [tool.tool_json for tool in registered_tools.values()]
-        # 本次请求携带的工具（含按需解析的自定义工具）同样进入可执行函数映射。
-        self.mapping_tool_call_funcs.update({tool_name: tool.func for tool_name, tool in registered_tools.items()})
+        tool_call_funcs = {name: tool.func for name, tool in registered_tools.items()}
 
         # 参数构建
         extra_body = {
@@ -218,11 +228,12 @@ class LiteLLMProvider:
             completion_kwargs["tool_choice"] = "auto"
         response = self._retry_client.acompletion(**completion_kwargs)
 
-        return self._parse_response(response)
+        return self._parse_response(response, tool_call_funcs=tool_call_funcs)
 
     def _parse_response(
         self,
         response: AsyncGenerator[Any, None],
+        tool_call_funcs: dict[str, ToolFunc],
     ) -> LLMResponse:
         """将 LiteLLM 的流式响应解析为统一的混合内容流。"""
         response_holder: dict[str, LLMResponse] = {}
@@ -273,6 +284,7 @@ class LiteLLMProvider:
 
         parsed_response = LLMResponse(
             iter_mix_chunks=iter_mix_chunks(),
+            tool_call_funcs=tool_call_funcs,
         )
         response_holder["response"] = parsed_response
         return parsed_response

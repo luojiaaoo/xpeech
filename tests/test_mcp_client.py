@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import os
 import platform
@@ -229,8 +230,8 @@ def test_registration_normalizes_workspace_without_expanding_home(tmp_path, monk
         (["[rw]*"], {"read_file", "write_file"}),
         (["tool.*"], {"tool.with.dots"}),
         (["READ_*"], set()),
-        (["mcp_demo_read_file"], set()),
-        (["mcp_demo_*"], set()),
+        (["mcp__demo__read_file"], set()),
+        (["mcp__demo__*"], set()),
     ],
 )
 async def test_enabled_tools_match_original_names_with_globs(tmp_path, patterns, expected):
@@ -1022,7 +1023,7 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
             skills_loader=SkillsLoader(tmp_path, channel="web_client"),
         )
         assert changed_workspace is first
-        assert first.config.workspace == tmp_path / "cache" / "mcp" / "demo"
+        assert first.config.workspace == tmp_path / "cache" / "mcp" / f"server__{hashlib.sha256(b'demo').hexdigest()}"
         assert first.config.workspace.is_dir()
         assert len({id(first), id(changed_config), id(scoped)}) == 3
         assert scoped.config.workspace == tmp_path
@@ -1258,7 +1259,7 @@ async def test_new_discovery_waits_for_failed_connection_cleanup_without_being_c
         release_cleanup.set()
         assert await asyncio.wait_for(call, 1) == "(MCP server is temporarily unavailable)"
         bindings = await asyncio.wait_for(discovery, 1)
-        assert [binding.func.__name__ for binding in bindings] == ["mcp_demo_echo"]
+        assert [binding.func.__name__ for binding in bindings] == ["mcp__demo__echo"]
         assert registration.get_status()["status"] == "ready"
     finally:
         release_cleanup.set()
@@ -1316,7 +1317,7 @@ for line in sys.stdin:
         assert await asyncio.wait_for(registration.start_tool_discovery(), 10) == []
         assert registration.get_status()["status"] == "unavailable"
         bindings = await asyncio.wait_for(registration.start_tool_discovery(), 10)
-        assert [binding.func.__name__ for binding in bindings] == ["mcp_reconnect_echo"]
+        assert [binding.func.__name__ for binding in bindings] == ["mcp__reconnect__echo"]
         assert await registration.call_tool("echo", {}) == "connected"
         assert (workspace / "attempts").read_text() == "2"
     finally:
@@ -1419,14 +1420,14 @@ async def test_discovery_after_tool_reconnect_uses_new_session_schemas(tmp_path,
     registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
     try:
         first = await registration.start_tool_discovery()
-        assert [binding.func.__name__ for binding in first] == ["mcp_demo_version_1"]
+        assert [binding.func.__name__ for binding in first] == ["mcp__demo__version_1"]
         registration._mark_unavailable(ConnectionError("connection closed"))
         await registration.aclose()
         # A previously registered tool can reconnect before the next runner
         # asks for discovery. It must not cause the old schemas to be reused.
         await registration._ensure_session()
         second = await registration.start_tool_discovery()
-        assert [binding.func.__name__ for binding in second] == ["mcp_demo_version_2"]
+        assert [binding.func.__name__ for binding in second] == ["mcp__demo__version_2"]
         assert attempts == 2
     finally:
         await registration.aclose()

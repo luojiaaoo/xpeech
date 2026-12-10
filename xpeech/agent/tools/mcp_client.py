@@ -16,7 +16,7 @@ import json
 import platform
 import re
 import shutil
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -29,9 +29,9 @@ import httpx
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from ...config.settings import MCPServerSettings, settings
+from ...config.settings import MCPServerSettings, ToolConfig, settings
 from ...utils.command_template import execute_command_template
-from ...utils.filter_expr import parse_filter
+from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filter
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
 from ..skills.skill import SkillsLoader
@@ -51,7 +51,9 @@ _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
 )
 _SANITIZE_RE = re.compile(r"_+")
 _MAX_TOOL_NAME_LENGTH = 64
-_HASH_LENGTH = 8
+_HASH_LENGTH = 12
+_MAX_SERVER_NAME_LENGTH = (_MAX_TOOL_NAME_LENGTH - _HASH_LENGTH - 2) // 2
+_SERVER_HASH_SUFFIX_RE = re.compile(rf"_[0-9a-f]{{{_HASH_LENGTH}}}$")
 MCPTransport = Literal["stdio", "sse", "streamable-http"]
 MCP_CONNECTION_TTL_SECONDS = 20 * 60
 MCP_CONNECT_TIMEOUT_SECONDS = 30
@@ -77,16 +79,44 @@ def _sanitize_name(name: str) -> str:
     return _SANITIZE_RE.sub("_", re.sub(r"[^a-zA-Z0-9_-]", "_", name)).strip("_")
 
 
-def _limit_tool_name(name: str, max_length: int = _MAX_TOOL_NAME_LENGTH) -> str:
-    if len(name) <= max_length:
-        return name
-    digest = hashlib.sha1(name.encode("utf-8")).hexdigest()[:_HASH_LENGTH]
-    prefix_length = max_length - _HASH_LENGTH - 1
-    return f"{name[:prefix_length]}_{digest}"
+def _sanitize_server_name(server_name: str) -> str:
+    name = _sanitize_name(server_name)
+    if not name:
+        raise ValueError("MCP server name cannot be empty after sanitization")
+    return name
+
+
+def mcp_server_name_for_model(server_name: str) -> str:
+    """生成服务目录、搜索和工具名共用的服务名字段。"""
+    server = _sanitize_server_name(server_name)
+    if server == server_name and len(server) <= _MAX_SERVER_NAME_LENGTH and not _SERVER_HASH_SUFFIX_RE.search(server):
+        return server
+
+    # Reserve the hash suffix for rewritten names so an ordinary name cannot shadow one.
+    digest = hashlib.sha256(server_name.encode("utf-8")).hexdigest()[:_HASH_LENGTH]
+    stem = server[:_MAX_SERVER_NAME_LENGTH - _HASH_LENGTH - 1].rstrip("_")
+    return f"{stem}_{digest}"
 
 
 def _mcp_tool_name(server_name: str, tool_name: str) -> str:
-    return _limit_tool_name(_sanitize_name(f"mcp_{server_name}_{tool_name}"))
+    prefix = f"mcp__{mcp_server_name_for_model(server_name)}__"
+    tool = _sanitize_name(tool_name) or "tool"
+    name = prefix + tool
+    if tool == tool_name and len(name) <= _MAX_TOOL_NAME_LENGTH:
+        return name
+
+    # Hash the raw pair when normalization or truncation loses information.
+    identity = json.dumps((server_name, tool_name)).encode("ascii")
+    digest = hashlib.sha256(identity).hexdigest()[:_HASH_LENGTH]
+    suffix = f"__{digest}"
+    tool_budget = _MAX_TOOL_NAME_LENGTH - len(prefix) - len(suffix)
+    return prefix + tool[:tool_budget].rstrip("_") + suffix
+
+
+def iter_visible_mcp_servers(config: ToolConfig, context: FilterContext) -> Iterator[tuple[str, MCPServerSettings]]:
+    for server_name, server_config in config.mcp_servers.items():
+        if filter_allows_access(server_config.filter, context):
+            yield server_name, server_config
 
 
 def _is_transient(exc: BaseException) -> bool:
@@ -381,6 +411,7 @@ class MCPServerConfig:
     description: str = ""
 
     def __post_init__(self) -> None:
+        _sanitize_server_name(self.server_name)
         if not self.command and not self.url:
             raise ValueError("MCP server must define either command or url")
         if self.command and self.url:
@@ -409,7 +440,9 @@ class MCPToolBinding:
 class MCPServerRegistration:
     config: MCPServerConfig
     user_id: str | None = None
+    defer_loading: bool = False
     _session: Any | None = dataclass_field(default=None, init=False, repr=False)
+    _server_purpose: str = dataclass_field(default="", init=False, repr=False)
     _bindings: list[MCPToolBinding] | None = dataclass_field(default=None, init=False, repr=False)
     _lock: asyncio.Lock = dataclass_field(default_factory=asyncio.Lock, init=False, repr=False)
     _owner_task: asyncio.Task[None] | None = dataclass_field(default=None, init=False, repr=False)
@@ -429,6 +462,10 @@ class MCPServerRegistration:
     @property
     def connection_scope(self) -> MCPConnectionScope:
         return self.user_id, self.config.workspace
+
+    @property
+    def tools_ready(self) -> bool:
+        return not self._retired and self._session is not None and self._bindings is not None
 
     def retire(self) -> None:
         """Prevent stale agent references from reopening an evicted registration."""
@@ -464,7 +501,7 @@ class MCPServerRegistration:
             status = "disconnected"
         elif task is not None and not task.done():
             status = "connecting"
-        elif self._session is not None and self._bindings is not None:
+        elif self.tools_ready:
             status = "ready"
         elif self._last_error is not None:
             status = "unavailable"
@@ -472,7 +509,7 @@ class MCPServerRegistration:
             status = "disconnected"
         tools = [binding.func.__name__ for binding in self._bindings or []] if status == "ready" else []
         return {
-            "description": self.config.description,
+            "description": (self._server_purpose if self._session is not None else "") or self.config.description,
             "status": status,
             "transport": self.config.transport,
             "tool_count": len(tools),
@@ -761,7 +798,15 @@ class MCPServerRegistration:
                         list_roots_callback=list_roots_callback,
                     )
                 )
-                await asyncio.wait_for(session.initialize(), timeout=cfg.tool_timeout)
+                initialized = await asyncio.wait_for(session.initialize(), timeout=cfg.tool_timeout)
+                server_info = _get_attr_or_key(initialized, "serverInfo")
+                description = _get_attr_or_key(server_info, "description")
+                instructions = (_get_attr_or_key(initialized, "instructions") or "").strip()
+                self._server_purpose = (
+                    instructions
+                    or (description.strip() if isinstance(description, str) else "")
+                    or cfg.description.strip()
+                )
                 self._session = session
                 self._wrapped_command = command
                 logger.info("MCP server '{}' connected", cfg.server_name)
@@ -876,16 +921,14 @@ def create_mcp_registration(
     tool_timeout: float = 30.0,
     connect_timeout: float | None = None,
     filter: str | None = None,
+    defer_loading: bool = False,
 ) -> MCPServerRegistration:
     """Create an MCP server registration from configuration."""
 
-    sanitized_server_name = _sanitize_name(server_name)
-    if not sanitized_server_name:
-        raise ValueError("MCP server name cannot be empty")
     normalized_transport = _normalize_transport(command, url, transport)
     return MCPServerRegistration(
         MCPServerConfig(
-            server_name=sanitized_server_name,
+            server_name=server_name,
             description=description,
             workspace=workspace.resolve(),
             command=command,
@@ -904,7 +947,8 @@ def create_mcp_registration(
             ),
             filter=filter,
             skills_loader=skills_loader,
-        )
+        ),
+        defer_loading=defer_loading,
     )
 
 
@@ -933,6 +977,7 @@ def create_mcp_registration_from_config(
         connect_timeout=config.connect_timeout,
         filter=config.filter,
         skills_loader=skills_loader,
+        defer_loading=config.defer_loading,
     )
 
 
@@ -942,7 +987,8 @@ def _hashable_mapping(value: Mapping[str, str] | None) -> tuple[tuple[str, str],
     return tuple(sorted((str(key), str(item)) for key, item in value.items()))
 
 
-def _persistent_registration_key(config: MCPServerConfig) -> tuple[Any, ...]:
+def _persistent_registration_key(registration: MCPServerRegistration) -> tuple[Any, ...]:
+    config = registration.config
     loader = config.skills_loader if config.command else None
     return (
         config.server_name,
@@ -961,6 +1007,7 @@ def _persistent_registration_key(config: MCPServerConfig) -> tuple[Any, ...]:
         float(config.tool_timeout),
         float(config.connect_timeout),
         config.filter,
+        registration.defer_loading,
         loader.channel if loader is not None else None,
         loader.user_organization if loader is not None else None,
         loader.not_interactive if loader is not None else False,
@@ -987,13 +1034,14 @@ async def get_session_mcp_registration_from_config(
     )
     if not user_scoped:
         # Shared transports and roots must never inherit the first user's workspace.
-        workspace = settings.path.cache_path / "mcp" / _sanitize_name(server_name)
+        server_key = hashlib.sha256(server_name.encode("utf-8")).hexdigest()
+        workspace = settings.path.cache_path / "mcp" / f"server__{server_key}"
     registration = create_mcp_registration_from_config(
         server_name, config, workspace=workspace, skills_loader=skills_loader,
     )
     if user_scoped:
         registration.user_id = user_id
-    key = _persistent_registration_key(registration.config)
+    key = _persistent_registration_key(registration)
     async with _mcp_connections_lock():
         session_connections = MCP_CONNECTIONS.setdefault(registration.connection_scope, {})
         cached = session_connections.get(key)
@@ -1027,7 +1075,7 @@ async def _refresh_session_expiry(registration: MCPServerRegistration) -> None:
     scope = registration.connection_scope
     async with _mcp_connections_lock():
         registrations = MCP_CONNECTIONS.get(scope, {})
-        if registrations.get(_persistent_registration_key(registration.config)) is not registration:
+        if registrations.get(_persistent_registration_key(registration)) is not registration:
             return
         expiry_handle = _SESSION_EXPIRY_HANDLES.pop(scope, None)
         if expiry_handle is not None:
@@ -1120,30 +1168,40 @@ async def collect_mcp_tool(
         yield binding.schema, binding.func, binding.func.__name__
 
 
-def get_mcp_status(registrations: Mapping[str, MCPServerRegistration]) -> dict[str, Any]:
-    """Return a non-blocking snapshot of the MCP servers visible to this agent."""
-    return {"servers": {name: registration.get_status() for name, registration in registrations.items()}}
+def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegistration]):
+    def unloaded_services():
+        for name, registration in registrations.items():
+            status = registration.get_status()
+            if status["status"] == "ready" and not registration.defer_loading:
+                continue
+            purpose = registration.config.description
+            if registration.defer_loading:
+                purpose = status.get("description", purpose)
+            description = " ".join(purpose.splitlines()).strip() or "未配置用途说明"
+            yield mcp_server_name_for_model(name), description, status["status"], registration.defer_loading
 
+    async def query_unloaded_mcp_servers() -> str:
+        """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回模型可见的服务名、用途、状态和是否延迟加载。
 
-def build_mcp_status_tool(*, registrations: Mapping[str, MCPServerRegistration]):
-    async def query_mcp_status() -> str:
-        """查询 MCP 状态及可用工具。connecting 表示后台连接中；ready 后工具会自动出现在后续模型调用中。
-
-        根据配置的服务用途判断当前任务是否需要等待相关 MCP；不依赖其能力时可继续处理任务。
-        本工具立即返回，不等待连接；unavailable 表示上次连接失败，下次对话会立即在后台重试。
+        根据服务描述判断当前任务是否需要等待相关 MCP。
+        状态查询立即返回。connecting 表示后台连接中，ready 表示已就绪，
+        unavailable 表示上次连接失败，disconnected 表示未连接。
         """
-        return json.dumps(get_mcp_status(registrations), ensure_ascii=False)
+        lines = []
+        for name, purpose, status, defer in unloaded_services():
+            lines.append(f"- {name} | {purpose} | 状态 {status} | 延迟加载 {'是' if defer else '否'}")
+        return "\n".join(lines) or "当前没有未加载的 MCP 服务。"
 
-    if registrations:
-        descriptions = {
-            name: registration.config.description or "未配置用途说明"
-            for name, registration in registrations.items()
-        }
-        query_mcp_status.__doc__ = (
-            f"{inspect.cleandoc(query_mcp_status.__doc__)}\n\n"
-            f"当前通道的 MCP 服务及用途：\n{json.dumps(descriptions, ensure_ascii=False)}"
+    services = "\n".join(
+        f"- {name} | {purpose}" + (" | 延迟加载" if defer else "")
+        for name, purpose, _, defer in unloaded_services()
+    )
+    if services:
+        query_unloaded_mcp_servers.__doc__ = (
+            f"{inspect.cleandoc(query_unloaded_mcp_servers.__doc__)}\n\n"
+            f"尚未就绪或延迟加载的 MCP 服务及用途\n{services}"
         )
-    return query_mcp_status
+    return query_unloaded_mcp_servers
 
 
 def register_mcp_bindings(
@@ -1155,19 +1213,18 @@ def register_mcp_bindings(
     not_interactive: bool,
     requires_confirmation: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None,
 ) -> None:
-    if task.cancelled():
+    if not task.done() or task.cancelled():
         return
     bindings = task.result()
     if registration.get_status()["status"] != "ready":
         return
+
     # Keep this callback synchronous: chat must see either none or all of this
     # server's tools, with schemas and callables drawn from the same snapshot.
     for binding in bindings:
         tool_json, tool_func = binding.schema, binding.func
-        if any(
-            fnmatchcase(tool_func.mcp_original_name, pattern)
-            for pattern in execution_request_tools
-        ):
+        original_name = tool_func.mcp_original_name
+        if any(fnmatchcase(original_name, pattern) for pattern in execution_request_tools):
             if not_interactive and requires_confirmation is None:
                 continue
             tool_func = build_execution_request_tool(
@@ -1175,5 +1232,6 @@ def register_mcp_bindings(
                 requires_confirmation=requires_confirmation,
                 not_interactive=not_interactive,
             )
+            tool_func.mcp_original_name = original_name
             tool_json = execution_request_schema(tool_json)
-        provider.register_mcp_tool(tool_func, tool_json=tool_json)
+        provider.register_mcp_tool(tool_func, tool_json=tool_json, defer_loading=registration.defer_loading)

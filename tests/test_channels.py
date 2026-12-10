@@ -1,7 +1,6 @@
 """Custom JWT channels select public and matching Skill/MCP resources."""
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -310,15 +309,17 @@ async def test_mcp_only_registers_public_and_matching_servers(
         async def tool():
             return name
 
+        tool.mcp_original_name = name
         task = asyncio.get_running_loop().create_future()
         task.set_result([mcp_client.MCPToolBinding(schema={"function": {"name": name}}, func=tool)])
         return SimpleNamespace(
             config=server_config,
+            defer_loading=server_config.defer_loading,
             start_tool_discovery=lambda: task,
             get_status=lambda: {"status": "ready"},
         )
 
-    def register_mcp_tool(_tool, *, tool_json):
+    def register_mcp_tool(_tool, *, tool_json, defer_loading):
         registered.append(tool_json["function"]["name"])
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
@@ -338,14 +339,12 @@ async def test_mcp_only_registers_public_and_matching_servers(
         profile=profile,
     )
     assert requested == registered == expected
-    status_tool = next((tool for tool in function_tools if tool.__name__ == "query_mcp_status"), None)
+    status_tool = next((tool for tool in function_tools if tool.__name__ == "query_unloaded_mcp_servers"), None)
     if not expected:
         assert status_tool is None
         return
     assert status_tool is not None
-    assert set(json.loads(await status_tool())["servers"]) == set(expected)
-    for name in config.mcp_servers:
-        assert (f"purpose-{name}" in status_tool.__doc__) is (name in expected)
+    assert await status_tool() == "当前没有未加载的 MCP 服务。"
 
 
 def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
@@ -360,8 +359,8 @@ def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
         skills_loader=SkillsLoader(tmp_path, channel="web_client"),
     )
     assert dedicated.config.filter == 'channel("crm")'
-    assert mcp_client._persistent_registration_key(public.config) != mcp_client._persistent_registration_key(
-        dedicated.config
+    assert mcp_client._persistent_registration_key(public) != mcp_client._persistent_registration_key(
+        dedicated
     )
 
 
@@ -373,4 +372,4 @@ def test_stdio_mcp_cache_separates_skill_mounts_by_profile(tmp_path):
         )
         for profile in ("finance", "hr")
     )
-    assert mcp_client._persistent_registration_key(first.config) != mcp_client._persistent_registration_key(second.config)
+    assert mcp_client._persistent_registration_key(first) != mcp_client._persistent_registration_key(second)
