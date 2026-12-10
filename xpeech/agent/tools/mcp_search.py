@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, Field
 
 from ...provider.schema import RegisteredTool
+from .mcp_client import mcp_server_name_for_model
 
 if TYPE_CHECKING:
     from .mcp_client import MCPServerRegistration
@@ -38,8 +39,6 @@ class ToolSearchIndex:
         self._postings: dict[str, list[tuple[str, int]]] = {}
         lengths = {}
         for name, tool in tools.items():
-            # The registered name includes the server, while the original name may
-            # preserve separators or words dropped when shortening the identifier.
             name_tokens = Counter(_tokens(name.removeprefix("mcp__")))
             name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
             counts = Counter({term: frequency * _NAME_WEIGHT for term, frequency in name_tokens.items()})
@@ -70,11 +69,11 @@ class ToolSearchIndex:
         return sorted(scores, key=lambda name: (-scores[name], name))[:_MAX_ACTIVE + _MAX_ADDITIONAL]
 
 
-class ActivateDeferredMCPToolsArgs(BaseModel):
+class ActivateDeferMCPToolsArgs(BaseModel):
     query: str = Field(
         pattern=r"\S",
         description=(
-            "一个 MCP 服务可以提供多个工具。可将服务配置名与工具的原始名称或用途关键词组合搜索，"
+            "在开头使用 query_unloaded_mcp_servers 返回的服务名，可限定服务，再追加工具名或用途关键词，"
             "例如 `crm export_customers` 或 `crm 导出客户`。"
             "已知工具的完整注册名时直接填写，例如 `mcp__crm__export_customers`。"
         ),
@@ -85,30 +84,40 @@ def build_activate_defer_mcp_tools(
     provider: Any,
     *,
     registrations: Sequence[MCPServerRegistration],
-) -> Callable[[ActivateDeferredMCPToolsArgs], Awaitable[str]]:
-    async def activate_defer_mcp_tools(args: ActivateDeferredMCPToolsArgs) -> str:
+) -> Callable[[ActivateDeferMCPToolsArgs], Awaitable[str]]:
+    servers = {
+        mcp_server_name_for_model(registration.config.server_name): registration for registration in registrations
+    }
+
+    async def activate_defer_mcp_tools(args: ActivateDeferMCPToolsArgs) -> str:
         """查找并激活尚未出现在工具列表里的延迟 MCP 工具。任务需要某个延迟 MCP 的能力且当前没有合适工具时，先调用本工具。
 
         可以根据 query_unloaded_mcp_servers 工具描述中的服务用途选择服务，再用服务名、动作或业务对象的关键词搜索。
         用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
         返回 JSON 对象，三个字段均为名称列表：
-        - activated_tools：本次激活的工具，从下一次模型请求起可直接调用。
+        - activated_tools：本次激活的工具的完整注册名，与下一次模型请求中的工具定义一致。
         - other_matches：其余最多 16 个候选，可用完整名称再次搜索。
-        - connecting_servers：本次搜索跳过的、正在连接的延迟 MCP 服务。
+        - connecting_servers：本次搜索跳过的、正在连接的延迟 MCP 服务名，与状态查询一致。
         """
         connecting_servers = []
-        ready_names = set()
-        for registration in registrations:
+        ready_names: set[str] = set()
+        for server_name, registration in servers.items():
             status = registration.get_status()
             if status["status"] == "connecting":
-                connecting_servers.append(registration.config.server_name)
+                connecting_servers.append(server_name)
             elif status["status"] == "ready":
                 ready_names.update(status["tools"])
+
+        query = args.query.strip()
+        service_name = query.split(maxsplit=1)[0] if query else ""
+        requested_server = service_name if service_name in servers and query not in ready_names else None
         searchable_tools = {
             name: tool for name, tool in provider.total_defer_mcp_tools.items()
-            if name in ready_names
+            if name in ready_names and (requested_server is None or tool.mcp_server_name == requested_server)
         }
-        names = ToolSearchIndex(searchable_tools).search(args.query)
+        names = ToolSearchIndex(searchable_tools).search(query)
+        if not names and requested_server is not None and query == service_name:
+            names = sorted(searchable_tools)[:_MAX_ACTIVE + _MAX_ADDITIONAL]
         selected = provider.set_active_defer_mcp_tools(names[:_MAX_ACTIVE])
         return json.dumps(
             {

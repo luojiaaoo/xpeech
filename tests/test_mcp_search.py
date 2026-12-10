@@ -13,7 +13,7 @@ from xpeech.agent.prompt.helper import is_system_message
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tools import mcp_client, registry
-from xpeech.agent.tools.mcp_search import ActivateDeferredMCPToolsArgs
+from xpeech.agent.tools.mcp_search import ActivateDeferMCPToolsArgs
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters
@@ -377,7 +377,7 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
         )
         assert provider.total_defer_mcp_tools == {}
         activate_tools = provider.default_tools["activate_defer_mcp_tools"].func
-        assert json.loads(await activate_tools(ActivateDeferredMCPToolsArgs(query=restored_name))) == {
+        assert json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query=restored_name))) == {
             "activated_tools": [], "other_matches": [], "connecting_servers": ["crm", "offline"],
         }
         assert restored_name not in await provider._resolve_tools()
@@ -391,7 +391,7 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
         finish_connecting.set()
         await crm.start_tool_discovery()
         await asyncio.sleep(0)
-        assert json.loads(await activate_tools(ActivateDeferredMCPToolsArgs(query=restored_name))) == {
+        assert json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query=restored_name))) == {
             "activated_tools": [restored_name, "mcp__crm__find_customer"],
             "other_matches": [],
             "connecting_servers": ["offline"],
@@ -405,18 +405,70 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
             name for name in await provider._resolve_tools() if name.startswith("mcp__")
         } == {restored_name}
 
-        result = json.loads(await activate_tools(ActivateDeferredMCPToolsArgs(query=restored_name)))
+        result = json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query=restored_name)))
         assert result == {
             "activated_tools": [restored_name, "mcp__crm__find_customer"],
             "other_matches": [],
             "connecting_servers": [],
         }
         assert provider.loaded_active_mcp_tool_names == ("mcp__crm__find_customer_invoices", "mcp__crm__find_customer")
-        result = json.loads(await activate_tools(ActivateDeferredMCPToolsArgs(query="mcp__crm__find_customer")))
+        result = json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query="mcp__crm__find_customer")))
         assert result["activated_tools"] == ["mcp__crm__find_customer", restored_name]
-        assert json.loads(await activate_tools(ActivateDeferredMCPToolsArgs(query="nohits"))) == {
+        assert json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query="nohits"))) == {
             "activated_tools": [], "other_matches": [], "connecting_servers": [],
         }
         assert provider.loaded_active_mcp_tool_names == ()
+    finally:
+        await mcp_client.close_all_mcp_connections()
+
+
+@pytest.mark.asyncio
+async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, monkeypatch, make_openai_sdk_client):
+    raw_names = ("crm", "crm 财务", "crm 人事", "crm-" + "quarterly-reports-" * 5, "-")
+    finish_connecting = asyncio.Event()
+
+    async def connect(registration):
+        await finish_connecting.wait()
+        registration._session = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=[
+            {"name": "export_report", "description": "Export a report"},
+        ])))
+
+    monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    config = ToolConfig.model_validate({"mcpServers": {
+        name: {"url": "https://crm.example.test/mcp", "defer_loading": True} for name in raw_names
+    }})
+    try:
+        await registry.register_tools(
+            user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm",
+        )
+        status_tool = provider.default_tools["query_unloaded_mcp_servers"]
+        assert status_tool.mcp_server_name is None
+        activate_tools = provider.default_tools["activate_defer_mcp_tools"].func
+        shown_names = [line.removeprefix("- ").split(" | ", 1)[0] for line in (await status_tool.func()).splitlines()]
+        assert shown_names == [mcp_client.mcp_server_name_for_model(name) for name in raw_names]
+        assert len(set(shown_names)) == len(raw_names)
+        description = status_tool.tool_json["function"]["description"]
+        assert all(f"- {name} |" in description for name in shown_names)
+        assert json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query=shown_names[0]))) == {
+            "activated_tools": [], "other_matches": [], "connecting_servers": shown_names,
+        }
+
+        finish_connecting.set()
+        await wait_for_discovery()
+        for raw_name, shown_name in zip(raw_names, shown_names, strict=True):
+            registered_name = mcp_client._mcp_tool_name(raw_name, "export_report")
+            for query in (shown_name, f"{shown_name} export_report"):
+                result = json.loads(await activate_tools(ActivateDeferMCPToolsArgs(query=query)))
+                assert result == {
+                    "activated_tools": [registered_name],
+                    "other_matches": [],
+                    "connecting_servers": [],
+                }
+                tool = (await provider._resolve_tools())[registered_name]
+                assert tool.mcp_server_name == shown_name
+                assert tool.tool_json["function"]["name"] == result["activated_tools"][0]
+                assert registered_name.split("__", 2)[1] == shown_name
     finally:
         await mcp_client.close_all_mcp_connections()

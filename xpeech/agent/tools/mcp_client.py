@@ -52,6 +52,8 @@ _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
 _SANITIZE_RE = re.compile(r"_+")
 _MAX_TOOL_NAME_LENGTH = 64
 _HASH_LENGTH = 12
+_MAX_SERVER_NAME_LENGTH = (_MAX_TOOL_NAME_LENGTH - _HASH_LENGTH - 2) // 2
+_SERVER_HASH_SUFFIX_RE = re.compile(rf"_[0-9a-f]{{{_HASH_LENGTH}}}$")
 MCPTransport = Literal["stdio", "sse", "streamable-http"]
 MCP_CONNECTION_TTL_SECONDS = 20 * 60
 MCP_CONNECT_TIMEOUT_SECONDS = 30
@@ -88,29 +90,31 @@ def _sanitize_server_name(server_name: str) -> str:
     return name
 
 
-def mcp_tool_name_prefixes(server_name: str) -> tuple[str, str]:
-    """返回该服务工具名中的普通前缀和截短后的前缀。"""
+def mcp_server_name_for_model(server_name: str) -> str:
+    """生成服务目录、搜索和工具名共用的服务名字段。"""
     server = _sanitize_server_name(server_name)
-    shortened = server[:(_MAX_TOOL_NAME_LENGTH - _HASH_LENGTH - 2) // 2].rstrip("_")
-    return f"mcp__{server}__", f"mcp__{shortened}__"
+    if server == server_name and len(server) <= _MAX_SERVER_NAME_LENGTH and not _SERVER_HASH_SUFFIX_RE.search(server):
+        return server
+
+    # Reserve the hash suffix for rewritten names so an ordinary name cannot shadow one.
+    digest = hashlib.sha256(server_name.encode("utf-8")).hexdigest()[:_HASH_LENGTH]
+    stem = server[:_MAX_SERVER_NAME_LENGTH - _HASH_LENGTH - 1].rstrip("_")
+    return f"{stem}_{digest}"
 
 
 def _mcp_tool_name(server_name: str, tool_name: str) -> str:
-    prefix, shortened_prefix = mcp_tool_name_prefixes(server_name)
+    prefix = f"mcp__{mcp_server_name_for_model(server_name)}__"
     tool = _sanitize_name(tool_name) or "tool"
     name = prefix + tool
-    if prefix == f"mcp__{server_name}__" and tool == tool_name and len(name) <= _MAX_TOOL_NAME_LENGTH:
+    if tool == tool_name and len(name) <= _MAX_TOOL_NAME_LENGTH:
         return name
 
     # Hash the raw pair when normalization or truncation loses information.
     identity = json.dumps((server_name, tool_name)).encode("ascii")
     digest = hashlib.sha256(identity).hexdigest()[:_HASH_LENGTH]
     suffix = f"__{digest}"
-    max_name_length = _MAX_TOOL_NAME_LENGTH - len(suffix)
-    if len(name) > max_name_length:
-        tool = tool[:max_name_length - len(shortened_prefix)].rstrip("_")
-        name = shortened_prefix + tool
-    return name + suffix
+    tool_budget = _MAX_TOOL_NAME_LENGTH - len(prefix) - len(suffix)
+    return prefix + tool[:tool_budget].rstrip("_") + suffix
 
 
 def iter_visible_mcp_servers(config: ToolConfig, context: FilterContext) -> Iterator[tuple[str, MCPServerSettings]]:
@@ -1181,10 +1185,10 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
             if registration.defer_loading:
                 purpose = status.get("description", purpose)
             description = " ".join(purpose.splitlines()).strip() or "未配置用途说明"
-            yield name, description, status["status"], registration.defer_loading
+            yield mcp_server_name_for_model(name), description, status["status"], registration.defer_loading
 
     async def query_unloaded_mcp_servers() -> str:
-        """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回名称、用途、状态和是否延迟加载。
+        """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回模型可见的服务名、用途、状态和是否延迟加载。
 
         根据服务描述判断当前任务是否需要等待相关 MCP。
         状态查询立即返回。connecting 表示后台连接中，ready 表示已就绪，

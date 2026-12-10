@@ -48,6 +48,7 @@ def test_qualified_tool_names_distinguish_boundaries_and_normalized_names():
         ("sales_ops", "list"),
         ("客户CRM", "导出客户"),
         ("销售CRM", "导出客户"),
+        (long_server, "ping"),
         (long_server, long_tool + "a"),
         (long_server, long_tool + "b"),
     ]
@@ -55,7 +56,10 @@ def test_qualified_tool_names_distinguish_boundaries_and_normalized_names():
     assert len(set(names)) == len(identities)
     assert all(re.fullmatch(r"mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+", name) and len(name) <= 64 for name in names)
     for (server, _), name in zip(identities, names):
-        assert name.startswith(mcp_client.mcp_tool_name_prefixes(server))
+        assert name.split("__", 2)[1] == mcp_client.mcp_server_name_for_model(server)
+
+    generated_name = mcp_client.mcp_server_name_for_model("sales.ops")
+    assert mcp_client.mcp_server_name_for_model(generated_name) != generated_name
 
 
 @pytest.mark.parametrize("server_name", ["", "  ", "___", "...", "客户服务"])
@@ -67,7 +71,7 @@ def test_rejects_mcp_server_names_that_sanitize_to_empty(tmp_path, server_name):
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
     with pytest.raises(ValueError, match=error):
-        mcp_client.mcp_tool_name_prefixes(server_name)
+        mcp_client.mcp_server_name_for_model(server_name)
 
 
 @pytest.mark.asyncio
@@ -1173,9 +1177,8 @@ async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_pat
 
         names = [mcp_client._mcp_tool_name(registration.config.server_name, "ping") for registration in registrations]
         assert len(set(names)) == len(server_names)
-        assert names[0].startswith("mcp__crm_ops__ping__")
         assert names[1] == "mcp__crm_ops__ping"
-        assert names[2].startswith("mcp__CRM__ping__")
+        assert names[0].endswith("__ping") and names[2].endswith("__ping")
     finally:
         await mcp_client.close_all_mcp_connections()
 

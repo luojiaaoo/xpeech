@@ -801,7 +801,7 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `activate_defer_mcp_tools` 按名称和说明做 BM25 搜索并激活。每次搜索以前 8 个命中替换激活名单，从下一次模型请求起，名单内已注册的延迟工具可以调用。搜索只覆盖已就绪的延迟 MCP 服务中已注册的工具。返回值为 JSON 对象，`activated_tools` 列出本次激活的工具名，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出本次跳过的、正在连接的延迟 MCP 服务名。三个字段始终返回，没有条目时为空数组。恢复会话时读取 YAML 的 `active_defer_mcp_tools`，旧版列表格式从空名单开始。每次模型请求只启用名单内已注册的延迟工具。上下文压缩按普通历史处理工具搜索记录。默认加载的工具持续可用。
 
-Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道尚未就绪或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出一个 MCP 的配置名称、描述、状态和是否延迟加载。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
+Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道尚未就绪或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名，`activated_tools` 使用模型工具定义中的完整注册名。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
 
 每个 MCP 可配置 `description` 说明用途。所有服务在握手后按 `instructions`、`serverInfo.description`、配置里的 `description` 的顺序选用第一项非空说明。查询尚未就绪的普通服务时展示配置里的说明，查询延迟加载的服务时展示连接记录中的说明。查询结果即时读取这些信息，后台发现完成时同名覆盖注册查询工具，供后续模型请求使用更新后的描述。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `query_unloaded_mcp_servers`。
 
@@ -888,7 +888,8 @@ stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `
 MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
 
 模型可见的工具名采用 `mcp__<server>__<tool>` 格式，例如 `mcp__filesystem__read_file`。
-服务名和工具名各自规范化，名称发生变化或超出 64 字符时，追加由两个原名计算的哈希后缀。
+同一服务的所有工具共用最多 25 字符的 `<server>` 字段。服务字段规范化、截短或与保留的哈希后缀格式冲突时，追加由原始服务名计算的哈希。
+工具名需要规范化或完整名称超出 64 字符时，只调整 `<tool>` 字段，并追加由两个原名计算的哈希后缀。
 `enabled_tools`、`execution_request_tools` 和 `execution_request_tool_prompts` 的 key 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。
 
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。

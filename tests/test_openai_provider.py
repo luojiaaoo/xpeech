@@ -222,7 +222,8 @@ async def test_mcp_tools_keep_schema_and_callable(make_openai_sdk_client, defer_
     async def mcp_tool() -> str:
         return "ok"
 
-    tool_json = {"type": "function", "function": {"name": "mcp_tool"}}
+    mcp_tool.__name__ = "mcp__crm_ops__find_customer__123456789abc"
+    tool_json = {"type": "function", "function": {"name": mcp_tool.__name__}}
     provider = OpenAIProvider(
         client=make_openai_sdk_client(),
         default_model="test",
@@ -233,9 +234,10 @@ async def test_mcp_tools_keep_schema_and_callable(make_openai_sdk_client, defer_
 
     assert result is None
     tools = provider.total_defer_mcp_tools if defer_loading else provider.default_tools
-    registered_tool = tools["mcp_tool"]
+    registered_tool = tools[mcp_tool.__name__]
     assert registered_tool.func.__wrapped__ is mcp_tool
     assert registered_tool.tool_json is tool_json
+    assert registered_tool.mcp_server_name == "crm_ops"
     assert await registered_tool.func() == "ok"
 
 

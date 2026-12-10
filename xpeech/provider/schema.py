@@ -20,6 +20,17 @@ class RegisteredTool:
     tool_json: dict[str, Any]
     source: Literal["system_tools", "mcp_tools"] = "system_tools"
 
+    @property
+    def mcp_server_name(self) -> str | None:
+        """从已注册的 MCP 函数名读取服务名字段。"""
+        if self.source != "mcp_tools":
+            return None
+
+        parts = getattr(self.func, "__name__", "").split("__", 2)
+        if len(parts) == 3 and parts[0] == "mcp" and parts[1] and parts[2]:
+            return parts[1]
+        return None
+
 
 ToolRegistry: TypeAlias = dict[str, RegisteredTool]
 
