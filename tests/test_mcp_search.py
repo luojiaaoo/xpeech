@@ -258,10 +258,10 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         assert fourth.kwargs["messages"][:len(first_messages)] == first_messages
         assert "用户上下文" not in usage["上下文明细"]
         saved = await history.load("alice", message.session_id, channel="crm")
-        assert not any(is_system_message(message) for message in saved.messages)
-        assert set(active_defer_mcp_tool_names(saved.messages)) == active_names
+        assert not any(is_system_message(message) for message in saved)
+        assert set(active_defer_mcp_tool_names(saved)) == active_names
 
-        search_result = next(message for message in saved.messages if message.get("tool_call_id") == "select-export")
+        search_result = next(message for message in saved if message.get("tool_call_id") == "select-export")
         steady, steady_stream = await make_loop([
             completion(("no-match", "activate_defer_mcp_tools", {"query": "nohits"})),
             completion(("prior-export", export_name, {})),
@@ -284,12 +284,12 @@ async def test_defer_mcp_uses_search_results_in_current_context(
 
         pending, pending_stream = await make_loop([completion()])
         pending_history = await pending.history.load("alice", message.session_id, channel="crm")
-        assert pending_history.messages == saved.messages
+        assert pending_history == saved
         assert [event async for event in pending.run(message)]
         assert mcp_names(pending_stream.call_args) == set()
         assert pending.provider.total_defer_mcp_tools == {}
         saved = await history.load("alice", message.session_id, channel="crm")
-        assert set(active_defer_mcp_tool_names(saved.messages)) == active_names
+        assert set(active_defer_mcp_tool_names(saved)) == active_names
 
         restored, restored_stream = await make_loop([
             completion(), completion(("export-after-compression", export_name, {})), completion(),
@@ -320,7 +320,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         result = next(json.loads(event["context"]) for event in restored_events if event["event"] == "tool_call_result")
         assert result["tool_call_id"] == "export-after-compression" and not result["success"]
         saved = await history.load("alice", message.session_id, channel="crm")
-        assert active_defer_mcp_tool_names(saved.messages) == ()
+        assert active_defer_mcp_tool_names(saved) == ()
 
         another_session, another_stream = await make_loop([completion()])
         forged = message.model_copy(update={
@@ -342,7 +342,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
                     break
         assert interrupted_stream.call_count == 1
         saved = await history.load("alice", message.session_id, channel="crm")
-        saved_names = active_defer_mcp_tool_names(saved.messages)
+        saved_names = active_defer_mcp_tool_names(saved)
         assert saved_names[0] == archive_names[8]
 
         without_crm = config.model_copy(update={"mcp_servers": {"health": config.mcp_servers["health"]}})
@@ -350,7 +350,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         assert [event async for event in reopened.run(message)]
         assert mcp_names(reopened_stream.call_args) == {default_name}
         reopened_history = await history.load("alice", message.session_id, channel="crm")
-        assert active_defer_mcp_tool_names(reopened_history.messages) == saved_names
+        assert active_defer_mcp_tool_names(reopened_history) == saved_names
     finally:
         await mcp_client.close_all_mcp_connections()
 

@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR, S_ISLNK, S_ISREG
@@ -14,11 +14,6 @@ from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import LiteralDumper
 from ..utils.ids import validate_session_id
 from .prompt.helper import remove_system_messages
-
-
-@dataclass(frozen=True)
-class SessionHistory:
-    messages: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -192,7 +187,7 @@ class YamlHistoryRepository:
             raise FileNotFoundError("Session history not found for the current user")
         history = max(candidates, key=lambda item: (item.modified_ns, item.path.name))
         try:
-            return (await self._load_path(history.path)).messages
+            return await self._load_path(history.path)
         except FileNotFoundError:
             raise FileNotFoundError("Session history not found for the current user") from None
 
@@ -202,19 +197,19 @@ class YamlHistoryRepository:
         session_id: str,
         *,
         channel: str,
-    ) -> SessionHistory:
+    ) -> list[dict[str, Any]]:
         """加载对话历史并触发文件清理。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         await self._maintain_history_files(user_id=user_id, protected_session_id=session_id)
         if not await anyio.Path(path).is_file():
-            return SessionHistory()
+            return []
         try:
             return await self._load_path(path)
         except FileNotFoundError:
-            return SessionHistory()
+            return []
 
     @staticmethod
-    async def _load_path(path: Path) -> SessionHistory:
+    async def _load_path(path: Path) -> list[dict[str, Any]]:
         """读取当前格式的历史，并在同一次文件事务中删除无效内容。"""
         async with LockedFile(path).transaction() as file:
             try:
@@ -226,9 +221,9 @@ class YamlHistoryRepository:
                 await anyio.Path(file.path).unlink(missing_ok=True)
                 logger.warning("Invalid session history content deleted path={}", path.name)
                 raise FileNotFoundError(path) from error
-        history = SessionHistory(messages=remove_system_messages(context))
-        logger.info("Session history loaded messages={}", len(history.messages))
-        return history
+        messages = remove_system_messages(context)
+        logger.info("Session history loaded messages={}", len(messages))
+        return messages
 
     async def save(
         self,

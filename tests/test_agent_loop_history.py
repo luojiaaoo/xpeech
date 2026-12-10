@@ -8,7 +8,6 @@ from sqlalchemy.orm import Session, make_transient_to_detached
 from sqlalchemy.orm.exc import DetachedInstanceError
 
 import xpeech.agent.loop as loop_module
-from xpeech.agent.history import SessionHistory
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
@@ -91,7 +90,7 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
     agent_loop.user_organization = None
-    agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=SessionHistory()), save=AsyncMock())
+    agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=[]), save=AsyncMock())
     agent_loop.compressor = SimpleNamespace(should_compress=AsyncMock(return_value=False))
     agent_loop.chat = AsyncMock(return_value=LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks()))
     agent_loop.records = SimpleNamespace(append=AsyncMock())
@@ -136,7 +135,7 @@ async def test_token_usage_is_emitted_after_saved_record_expires(tmp_path, make_
     )
     provider.chat = AsyncMock(return_value=response)
     agent_loop = AgentLoop(channel="test", provider=provider, workspace=tmp_path)
-    agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=SessionHistory()), save=AsyncMock())
+    agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=[]), save=AsyncMock())
 
     async def save_record(record, *, messages):
         # 重现提交后字段过期、会话关闭后的真实 ORM 状态，无需连接数据库。
@@ -227,7 +226,7 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
     assert await agent_loop.compressor.should_compress(messages)
     assert not await agent_loop.compressor._is_within_target(messages)
 
-    agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=SessionHistory()), save=AsyncMock())
+    agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=[]), save=AsyncMock())
     agent_loop.records = SimpleNamespace(append=AsyncMock())
     agent_loop.memory_consolidator = SimpleNamespace(consolidate=AsyncMock())
     agent_loop.compressor.compress = AsyncMock(side_effect=lambda messages: messages)
@@ -289,7 +288,7 @@ async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatc
     agent_loop.channel = "test"
     agent_loop.user_organization = "公司/研发/平台"
     agent_loop.history = SimpleNamespace(
-        load=AsyncMock(return_value=SessionHistory(messages=[{"role": "user", "content": "old context"}])),
+        load=AsyncMock(return_value=[{"role": "user", "content": "old context"}]),
         save=AsyncMock(),
         delete=AsyncMock(),
     )
@@ -369,7 +368,7 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     agent_loop.channel = "test"
     agent_loop.user_organization = None
     agent_loop.history = SimpleNamespace(
-        load=AsyncMock(return_value=SessionHistory()),
+        load=AsyncMock(return_value=[]),
         save=AsyncMock(),
         delete=AsyncMock(),
     )
@@ -435,7 +434,7 @@ async def test_request_yaml_retains_new_messages_across_multiple_compressions(tm
     agent_loop.channel = "test"
     agent_loop.user_organization = None
     agent_loop.history = SimpleNamespace(
-        load=AsyncMock(return_value=SessionHistory(messages=[{"role": "user", "content": "previous question"}])),
+        load=AsyncMock(return_value=[{"role": "user", "content": "previous question"}]),
         save=AsyncMock(),
     )
     agent_loop.compressor = SimpleNamespace(

@@ -40,7 +40,7 @@ async def test_event_repository_appends_filters_channels_and_cleans_expired_file
     append_next_session = repository.event_appender("alice", NEXT_SESSION_ID, channel="web_client")
     await append_next_session({"event": "user", "context": "new"})
 
-    assert (await repository.load("alice", SESSION_ID, channel="web_client")).messages == events
+    assert await repository.load("alice", SESSION_ID, channel="web_client") == events
     sessions = await repository.list_channel_sessions("alice", channel="web_client")
     assert [item["session_id"] for item in sessions] == [NEXT_SESSION_ID, SESSION_ID]
     assert sessions[1]["preview"] == "hello"

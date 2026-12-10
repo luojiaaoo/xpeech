@@ -22,7 +22,7 @@ from ..utils.helper import token_counter
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
 from .helper import strip_internal_message_metadata
-from .history import SessionHistory, YamlHistoryRepository
+from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
 from .model_anomaly import ModelAnomalyGuard
 from .prompt.consolidation import SUMMARY_TOKENS
@@ -377,8 +377,8 @@ class AgentLoop:
             # 将命令后的内容作为清空上下文后的第一条用户消息。
             message.content[0].text = command_parts[1].strip()
 
-        history = (
-            SessionHistory()
+        history_messages = (
+            []
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
@@ -397,7 +397,7 @@ class AgentLoop:
             not_interactive=not_interactive,
             token_counts=token_usage.context_tokens,
         )
-        messages_yaml = set_system_prompt(history.messages, system_prompt, context_messages)
+        messages_yaml = set_system_prompt(history_messages, system_prompt, context_messages)
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
         _append_turn_message(

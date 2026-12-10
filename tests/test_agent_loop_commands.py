@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 import xpeech.agent.loop as loop_module
-from xpeech.agent.history import SessionHistory
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.memory import MemoryConsolidator, MemoryStore
 from xpeech.agent.server.schema import InboundMessage, InputText
@@ -68,15 +67,15 @@ async def test_context_commands_continue_with_trailing_prompt(
         "type": "function",
         "function": {"name": "activate_defer_mcp_tools", "arguments": "{}"},
     }
-    old_history = SessionHistory(messages=[
+    old_history = [
         old_prompt,
         {"role": "assistant", "content": "", "tool_calls": [search_call]},
         {
             "role": "tool", "tool_call_id": "search",
             "content": "<active_mcp_tools>\nmcp__crm__export\n</active_mcp_tools>",
         },
-    ])
-    load_results = [old_history, SessionHistory()] if consolidates_memory else [SessionHistory()]
+    ]
+    load_results = [old_history, []] if consolidates_memory else [[]]
     agent_loop.history = SimpleNamespace(
         load=AsyncMock(side_effect=load_results),
         save=AsyncMock(),
@@ -115,7 +114,7 @@ async def test_context_commands_continue_with_trailing_prompt(
     if consolidates_memory:
         assert agent_loop.history.load.await_count == 2
         memory_chat.assert_awaited_once()
-        assert memory_chat.await_args.kwargs["messages"][2:-1] == old_history.messages
+        assert memory_chat.await_args.kwargs["messages"][2:-1] == old_history
     else:
         agent_loop.history.load.assert_awaited_once_with("session-1", "chat-1", channel="test")
         memory_chat.assert_not_awaited()

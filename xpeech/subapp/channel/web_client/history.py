@@ -6,7 +6,7 @@ from typing import Any
 
 from loguru import logger
 
-from ....agent.history import SessionHistory, YamlHistoryRepository
+from ....agent.history import YamlHistoryRepository
 from ....utils.file_io import LockedFile
 
 
@@ -16,7 +16,7 @@ class JsonlEventHistoryRepository(YamlHistoryRepository):
     _FILE_SUFFIX = ".jsonl"
 
     @staticmethod
-    async def _load_path(path: Path) -> SessionHistory:
+    async def _load_path(path: Path) -> list[dict[str, Any]]:
         content = await LockedFile(path).read_text()
         try:
             events = [json.loads(line) for line in content.splitlines() if line.strip()]
@@ -25,7 +25,7 @@ class JsonlEventHistoryRepository(YamlHistoryRepository):
         if any(not isinstance(event, dict) for event in events):
             raise ValueError(f"Invalid web event history format: {path.name}")
         logger.info("Web event history loaded events={}", len(events))
-        return SessionHistory(messages=events)
+        return events
 
     def event_appender(
         self, user_id: str, session_id: str, *, channel: str,
@@ -50,7 +50,7 @@ class JsonlEventHistoryRepository(YamlHistoryRepository):
         for history in histories:
             if history.channel != channel:
                 continue
-            events = (await self._load_path(history.path)).messages
+            events = await self._load_path(history.path)
             preview = next(
                 (
                     event.get("context", "")

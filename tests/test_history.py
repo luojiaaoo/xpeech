@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from xpeech.agent.history import SessionHistory, YamlHistoryRepository
+from xpeech.agent.history import YamlHistoryRepository
 from xpeech.exceptions import PathProtectionError
 
 SESSION_IDS = [f"018f0000-0000-7000-8000-{index:012x}" for index in range(1, 10)]
@@ -50,7 +50,7 @@ class TestYamlHistoryRepository:
             "run b",
         }
         loaded = await repository.load("alice", "00000000-0000-7000-8000-000000000000", channel="feishu")
-        assert loaded.messages == normal_history
+        assert loaded == normal_history
 
     @pytest.mark.asyncio
     async def test_save_preserves_system_messages_and_load_excludes_them(self, tmp_path: Path):
@@ -71,7 +71,7 @@ class TestYamlHistoryRepository:
 
         loaded = await repository.load("session", SESSION_IDS[0], channel="web")
 
-        assert loaded == SessionHistory(messages=[{"role": "user", "content": "hello"}])
+        assert loaded == [{"role": "user", "content": "hello"}]
         assert history_path(tmp_path, "session", "web", SESSION_IDS[0]).is_file()
         saved = yaml.safe_load(
             history_path(tmp_path, "session", "web", SESSION_IDS[0]).read_text(encoding="utf-8")
@@ -95,7 +95,7 @@ class TestYamlHistoryRepository:
         messages = [{"role": "user", "content": "valid history"}]
         await repository.save("alice", SESSION_IDS[1], messages, channel="web")
 
-        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory()
+        assert await repository.load("alice", SESSION_IDS[0], channel="web") == []
         assert not path.exists()
         assert await repository.load_session("alice", SESSION_IDS[1]) == messages
 
@@ -145,7 +145,7 @@ class TestYamlHistoryRepository:
                 os.utime(history_path(tmp_path, "alice", channel, session_id), (expired, expired))
         await repository.save("alice", SESSION_IDS[1], messages, channel="web")
 
-        assert (await repository.load("alice", SESSION_IDS[1], channel="web")).messages == messages
+        assert await repository.load("alice", SESSION_IDS[1], channel="web") == messages
 
         for session_id in ("00000000-0000-7000-8000-000000000000", SESSION_IDS[0]):
             for channel in ("web", "feishu"):
@@ -165,7 +165,7 @@ class TestYamlHistoryRepository:
         os.utime(history_path(tmp_path, "alice", "web", SESSION_IDS[1]), (expired, expired))
 
         if operation == "load":
-            assert (await repository.load("alice", SESSION_IDS[0], channel="web")).messages == messages
+            assert await repository.load("alice", SESSION_IDS[0], channel="web") == messages
         elif operation == "load_session":
             assert await repository.load_session("alice", SESSION_IDS[0]) == messages
         else:
@@ -193,10 +193,10 @@ class TestYamlHistoryRepository:
 
         assert history_path(tmp_path, "alice", "feishu", SESSION_IDS[0]).is_file()
         assert history_path(tmp_path, "alice", "web", SESSION_IDS[1]).is_file()
-        assert (await repository.load("alice", SESSION_IDS[0], channel="feishu")).messages == [
+        assert await repository.load("alice", SESSION_IDS[0], channel="feishu") == [
             {"role": "user", "content": "feishu chat"}
         ]
-        assert (await repository.load("alice", SESSION_IDS[1], channel="web")).messages == [
+        assert await repository.load("alice", SESSION_IDS[1], channel="web") == [
             {"role": "user", "content": "web chat"}
         ]
 
@@ -212,7 +212,7 @@ class TestYamlHistoryRepository:
 
         await repository.delete("session", SESSION_IDS[0], channel="web")
 
-        assert await repository.load("session", SESSION_IDS[0], channel="web") == SessionHistory()
+        assert await repository.load("session", SESSION_IDS[0], channel="web") == []
 
     @pytest.mark.asyncio
     async def test_filename_metadata_is_encoded_and_round_trips(self, tmp_path: Path):
@@ -227,7 +227,7 @@ class TestYamlHistoryRepository:
             "custom%2Fchannel",
             SESSION_IDS[0],
         ).is_file()
-        assert (await repository.load("a&b", SESSION_IDS[0], channel="custom/channel")).messages == messages
+        assert await repository.load("a&b", SESSION_IDS[0], channel="custom/channel") == messages
         [listed] = await repository.list_sessions("a&b")
         assert listed["session_id"] == SESSION_IDS[0]
         assert listed["channel"] == "custom/channel"
@@ -249,7 +249,7 @@ class TestYamlHistoryRepository:
         assert user_dir.name == directory
         [path] = user_dir.iterdir()
         assert path.name == f"channel=web&session_id={SESSION_IDS[0]}.yaml"
-        assert (await repository.load(user_id, SESSION_IDS[0], channel="web")).messages == messages
+        assert await repository.load(user_id, SESSION_IDS[0], channel="web") == messages
         await repository.delete(user_id, SESSION_IDS[0], channel="web")
         assert not path.exists()
 
@@ -297,7 +297,7 @@ class TestYamlHistoryRepository:
         nested.mkdir()
 
         if operation == "load":
-            assert (await repository.load("alice", alice_ids[0], channel="web")).messages == messages
+            assert await repository.load("alice", alice_ids[0], channel="web") == messages
         elif operation == "load_session":
             assert await repository.load_session("alice", alice_ids[0]) == messages
         else:
@@ -333,7 +333,7 @@ class TestYamlHistoryRepository:
 
         await repository.save("alice", "00000000-0000-7000-8000-000000000000", messages, channel="web")
         loaded = await repository.load("alice", "00000000-0000-7000-8000-000000000000", channel="web")
-        assert loaded.messages == messages
+        assert loaded == messages
 
         for invalid in ("chat-1", "01234567-89ab-4def-8123-456789abcdef"):
             with pytest.raises(PathProtectionError, match="UUIDv7"):
