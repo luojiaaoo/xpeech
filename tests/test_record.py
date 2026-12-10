@@ -226,11 +226,6 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
         async def chat_count_tool_tokens(self, **_kwargs):
             return {"system_tools": 0, "mcp_tools": 0}
 
-        active_mcp_tool_names = ()
-
-        def set_active_defer_mcp_tools(self, names):
-            return tuple(names)
-
     async def build_test_context_messages(
         workspace: Path, *, user_id, channel, user_organization, not_interactive, token_counts
     ):

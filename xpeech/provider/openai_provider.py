@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from ..agent.tools.helper import as_tool
 from ..agent.tools.interactions import InteractionRequest
+from ..agent.tools.mcp_search import active_defer_mcp_tool_names
 from ..utils.helper import ensure_async, token_counter
 from .openai_stream import OpenAIStreamClient
 from .schema import (
@@ -38,7 +39,6 @@ class OpenAIProvider:
         self.parameters = parameters
         self.default_tools: ToolRegistry = {}
         self.total_defer_mcp_tools: ToolRegistry = {}
-        self._active_defer_mcp_tools: tuple[str, ...] = ()
         self._support_image = support_image
         self._support_video = support_video
         self._support_json_output = support_json_output
@@ -67,16 +67,6 @@ class OpenAIProvider:
         """是否支持JSON输出。"""
 
         return self._support_json_output
-
-    @property
-    def active_mcp_tool_names(self) -> tuple[str, ...]:
-        """返回当前激活名单，包括暂未注册的延迟工具。"""
-        return self._active_defer_mcp_tools
-
-    @property
-    def loaded_active_mcp_tool_names(self) -> tuple[str, ...]:
-        """按激活顺序返回已注册的延迟工具名。"""
-        return tuple(name for name in self._active_defer_mcp_tools if name in self.total_defer_mcp_tools)
 
     def _build_function_tool(
         self,
@@ -134,11 +124,6 @@ class OpenAIProvider:
         else:
             self._publish_tool(name, registered)
 
-    def set_active_defer_mcp_tools(self, names: Sequence[str]) -> tuple[str, ...]:
-        """记录搜索或历史选中的工具名，返回其中已注册的工具名。"""
-        self._active_defer_mcp_tools = tuple(dict.fromkeys(names))
-        return self.loaded_active_mcp_tool_names
-
     async def _parse_tools(self, funcs: list[Callable[..., Any]]) -> ToolRegistry:
         """解析普通函数工具。"""
 
@@ -151,6 +136,7 @@ class OpenAIProvider:
         self,
         tools: list[Callable[..., Any]] | None = None,
         *,
+        messages: Sequence[dict[str, Any]] = (),
         remove_all_tools: bool = False,
         remove_default_tools: bool = False,
     ) -> ToolRegistry:
@@ -160,11 +146,12 @@ class OpenAIProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        active_defer_mcp_tools: ToolRegistry = {}
-        for name in self._active_defer_mcp_tools:
-            tool = self.total_defer_mcp_tools.get(name)
-            if tool is not None:
-                active_defer_mcp_tools[name] = tool
+        active_names = active_defer_mcp_tool_names(messages) if self.total_defer_mcp_tools else ()
+        active_defer_mcp_tools = {
+            name: self.total_defer_mcp_tools[name]
+            for name in active_names
+            if name in self.total_defer_mcp_tools
+        }
         return self.default_tools | active_defer_mcp_tools | parsed_tools
 
     async def chat_count_tokens(
@@ -173,13 +160,13 @@ class OpenAIProvider:
         tools: list[Callable[..., Any]] | None = None,
     ) -> int:
         """整包通过 vLLM 精确计算消息及启用的工具定义，供上下文压缩判断使用。"""
-        registered_tools = await self._resolve_tools(tools)
+        registered_tools = await self._resolve_tools(tools, messages=messages)
         return await token_counter(messages, tools=[tool.tool_json for tool in registered_tools.values()] or None)
 
-    async def chat_count_tool_tokens(self) -> dict[str, int]:
+    async def chat_count_tool_tokens(self, *, messages: Sequence[dict[str, Any]] = ()) -> dict[str, int]:
         """分别通过 vLLM 计算系统工具和 MCP 工具定义（含已激活的延迟工具）。"""
         counts = {}
-        registered_tools = (await self._resolve_tools()).values()
+        registered_tools = (await self._resolve_tools(messages=messages)).values()
         for source in ("system_tools", "mcp_tools"):
             schemas = [tool.tool_json for tool in registered_tools if tool.source == source]
             counts[source] = await token_counter(tools=schemas) if schemas else 0
@@ -203,7 +190,7 @@ class OpenAIProvider:
         parameters = self.parameters if parameters is None else self.parameters.copy_with(parameters)
 
         registered_tools = await self._resolve_tools(
-            tools, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
+            tools, messages=messages, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
         )
         tool_jsons = [tool.tool_json for tool in registered_tools.values()]
         tool_call_funcs = {name: tool.func for name, tool in registered_tools.items()}

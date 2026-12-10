@@ -87,8 +87,6 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
-        active_mcp_tool_names=(),
-        set_active_defer_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
@@ -286,8 +284,6 @@ async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatc
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
-        active_mcp_tool_names=(),
-        set_active_defer_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
@@ -323,7 +319,7 @@ async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatc
 
     agent_loop.history.load.assert_not_awaited()
     agent_loop.history.save.assert_awaited_once()
-    assert agent_loop.history.save.await_args.kwargs == {"channel": message.channel, "active_defer_mcp_tools": ()}
+    assert agent_loop.history.save.await_args.kwargs == {"channel": message.channel}
     saved_user_id, saved_session_id, saved_messages = agent_loop.history.save.await_args.args
     assert saved_user_id == message.user_id
     assert saved_session_id == message.session_id
@@ -368,8 +364,6 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.provider = SimpleNamespace(
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
-        active_mcp_tool_names=(),
-        set_active_defer_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"
@@ -407,7 +401,7 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     assert exc_info.value.detail == "provider unavailable"
     save = agent_loop.history.save
     save.assert_awaited_once()
-    assert save.await_args.kwargs == {"channel": message.channel, "active_defer_mcp_tools": ()}
+    assert save.await_args.kwargs == {"channel": message.channel}
     saved_user_id, saved_identifier, saved_messages = save.await_args.args
     assert saved_user_id == "session-1"
     assert saved_identifier == message.session_id
@@ -436,8 +430,6 @@ async def test_request_yaml_retains_new_messages_across_multiple_compressions(tm
     agent_loop.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
-        active_mcp_tool_names=(),
-        set_active_defer_mcp_tools=lambda names: tuple(names),
     )
     agent_loop.workspace = tmp_path
     agent_loop.channel = "test"

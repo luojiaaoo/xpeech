@@ -23,6 +23,52 @@ _B = 0.75
 _NAME_WEIGHT = 2
 _MAX_ACTIVE = 8
 _MAX_ADDITIONAL = 16
+_ACTIVATION_TOOL = "activate_defer_mcp_tools"
+_MCP_TOOL_NAME = r"mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+"
+_RESULT_PREFIX = r"(?:【工具调用】[^\n]*\n\n)?"
+_ACTIVE_TOOLS_RESULT = re.compile(
+    _RESULT_PREFIX + rf"<active_mcp_tools>\n((?:{_MCP_TOOL_NAME}\n){{0,{_MAX_ACTIVE}}})</active_mcp_tools>(?=\n|\Z)"
+)
+
+
+def active_defer_mcp_tool_names(messages: Sequence[dict[str, Any]]) -> tuple[str, ...]:
+    """按上下文顺序合并仍保留的搜索命中。"""
+    names: dict[str, None] = {}
+    calls: dict[str, str] = {}
+    for message in messages:
+        role = message.get("role")
+        if role == "tool":
+            call_id = message.get("tool_call_id")
+            name = calls.pop(call_id, None) if isinstance(call_id, str) else None
+            content = message.get("content")
+            if name == _ACTIVATION_TOOL and isinstance(content, str) and (match := _ACTIVE_TOOLS_RESULT.match(content)):
+                names.update(dict.fromkeys(match[1].splitlines()))
+            continue
+
+        calls.clear()
+        tool_calls = message.get("tool_calls")
+        if role != "assistant" or not isinstance(tool_calls, list):
+            continue
+        for call in tool_calls:
+            if not isinstance(call, dict) or not isinstance(call.get("id"), str):
+                continue
+            function = call.get("function")
+            if isinstance(function, dict) and isinstance(name := function.get("name"), str):
+                call_id = call["id"]
+                calls[call_id] = "" if call_id in calls else name
+    return tuple(names)
+
+
+def _format_activation_result(
+    selected: Sequence[str], other_matches: Sequence[str], connecting_servers: Sequence[str],
+) -> str:
+    activation = "\n".join(("<active_mcp_tools>", *selected, "</active_mcp_tools>"))
+    details = json.dumps(
+        {"other_matches": other_matches, "connecting_servers": connecting_servers},
+        ensure_ascii=False,
+        indent=2,
+    )
+    return f"{activation}\n\n{details}"
 
 
 def _tokens(text: str) -> list[str]:
@@ -93,11 +139,9 @@ def build_activate_defer_mcp_tools(
         """查找并激活尚未出现在工具列表里的延迟 MCP 工具。任务需要某个延迟 MCP 的能力且当前没有合适工具时，先调用本工具。
 
         可以根据 query_unloaded_mcp_servers 工具描述中的服务用途选择服务，再用服务名、动作或业务对象的关键词搜索。
-        用本次搜索的前 8 个命中替换已激活的延迟 MCP 工具，零命中时清空。
-        返回 JSON 对象，三个字段均为名称列表：
-        - activated_tools：本次激活的工具的完整注册名，与下一次模型请求中的工具定义一致。
-        - other_matches：其余最多 16 个候选，可用完整名称再次搜索。
-        - connecting_servers：本次搜索跳过的、正在连接的延迟 MCP 服务名，与状态查询一致。
+        <active_mcp_tools> 列出本次前 8 个命中的完整注册名，从下一次模型请求起可直接调用。
+        上下文保留的搜索命中会合并，零命中时标签内为空。标签后的 JSON 包含 other_matches（其余最多 16 个候选）
+        和 connecting_servers（本次跳过的、正在连接的延迟 MCP 服务名）。可用候选的完整注册名再次搜索。
         """
         connecting_servers = []
         ready_names: set[str] = set()
@@ -118,15 +162,6 @@ def build_activate_defer_mcp_tools(
         names = ToolSearchIndex(searchable_tools).search(query)
         if not names and requested_server is not None and query == service_name:
             names = sorted(searchable_tools)[:_MAX_ACTIVE + _MAX_ADDITIONAL]
-        selected = provider.set_active_defer_mcp_tools(names[:_MAX_ACTIVE])
-        return json.dumps(
-            {
-                "activated_tools": selected,
-                "other_matches": names[_MAX_ACTIVE:],
-                "connecting_servers": connecting_servers,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
+        return _format_activation_result(names[:_MAX_ACTIVE], names[_MAX_ACTIVE:], connecting_servers)
 
     return activate_defer_mcp_tools

@@ -76,31 +76,40 @@ class TestYamlHistoryRepository:
         saved = yaml.safe_load(
             history_path(tmp_path, "session", "web", SESSION_IDS[0]).read_text(encoding="utf-8")
         )
-        assert saved == {"context": history, "active_defer_mcp_tools": []}
+        assert saved == {"context": history}
 
     @pytest.mark.asyncio
-    async def test_tool_selection_comes_from_yaml_attribute(self, tmp_path: Path):
+    @pytest.mark.parametrize("content", [
+        pytest.param(b"- role: user\n  content: legacy\n", id="legacy-list"),
+        pytest.param(b"context: []\nactive_defer_mcp_tools: []\n", id="legacy-selection"),
+        pytest.param(b"context: [broken", id="invalid-yaml"),
+        pytest.param(b"context: [null]\n", id="invalid-context"),
+        pytest.param(b"\xff", id="invalid-utf8"),
+        pytest.param(b"", id="empty-file"),
+    ])
+    async def test_load_removes_unreadable_history(self, tmp_path: Path, content: bytes):
         repository = YamlHistoryRepository(tmp_path)
         path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
-        tool_name = "mcp__crm__export"
-        legacy_messages = [
-            {"role": "assistant", "tool_calls": [{"id": "search", "function": {"name": "tool_search"}}]},
-            {"role": "tool", "tool_call_id": "search", "content": f"<active_mcp_tools>\n{tool_name}\n</active_mcp_tools>"},
-        ]
         path.parent.mkdir()
-        path.write_text(yaml.safe_dump(legacy_messages), encoding="utf-8")
-        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory(legacy_messages)
+        path.write_bytes(content)
+        messages = [{"role": "user", "content": "valid history"}]
+        await repository.save("alice", SESSION_IDS[1], messages, channel="web")
 
-        selected = ("mcp__crm__import", "mcp__crm__find")
-        await repository.save("alice", SESSION_IDS[0], legacy_messages, channel="web", active_defer_mcp_tools=selected)
-        assert yaml.safe_load(path.read_text(encoding="utf-8")) == {
-            "context": legacy_messages, "active_defer_mcp_tools": list(selected),
-        }
-        assert len(await repository.list_sessions("alice")) == 1
-        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory(legacy_messages, selected)
+        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory()
+        assert not path.exists()
+        assert await repository.load_session("alice", SESSION_IDS[1]) == messages
 
-        path.write_text(yaml.safe_dump({"context": legacy_messages, "active_defer_mcp_tools": [False]}), encoding="utf-8")
-        assert await repository.load("alice", SESSION_IDS[0], channel="web") == SessionHistory(legacy_messages)
+    @pytest.mark.asyncio
+    async def test_read_session_removes_invalid_history_and_reports_it_missing(self, tmp_path: Path):
+        repository = YamlHistoryRepository(tmp_path)
+        path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
+        path.parent.mkdir()
+        path.write_text("context: []\ntype: old\n", encoding="utf-8")
+
+        with pytest.raises(FileNotFoundError, match="Session history not found"):
+            await repository.load_session("alice", SESSION_IDS[0])
+        assert not path.exists()
+        assert await repository.list_sessions("alice") == []
 
     @pytest.mark.asyncio
     async def test_load_filters_system_prompts_from_existing_files(self, tmp_path: Path):
@@ -109,13 +118,13 @@ class TestYamlHistoryRepository:
         path.parent.mkdir()
         path.write_text(
             yaml.safe_dump(
-                [
+                {"context": [
                     {"role": "system", "content": "legacy system prompt"},
                     {"role": "user", "content": "hello"},
                     {"role": "system", "content": "another internal prompt"},
                     {"role": "user", "content": "<system-reminder>\nold skills\n</system-reminder>"},
                     {"role": "assistant", "content": "answer"},
-                ]
+                ]}
             ),
             encoding="utf-8",
         )

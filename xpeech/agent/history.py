@@ -19,7 +19,6 @@ from .prompt.helper import remove_system_messages
 @dataclass(frozen=True)
 class SessionHistory:
     messages: list[dict[str, Any]] = field(default_factory=list)
-    active_defer_mcp_tools: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -192,7 +191,10 @@ class YamlHistoryRepository:
         if not candidates:
             raise FileNotFoundError("Session history not found for the current user")
         history = max(candidates, key=lambda item: (item.modified_ns, item.path.name))
-        return (await self._load_path(history.path)).messages
+        try:
+            return (await self._load_path(history.path)).messages
+        except FileNotFoundError:
+            raise FileNotFoundError("Session history not found for the current user") from None
 
     async def load(
         self,
@@ -201,33 +203,30 @@ class YamlHistoryRepository:
         *,
         channel: str,
     ) -> SessionHistory:
-        """加载对话历史和激活的 MCP 工具，并触发文件清理。"""
+        """加载对话历史并触发文件清理。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         await self._maintain_history_files(user_id=user_id, protected_session_id=session_id)
         if not await anyio.Path(path).is_file():
             return SessionHistory()
-        return await self._load_path(path)
+        try:
+            return await self._load_path(path)
+        except FileNotFoundError:
+            return SessionHistory()
 
     @staticmethod
     async def _load_path(path: Path) -> SessionHistory:
-        """读取并校验指定历史文件的内容。"""
-        data = yaml.safe_load(await LockedFile(path).read_text())
-        if isinstance(data, dict):
-            context = data.get("context")
-            active_defer_mcp_tools = data.get("active_defer_mcp_tools", [])
-        else:
-            # TODO: 旧版列表格式的会话历史全部迁移后，移除此兼容分支。
-            context = [] if data is None else data
-            active_defer_mcp_tools = []
-        if not isinstance(context, list) or any(not isinstance(message, dict) for message in context):
-            raise ValueError(f"Invalid session history format: {path.name}")
-        if not isinstance(active_defer_mcp_tools, list) or any(not isinstance(name, str) for name in active_defer_mcp_tools):
-            logger.warning("Invalid active MCP tool names path={}", path.name)
-            active_defer_mcp_tools = []
-        history = SessionHistory(
-            messages=remove_system_messages(context),
-            active_defer_mcp_tools=tuple(active_defer_mcp_tools),
-        )
+        """读取当前格式的历史，并在同一次文件事务中删除无效内容。"""
+        async with LockedFile(path).transaction() as file:
+            try:
+                data = yaml.safe_load(await file.read_text())
+                context = data["context"] if isinstance(data, dict) and data.keys() == {"context"} else None
+                if not isinstance(context, list) or any(not isinstance(message, dict) for message in context):
+                    raise ValueError("Invalid session history format")
+            except (yaml.YAMLError, ValueError, RecursionError) as error:
+                await anyio.Path(file.path).unlink(missing_ok=True)
+                logger.warning("Invalid session history content deleted path={}", path.name)
+                raise FileNotFoundError(path) from error
+        history = SessionHistory(messages=remove_system_messages(context))
         logger.info("Session history loaded messages={}", len(history.messages))
         return history
 
@@ -238,12 +237,11 @@ class YamlHistoryRepository:
         history: list[dict[str, Any]],
         *,
         channel: str,
-        active_defer_mcp_tools: tuple[str, ...] = (),
     ) -> None:
-        """原子保存会话上下文和选中的延迟 MCP 工具。"""
+        """原子保存会话上下文。"""
         path = await self._history_path(user_id, session_id, channel=channel)
         serialized = yaml.dump(
-            {"context": history, "active_defer_mcp_tools": list(active_defer_mcp_tools)},
+            {"context": history},
             Dumper=LiteralDumper,
             default_flow_style=False,
             allow_unicode=True,

@@ -33,7 +33,7 @@ class TokenUsage:
         duration_s: float,
     ) -> dict[str, str]:
         """补充最终对话和工具的独立计数，汇总中文统计字段。"""
-        tool_tokens = await self.provider.chat_count_tool_tokens()
+        tool_tokens = await self.provider.chat_count_tool_tokens(messages=messages)
         components = {
             **self.context_tokens,
             "对话消息": await token_counter(strip_internal_message_metadata(remove_system_messages(messages))),

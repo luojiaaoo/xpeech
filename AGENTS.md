@@ -555,11 +555,11 @@ Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥
 OAuth2 用户标识配置使用 `user_id_claim`。
 
 会话历史按用户 ID 编码后的子目录隔离，保存在 `session_history_path` 目录中，文件名固定为
-`channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。YAML 顶层的 `context` 保存上下文消息列表，
-`active_defer_mcp_tools` 保存当前会话选中的延迟 MCP 工具名，恢复时直接读取名单。模型请求只启用名单内当前已注册的延迟工具。
+`channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。YAML 顶层的 `context` 保存上下文消息列表。
+延迟 MCP 工具的激活名单根据上下文中保留的搜索结果生成。读取时，无法解析或不符合当前格式的 YAML 历史文件会被删除，当前聊天按空会话继续。
 普通会话和后台任务执行历史使用相同格式，
 不保存执行类型。后台任务每次执行时生成 UUIDv7 格式的 `session_id`，保存历史时直接复用此 ID；
-执行时间以文件修改时间为准。旧版包含 `type` 字段的历史文件不做兼容。
+执行时间以文件修改时间为准。
 `llm.max_history_days` 控制历史文件的保留天数。加载历史时会清理超过保留天数未更新的文件，
 并删除历史目录中不符合上述命名格式的文件。Web 客户端用于还原界面的原始事件历史另存于
 `web_client.session_history_path`，由 `web_client.max_history_days` 独立控制，详见“Web 客户端”。
@@ -799,7 +799,8 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
-服务可以设置 `defer_loading = true`，工具定义不随默认请求发送，由 `activate_defer_mcp_tools` 按名称和说明做 BM25 搜索并激活。每次搜索以前 8 个命中替换激活名单，从下一次模型请求起，名单内已注册的延迟工具可以调用。搜索只覆盖已就绪的延迟 MCP 服务中已注册的工具。返回值为 JSON 对象，`activated_tools` 列出本次激活的工具名，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出本次跳过的、正在连接的延迟 MCP 服务名。三个字段始终返回，没有条目时为空数组。恢复会话时读取 YAML 的 `active_defer_mcp_tools`，旧版列表格式从空名单开始。每次模型请求只启用名单内已注册的延迟工具。上下文压缩按普通历史处理工具搜索记录。默认加载的工具持续可用。
+服务可以设置 `defer_loading = true`，由 `activate_defer_mcp_tools` 按名称和说明对已就绪服务的延迟工具做 BM25 搜索。返回值的 `<active_mcp_tools>` 标签逐行列出本次前 8 个命中的完整注册名，零命中时标签内容为空。标签后的 JSON 中，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出本次跳过的、正在连接的延迟 MCP 服务名。
+每次模型请求合并上下文中与搜索调用匹配的工具结果，从标签提取工具名并去重，将其中当前已注册的工具加入请求的 `tools`，模型可直接调用。一次模型响应中的多次搜索和后续搜索的命中均可合并，零命中仅贡献空名单。上下文压缩按普通历史处理搜索记录，某工具的所有命中结果都被压缩掉后，需要重新搜索才能调用该工具。默认加载的工具持续可用。
 
 Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道尚未就绪或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名，`activated_tools` 使用模型工具定义中的完整注册名。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
 

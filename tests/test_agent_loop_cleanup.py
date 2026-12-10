@@ -57,8 +57,6 @@ def turn(monkeypatch, tmp_path):
     agent.provider = SimpleNamespace(
         default_context_token=200_000, default_model="test",
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
-        active_mcp_tool_names=(),
-        set_active_defer_mcp_tools=lambda names: tuple(names),
     )
     agent.workspace = tmp_path
     agent.tool_executor = ToolExecutor(workspace=tmp_path, max_result_chars=1000)

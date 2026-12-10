@@ -382,8 +382,6 @@ class AgentLoop:
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
-        self.provider.set_active_defer_mcp_tools(history.active_defer_mcp_tools)
-
         # 固定系统提示词后按类型插入本轮最新的动态 user 上下文。
         system_prompt = await build_system_prompt(channel=self.channel)
         token_usage = TokenUsage(
@@ -540,8 +538,6 @@ class AgentLoop:
                     message.session_id,
                     messages_yaml,
                     channel=message.channel,
-                    # 可能部分未激活，所以还是继续完整保存
-                    active_defer_mcp_tools=self.provider.active_mcp_tool_names,
                 )
 
         # 整个 loop 完成后只记录一次；中途入队的请求不单独创建 record。
