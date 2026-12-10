@@ -55,6 +55,8 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
     "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
 ])
 def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tmp_path, monkeypatch, prior_grant):
+    # Keep background MCP discovery from using the token manager's HTTP mock.
+    monkeypatch.setattr(settings.tool, "mcp_servers", {})
     client, _, headers = chat_command_client
     scopes = feishu_auth.FEISHU_AUTH_SCOPES
     assert len(scopes) == len(set(scopes)) == 227
