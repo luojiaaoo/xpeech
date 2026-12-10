@@ -976,7 +976,6 @@ async def test_collect_mcp_tool_skips_unavailable_server(tmp_path, monkeypatch: 
 @pytest.mark.parametrize("transport", ["stdio", "sse", "streamable-http"])
 async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_dirs, monkeypatch: pytest.MonkeyPatch, user_scoped, transport):
     await mcp_client.close_all_mcp_connections()
-    monkeypatch.setattr(mcp_client, "MCP_CONNECTION_TTL_SECONDS", 0.06)
     mock_builtin_skill_dirs([])
 
     class FakeSession:
@@ -1032,11 +1031,20 @@ async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_di
     await isolated._get_tool_bindings()
     model = binding.func.__annotations__["args"]
 
-    await asyncio.sleep(0.04)
+    previous_handle = mcp_client._SESSION_EXPIRY_HANDLES[first.connection_scope]
     assert await binding.func(model(text="ok")) == "ok"
-    await asyncio.sleep(0.04)
+    assert previous_handle.cancelled()
+    await mcp_client._expire_session(first.connection_scope, previous_handle)
+
+    if isolated_by_user:
+        isolated_handle = mcp_client._SESSION_EXPIRY_HANDLES[isolated.connection_scope]
+        isolated_handle.cancel()
+        await mcp_client._expire_session(isolated.connection_scope, isolated_handle)
+
     assert set(mcp_client.MCP_CONNECTIONS) == {first.connection_scope}
-    await asyncio.sleep(0.03)
+    current_handle = mcp_client._SESSION_EXPIRY_HANDLES[first.connection_scope]
+    current_handle.cancel()
+    await mcp_client._expire_session(first.connection_scope, current_handle)
     assert mcp_client.MCP_CONNECTIONS == {}
     await mcp_client.close_all_mcp_connections()
 
