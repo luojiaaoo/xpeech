@@ -5,7 +5,7 @@
 | 模块 | 职责 |
 | --- | --- |
 | `app.py` | 内部任务 API、健康检查、飞书连接和调度器生命周期 |
-| `bridge.py` | 组件组装、合批入口、飞书连接启动和停止 |
+| `bridge.py` | 组件组装、合批入口、`/stop` 指令和飞书连接生命周期 |
 | `channel.py` | 飞书 SDK 兼容处理、卡片元素局部更新 |
 | `inbound.py` | 身份查询与缓存、入站消息解析、附件下载 |
 | `conversation.py` | 消费后端聊天事件，分发文本、文件、工具和问题事件，处理后端错误 |
@@ -20,6 +20,9 @@
 | `config.py` | 渠道常量 |
 
 消息路径：SDK → `bridge` → `inbound` → `conversation` → `delivery` / `tools` / `questions`。卡片回调直接交给 `questions`，后台任务独立走 `schedule`。
+
+私聊发送独立文本 `/stop`（允许首尾空白）会立即用当前用户的 JWT 和默认会话 ID 调用 `POST /chat/stop`。
+飞书用命令卡片显示停止结果，已排队的普通消息仍按原顺序处理。
 
 状态归属：
 

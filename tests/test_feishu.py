@@ -41,6 +41,7 @@ from xpeech.subapp.channel.feishu.config import DEFAULT_SESSION_ID
 from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
 from xpeech.subapp.channel.feishu.inbound import FeishuInbound
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType, FileData, Message, TextData
+from xpeech.utils.channel_jwt import UserJWTAuth
 from xpeech.utils.question import build_execution_question
 
 
@@ -181,6 +182,105 @@ async def test_sdk_batches_busy_messages_and_card_answer_unblocks_agent(tmp_path
     channel.update_card.assert_awaited_once_with(
         "om_question", build_feishu_question_card(question_card.context, disabled=True, answers={"answer": "yes"}),
     )
+
+
+@pytest.mark.asyncio
+async def test_sdk_stop_reaches_backend_while_feishu_chat_is_busy(monkeypatch):
+    bridge = FeishuBridge("http://backend.test", "cli_test", "secret")
+    channel = bridge.channel
+    channel._bg_loop = asyncio.get_running_loop()
+    config = channel.config.safety
+    pipeline = SafetyPipeline(
+        loop=channel._bg_loop,
+        on_message=channel._dispatch_inbound_to_user,
+        policy=channel.config.policy,
+        dedup_config=config.dedup,
+        batch_config=config.text_batch,
+        media_batch_config=config.media_batch,
+        queue_config=config.chat_queue,
+    )
+    channel._safety = pipeline
+    channel._build_dispatcher()
+    bridge.inbound.get_user_identity = AsyncMock(return_value=("E1001", None))
+    channel.send = AsyncMock(return_value=SendResult(success=True, message_id="om_reply"))
+    started, stopped, followup = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    batches = []
+
+    async def consume(messages):
+        batches.append([message.message_id for message in messages])
+        if len(batches) == 1:
+            started.set()
+            await stopped.wait()
+        else:
+            followup.set()
+
+    def respond(request):
+        assert request.method == "POST"
+        assert request.url == "http://backend.test/chat/stop"
+        assert request.headers["x-session-id"] == DEFAULT_SESSION_ID
+        auth = UserJWTAuth(request.headers["authorization"].removeprefix("Bearer "))
+        assert (auth.channel, auth.user_id) == ("feishu", "E1001")
+        assert not request.content
+        assert batches == [["om_0"]]
+        stopped.set()
+        return httpx.Response(200, json={"stopped": True})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_kwargs: client)
+    bridge.consume = consume
+    messages = [
+        _inbound_message(TextContent(text=content), message_id=f"om_{index}")
+        for index, content in enumerate(("first", "请解释 /stop", "followup", " /stop\n"))
+    ]
+    for message in messages:
+        message.create_time = int(time() * 1000)
+
+    try:
+        await pipeline.push_message(messages[0])
+        await asyncio.wait_for(started.wait(), timeout=2)
+        for message in messages[1:]:
+            await pipeline.push_message(message)
+        await pipeline.push_message(messages[-1])
+        await asyncio.wait_for(followup.wait(), timeout=2)
+    finally:
+        stopped.set()
+        await pipeline.dispose()
+        await client.aclose()
+
+    assert batches == [["om_0"], ["om_1", "om_2"]]
+    assert channel.send.await_count == 1
+    reply = channel.send.await_args.kwargs
+    assert reply["opts"] == {"reply_to": "om_3"}
+    assert "已停止当前会话。" in reply["message"]["card"]["body"]["elements"][0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "payload", "expected"),
+    [
+        (200, {"stopped": False}, "当前没有正在运行的会话。"),
+        (503, {"detail": "unavailable"}, "停止失败，请稍后重试。"),
+        (200, {}, "停止失败，请稍后重试。"),
+    ],
+)
+async def test_stop_replies_with_backend_outcome(monkeypatch, status, payload, expected):
+    channel = SimpleNamespace(send=AsyncMock(return_value=SendResult(success=True, message_id="om_reply")))
+    bridge = _bridge_with_channel(channel)
+    bridge.inbound.parse_message = AsyncMock()
+    bridge.consume = AsyncMock()
+    request = httpx.Request("POST", "http://backend.test/chat/stop")
+    monkeypatch.setattr(feishu_bridge, "stop_chat", AsyncMock(
+        return_value=httpx.Response(status, request=request, json=payload),
+    ))
+
+    await bridge._on_message(_inbound_message(TextContent(text="/stop")))
+
+    bridge.inbound.parse_message.assert_not_awaited()
+    bridge.consume.assert_not_awaited()
+    channel.block_batch_scope.assert_not_called()
+    element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
+    assert expected in element["content"]
+    assert element["icon"]["token"] == "command_outlined"
 
 
 @pytest.mark.parametrize(

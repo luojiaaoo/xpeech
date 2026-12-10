@@ -5,10 +5,12 @@ import json
 from lark_channel import DedupConfig, Events, InboundMessage, OutboundConfig, PolicyConfig, RetryConfig, SafetyConfig
 from loguru import logger
 
-from ..schema import Message
-from .channel import XpeechFeishuChannel
+from ..helper import BackendUserParams, stop_chat
+from ..schema import ChatEvent, ChatEventType, Message
+from .channel import XpeechFeishuChannel, is_stop_command
+from .config import DEFAULT_SESSION_ID
 from .conversation import FeishuConversation
-from .delivery import FeishuDelivery
+from .delivery import FeishuDelivery, ensure_send_success
 from .formatting import FeishuEventFormatter
 from .inbound import FeishuInbound, UnsupportedFeishuMessageError
 from .questions import FeishuQuestions
@@ -63,6 +65,10 @@ class FeishuBridge:
         self.channel.on(Events.CARD_ACTION, self.questions.handle_action)
 
     async def _on_message(self, inbound_message: InboundMessage) -> None:
+        if is_stop_command(inbound_message):
+            await self._stop(inbound_message)
+            return
+
         scope = inbound_message.chat_id or inbound_message.message_id
         self.channel.block_batch_scope(scope)
         messages: list[Message] = []
@@ -85,6 +91,25 @@ class FeishuBridge:
             for message in messages:
                 self.delivery.session_update_message_id.pop(message.user_id, None)
             self.channel.unblock_batch_scope(scope)
+
+    async def _stop(self, source: InboundMessage) -> None:
+        try:
+            user_id, _ = await self.inbound.get_user_identity(source.sender_id)
+            response = await stop_chat(
+                BackendUserParams(user_id, "feishu"), self.chat_url, session_id=DEFAULT_SESSION_ID,
+            )
+            response.raise_for_status()
+            stopped = response.json().get("stopped")
+            if not isinstance(stopped, bool):
+                raise TypeError("Backend did not acknowledge the stop request")
+            text = "已停止当前会话。" if stopped else "当前没有正在运行的会话。"
+        except Exception:  # noqa: BLE001 - 控制指令失败时需要向发送者反馈。
+            logger.exception("Failed to stop Feishu chat message_id={}", source.message_id)
+            text = "停止失败，请稍后重试。"
+
+        message, _ = self.formatter._format_chat_event(ChatEvent(event=ChatEventType.COMMAND, context=text))
+        result = await self.channel.send(to=source.chat_id, message=message, opts={"reply_to": source.message_id})
+        ensure_send_success(result, operation="send stop acknowledgement")
 
     async def consume(self, messages: list[Message]) -> None:
         await self.conversation.consume(messages)

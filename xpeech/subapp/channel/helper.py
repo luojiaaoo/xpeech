@@ -242,6 +242,19 @@ async def notify_question(
     response.raise_for_status()
 
 
+async def stop_chat(
+    auth: BackendAuthParams,
+    chat_url: str,
+    *,
+    session_id: str,
+) -> httpx.Response:
+    """Stop a session independently of its interactive message stream."""
+    headers = _backend_headers(auth)
+    headers["x-session-id"] = session_id
+    async with httpx.AsyncClient(timeout=30) as client:
+        return await client.post(str(URL(chat_url) / "chat" / "stop"), headers=headers)
+
+
 async def fetch_file(
     auth: BackendAuthParams,
     path: str,

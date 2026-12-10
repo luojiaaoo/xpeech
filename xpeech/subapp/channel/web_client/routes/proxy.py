@@ -31,8 +31,8 @@ from .....exceptions import PathProtectionError
 from .....utils.channel_jwt import UserJWTAuth
 from .....utils.ids import validate_session_id
 from .....utils.internal_jwt import create_internal_access_token
-from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file
-from ..backend import chat_status, open_chat, open_chat_sync, stop_chat, submit_question
+from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat
+from ..backend import chat_status, open_chat, open_chat_sync, submit_question
 from ..dao import User
 from ..history import JsonlEventHistoryRepository
 

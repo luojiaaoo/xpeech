@@ -2,13 +2,40 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from lark_channel import FeishuChannel
+from lark_channel import FeishuChannel, InboundMessage, TextContent
 from lark_channel.api.cardkit.v1.model.patch_card_element_request import PatchCardElementRequest
 from lark_channel.api.cardkit.v1.model.patch_card_element_request_body import PatchCardElementRequestBody
+from lark_channel.channel.safety.chat_pipeline import ChatPipelineManager, FlushHandler
+from lark_channel.event.dispatcher_handler import EventDispatcherHandler
+
+
+def is_stop_command(message: InboundMessage) -> bool:
+    return (
+        message.chat_type == "p2p"
+        and isinstance(message.content, TextContent)
+        and message.content.text.strip() == "/stop"
+    )
+
+
+class _FeishuChatQueue(ChatPipelineManager):
+    def push(self, scope: str, msg: InboundMessage, handler: FlushHandler) -> None:
+        if is_stop_command(msg):
+            self.run(f"stop-command:{scope}", lambda: handler(msg, [msg]))
+            return
+        super().push(scope, msg, handler)
 
 
 class XpeechFeishuChannel(FeishuChannel):
-    """Keep card answers independent of messages waiting for those answers."""
+    """Dispatch card answers and stop commands while a message is running."""
+
+    def _build_dispatcher(self) -> EventDispatcherHandler:
+        # SDK 1.4 creates the queue before building the dispatcher. Route stop
+        # commands after admission so they retain the SDK's policy and dedup checks.
+        safety = self._safety
+        if safety is not None and self._bg_loop is not None and not isinstance(safety._manager, _FeishuChatQueue):
+            config = self.config.safety
+            safety._manager = _FeishuChatQueue(config.text_batch, self._bg_loop, config.chat_queue)
+        return super()._build_dispatcher()
 
     async def patch_card_element(
         self,

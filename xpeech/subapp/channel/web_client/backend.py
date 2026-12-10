@@ -91,18 +91,6 @@ async def chat_status(
         return await client.get(str(URL(chat_url) / "chat" / "status"), headers=headers)
 
 
-async def stop_chat(
-    auth: BackendAuthParams,
-    chat_url: str,
-    *,
-    session_id: str,
-) -> httpx.Response:
-    headers = _backend_headers(auth)
-    headers["x-session-id"] = session_id
-    async with httpx.AsyncClient(timeout=30) as client:
-        return await client.post(str(URL(chat_url) / "chat" / "stop"), headers=headers)
-
-
 async def submit_question(
     auth: BackendAuthParams,
     result: Any,
