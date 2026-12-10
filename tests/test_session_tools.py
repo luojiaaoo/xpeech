@@ -275,7 +275,6 @@ async def test_executor_injects_current_session_id_and_ignores_spoofed_arguments
     executor = ToolExecutor(
         workspace=tmp_path,
         max_result_chars=10_000,
-        mapping_tool_call_funcs={"list_sessions": list_sessions, "read_session": read_session},
     )
 
     results = [
@@ -284,7 +283,7 @@ async def test_executor_injects_current_session_id_and_ignores_spoofed_arguments
             [
                 ToolCallRequest(id="list", name="list_sessions", arguments={"session_id": SESSION_IDS[1]}),
                 ToolCallRequest(id="read", name="read_session", arguments={"session_id": SESSION_IDS[0]}),
-            ], channel="web_client",
+            ], tool_call_funcs={"list_sessions": list_sessions, "read_session": read_session}, channel="web_client",
             session_id=SESSION_IDS[0],
         )
     ]

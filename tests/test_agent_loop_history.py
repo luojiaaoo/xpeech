@@ -28,12 +28,12 @@ def make_response(content: str) -> LLMResponse:
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
 
 @pytest.mark.asyncio
-async def test_memory_tools_receive_agent_channel(tmp_path, make_openai_sdk_client):
-    async def current_channel(channel: str) -> str:
+async def test_memory_tools_receive_injected_channel(tmp_path, make_openai_sdk_client):
+    async def current_channel(channel: str | None) -> str | None:
         """Return the injected channel."""
         return channel
 
@@ -42,14 +42,19 @@ async def test_memory_tools_receive_agent_channel(tmp_path, make_openai_sdk_clie
     )
     agent = AgentLoop(
         provider=provider, workspace=tmp_path, channel="crm",
-        mapping_tool_call_funcs={"current_channel": current_channel},
     )
     results = [result async for result in agent.memory_consolidator._execute_tools([
         ToolCallRequest(id="memory-channel", name="current_channel", arguments={}),
-    ])]
+    ], tool_call_funcs={"current_channel": current_channel})]
     assert len(results) == 1
     assert results[0].succeeded
-    assert results[0].value == "crm"
+    # 记忆整理直接调用 execute，channel 使用默认值 None
+    assert results[0].value is None
+    explicit = [result async for result in agent.memory_consolidator._execute_tools([
+        ToolCallRequest(id="memory-channel-explicit", name="current_channel", arguments={}),
+    ], channel="crm", tool_call_funcs={"current_channel": current_channel})]
+    assert explicit[0].succeeded
+    assert explicit[0].value == "crm"
 
 
 @pytest.mark.asyncio
@@ -87,7 +92,7 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
     agent_loop.user_organization = None
     agent_loop.history = SimpleNamespace(load=AsyncMock(return_value=[]), save=AsyncMock())
     agent_loop.compressor = SimpleNamespace(should_compress=AsyncMock(return_value=False))
-    agent_loop.chat = AsyncMock(return_value=LLMResponse(iter_mix_chunks=chunks()))
+    agent_loop.chat = AsyncMock(return_value=LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks()))
     agent_loop.records = SimpleNamespace(append=AsyncMock())
     agent_loop.max_accept_token = 100_000
     agent_loop._input_tokens = 0
@@ -444,11 +449,11 @@ async def test_request_yaml_retains_new_messages_across_multiple_compressions(tm
     async def search() -> str:
         return "uncompressed tool output"
 
-    response = LLMResponse(iter_mix_chunks=tool_chunks())
+    response = LLMResponse(iter_mix_chunks=tool_chunks(), tool_call_funcs={"search": search})
     agent_loop.chat = AsyncMock(side_effect=[response, make_response("final answer")])
 
     agent_loop.tool_executor = ToolExecutor(
-        workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={"search": search},
+        workspace=tmp_path, max_result_chars=10_000,
     )
     agent_loop.records = SimpleNamespace(append=AsyncMock())
     agent_loop.max_accept_token = 100_000

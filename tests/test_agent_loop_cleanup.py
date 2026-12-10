@@ -39,12 +39,12 @@ QUESTION_FORM = QuestionForm.model_validate({"questions": [{
 }]})
 
 
-def response(*chunks):
+def response(*chunks, tool_call_funcs=None):
     async def stream():
         for chunk in chunks:
             yield chunk
 
-    return LLMResponse(iter_mix_chunks=stream())
+    return LLMResponse(iter_mix_chunks=stream(), tool_call_funcs={} if tool_call_funcs is None else tool_call_funcs)
 
 
 @pytest.fixture
@@ -59,6 +59,7 @@ def turn(monkeypatch, tmp_path):
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 0, "mcp_tools": 0}),
     )
     agent.workspace = tmp_path
+    agent.tool_executor = ToolExecutor(workspace=tmp_path, max_result_chars=1000)
     agent.channel = "test"
     agent.user_organization = None
     agent.history = YamlHistoryRepository(tmp_path / "history")
@@ -111,10 +112,6 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
         return "done"
 
     ask.execution_function = execute_confirmed
-    agent.mapping_tool_call_funcs = {"ask": ask}
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs=agent.mapping_tool_call_funcs,
-    )
 
     async def first_response():
         provider_started.set()
@@ -125,7 +122,9 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
 
     async def model_call(**kwargs):
         contexts.append(deepcopy(kwargs["messages"]))
-        return LLMResponse(iter_mix_chunks=first_response()) if len(contexts) == 1 else response(("content", "answer"))
+        if len(contexts) == 1:
+            return LLMResponse(iter_mix_chunks=first_response(), tool_call_funcs={"ask": ask})
+        return response(("content", "answer"))
 
     agent.chat = model_call
 
@@ -221,14 +220,10 @@ async def test_chat_inserts_each_queued_message_before_next_model_call(
     async def lookup():
         return "tool result"
 
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs={"lookup": lookup},
-    )
-
     async def model_call(*, messages, json_output):
         calls.append(deepcopy(messages))
         if len(calls) == 1:
-            return LLMResponse(iter_mix_chunks=first_response())
+            return LLMResponse(iter_mix_chunks=first_response(), tool_call_funcs={"lookup": lookup})
         return response(("content", "final answer"))
 
     agent.chat = model_call
@@ -317,9 +312,6 @@ async def test_queued_messages_preserve_tool_context_and_json_output(turn, monke
         tool_contexts.append((sender_name, deepcopy(session_metadata)))
         return "captured"
 
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs={"capture": capture},
-    )
     calls = 0
 
     async def model_call(**kwargs):
@@ -332,7 +324,7 @@ async def test_queued_messages_preserve_tool_context_and_json_output(turn, monke
         if calls <= 3:
             return response(("tool_calls", ToolCallChunk(
                 index=0, id=f"call-{calls}", name="capture", arguments="{}",
-            )))
+            )), tool_call_funcs={"capture": capture})
         return response(("content", "final answer"))
 
     agent.chat = model_call
@@ -355,10 +347,6 @@ async def test_tool_chain_continues_until_no_tools_and_no_pending_messages(turn,
     async def lookup():
         return "tool result"
 
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs={"lookup": lookup},
-    )
-
     async def model_call(**kwargs):
         nonlocal calls
         calls += 1
@@ -368,7 +356,7 @@ async def test_tool_chain_continues_until_no_tools_and_no_pending_messages(turn,
         if calls <= 45:
             return response(("tool_calls", ToolCallChunk(
                 index=0, id=f"call-{calls}", name="lookup", arguments="{}",
-            )))
+            )), tool_call_funcs={"lookup": lookup})
         return response(("content", f"answer {calls}"))
 
     agent.chat = model_call
@@ -405,11 +393,6 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
     async def lookup():
         return "result"
 
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000,
-        mapping_tool_call_funcs={"lookup": lookup, "other": lookup},
-    )
-
     async def model_call(**kwargs):
         calls.append(deepcopy(kwargs["messages"]))
         index = len(calls) - 1
@@ -420,7 +403,7 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
                 index=offset, id=f"call-{index}-{offset}", name=name, arguments=json.dumps(arguments),
             ))
             for offset, (name, arguments) in enumerate(batches[index])
-        ])
+        ], tool_call_funcs={"lookup": lookup, "other": lookup})
 
     agent.chat = model_call
     _ = [event async for event in agent.run(message)]
@@ -473,17 +456,13 @@ async def test_anomaly_reminder_is_used_once_after_compression_and_excluded_from
     async def lookup():
         return "result"
 
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs={"lookup": lookup},
-    )
-
     async def model_call(**kwargs):
         calls.append(deepcopy(kwargs["messages"]))
         if len(calls) == 5:
             return response(("content", "done"))
         return response(("tool_calls", ToolCallChunk(
             index=0, id=f"call-{len(calls)}", name="lookup", arguments="{}",
-        )))
+        )), tool_call_funcs={"lookup": lookup})
 
     agent.chat = model_call
     _ = [event async for event in agent.run(message)]
@@ -515,9 +494,6 @@ async def test_inbox_message_resets_repeated_tool_call_count(turn):
     async def lookup():
         return "result"
 
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs={"lookup": lookup},
-    )
 
     async def model_call(**kwargs):
         nonlocal calls
@@ -529,7 +505,7 @@ async def test_inbox_message_resets_repeated_tool_call_count(turn):
             return response(("content", "done"))
         return response(("tool_calls", ToolCallChunk(
             index=0, id=f"call-{calls}", name="lookup", arguments="{}",
-        )))
+        )), tool_call_funcs={"lookup": lookup})
 
     agent.chat = model_call
     _ = [event async for event in agent.run(message, inbox=inbox)]
@@ -621,7 +597,7 @@ async def test_interruption_persists_existing_context(turn, exit_kind):
         reading.set()
         await anyio.sleep_forever()
 
-    agent.chat.return_value = LLMResponse(iter_mix_chunks=chunks())
+    agent.chat.return_value = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
     if exit_kind == "close":
         events = agent.run(message)
         await anext(events)
@@ -670,15 +646,12 @@ async def test_closing_or_cancelling_interaction_clears_waiter_immediately(turn,
         return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
 
     ask.execution_function = execute
-    agent.mapping_tool_call_funcs = {"ask": ask, "slow": slow}
-    agent.tool_executor = ToolExecutor(
-        workspace=agent.workspace, max_result_chars=1000, mapping_tool_call_funcs=agent.mapping_tool_call_funcs,
-    )
     agent.chat.return_value = response(
         ("tool_calls", ToolCallChunk(
             index=0, id="question-1", name="ask", arguments='{"' + EXECUTION_DESCRIPTION + '":"确认执行"}',
         )),
         ("tool_calls", ToolCallChunk(index=1, id="slow-1", name="slow", arguments="{}")),
+        tool_call_funcs={"ask": ask, "slow": slow},
     )
     key = (message.user_id, message.session_id)
     events = agent.run(message)

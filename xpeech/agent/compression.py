@@ -95,7 +95,7 @@ class ConversationCompressor:
         return [index for index, message in enumerate(messages) if is_timestamped_user_message(message)]
 
     async def compress(self, messages: list[Message]) -> list[Message]:
-        """依次按天、按完整回合、整体摘要压缩，共用预先算好的预算。"""
+        """按预算压缩历史，优先保留最近的完整回合。"""
         logger.info("Compressing messages messages={}", len(messages))
         system_messages, history_messages = split_system_messages(messages)
 

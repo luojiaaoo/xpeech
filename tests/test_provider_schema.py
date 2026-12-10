@@ -22,7 +22,7 @@ async def test_response_exposes_aggregates_only_after_stream_finishes():
             arguments=json.dumps(tool_call.arguments, ensure_ascii=False),
         )
 
-    response = LLMResponse(iter_mix_chunks=chunks())
+    response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
     with pytest.raises(ValueError, match="Content is not available"):
         _ = response.content
@@ -69,7 +69,7 @@ async def test_flush_drains_stream():
         await asyncio.sleep(0)
         yield "content", "two"
 
-    response = LLMResponse(iter_mix_chunks=chunks())
+    response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
     flush_task = asyncio.create_task(response.flush())
 
     await chunk_seen.wait()
@@ -86,7 +86,7 @@ async def test_content_whitespace_is_buffered_until_visible_content():
         yield "content", "\t"
         yield "content", "world"
 
-    response = LLMResponse(iter_mix_chunks=chunks())
+    response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
     streamed = [chunk async for chunk in response.iter_mix_chunks]
 
@@ -116,7 +116,7 @@ async def test_whitespace_only_content_is_discarded_when_kind_changes():
         yield "tool_calls", tool_call
         yield "content", "\t"
 
-    response = LLMResponse(iter_mix_chunks=chunks())
+    response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
     streamed = [chunk async for chunk in response.iter_mix_chunks]
 
@@ -133,7 +133,7 @@ async def test_stopping_consumption_early_does_not_mark_stream_done():
         yield "content", "one"
         yield "content", "two"
 
-    response = LLMResponse(iter_mix_chunks=chunks())
+    response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
     assert await anext(response.iter_mix_chunks) == ("content", "one")
     with pytest.raises(ValueError, match="Content is not available"):
@@ -158,7 +158,7 @@ async def test_tool_calls_merges_parallel_deltas_by_index():
         ]:
             yield "tool_calls", chunk
 
-    response = LLMResponse(iter_mix_chunks=chunks())
+    response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
     await response.flush()
 
     assert response.tool_calls == [

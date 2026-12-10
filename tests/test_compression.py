@@ -15,7 +15,7 @@ def make_response(content: str) -> LLMResponse:
     async def chunks():
         yield "content", content
 
-    return LLMResponse(iter_mix_chunks=chunks())
+    return LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
 
 
 @pytest.fixture(autouse=True)
@@ -70,6 +70,40 @@ class TestMessageUtils:
 
 
 class TestConversationCompressor:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target_tokens", [20, 200])
+    async def test_compression_treats_mcp_activation_as_normal_history(self, target_tokens):
+        async def count_tokens(*, messages):
+            return sum(len(message["content"]) for message in messages)
+
+        chat = AsyncMock(return_value=make_response("summary"))
+        compressor = ConversationCompressor(
+            chat=chat, max_accept_tokens=300, target_tokens=target_tokens, token_counter=count_tokens,
+        )
+        old = {"role": "user", "timestamp": 1.0, "content": "o" * 30}
+        recent = {"role": "user", "timestamp": 10 * 86400, "content": "recent"}
+        messages = [
+            old,
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "search", "function": {"name": "activate_defer_mcp_tools"}},
+            ]},
+            {
+                "role": "tool", "tool_call_id": "search",
+                "content": '{"activated_tools": ["mcp__crm__export"], "other_matches": [], "connecting_servers": []}',
+            },
+            recent,
+        ]
+
+        compressed = await compressor.compress(messages)
+
+        if target_tokens == 20:
+            chat.assert_awaited_once()
+            assert chat.await_args.kwargs["messages"][1:-1] == messages[:-1]
+            assert compressed == [{"role": "assistant", "content": "summary"}, recent]
+        else:
+            chat.assert_not_awaited()
+            assert compressed == messages
+
     @pytest.mark.asyncio
     async def test_days_strategy_takes_priority_over_turn_limit(self):
         async def count_tokens(*, messages):

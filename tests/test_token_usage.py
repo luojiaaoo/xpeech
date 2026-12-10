@@ -28,17 +28,18 @@ async def test_usage_event_uses_display_counts_without_recounting_full_context(m
     )
     context_tokens = {"系统提示词": system_tokens, "用户上下文": 20}
     usage = TokenUsage(provider=provider, compression_threshold=147_000, context_tokens=context_tokens)
-    event = await usage.build_event([
+    messages = [
         {"role": "system", "content": "rules"},
         {"role": "user", "content": "<system-reminder>identity</system-reminder>"},
         {"role": "user", "content": "hello", "timestamp": 1.0},
         {"role": "assistant", "content": "answer"},
-    ], input_tokens=1000, output_tokens=234, model_call_count=2, duration_s=3)
+    ]
+    event = await usage.build_event(messages, input_tokens=1000, output_tokens=234, model_call_count=2, duration_s=3)
 
     counter.assert_awaited_once_with([
         {"role": "user", "content": "hello"}, {"role": "assistant", "content": "answer"},
     ])
-    provider.chat_count_tool_tokens.assert_awaited_once_with()
+    provider.chat_count_tool_tokens.assert_awaited_once_with(messages=messages)
     metrics = json.loads(event["context"])
     assert event["event"] == "token_usage"
     details = metrics["上下文明细"]

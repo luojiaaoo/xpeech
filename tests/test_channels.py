@@ -2,7 +2,6 @@
 from unittest.mock import AsyncMock
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -325,6 +324,7 @@ async def test_mcp_only_registers_public_and_matching_servers(
     requested = []
     registered = []
     function_tools = []
+    statuses = dict.fromkeys(config.mcp_servers, "ready")
     for name, server_config in config.mcp_servers.items():
         server_config.description = f"purpose-{name}"
 
@@ -334,15 +334,17 @@ async def test_mcp_only_registers_public_and_matching_servers(
         async def tool():
             return name
 
+        tool.mcp_original_name = name
         task = asyncio.get_running_loop().create_future()
         task.set_result([mcp_client.MCPToolBinding(schema={"function": {"name": name}}, func=tool)])
         return SimpleNamespace(
             config=server_config,
+            defer_loading=server_config.defer_loading,
             start_tool_discovery=lambda: task,
-            get_status=lambda: {"status": "ready"},
+            get_status=lambda: {"status": statuses[name]},
         )
 
-    def register_mcp_tool(_tool, *, tool_json):
+    def register_mcp_tool(_tool, *, tool_json, defer_loading=False):
         registered.append(tool_json["function"]["name"])
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
@@ -361,14 +363,16 @@ async def test_mcp_only_registers_public_and_matching_servers(
         not_interactive=not_interactive,
     )
     assert requested == registered == expected
-    status_tool = next((tool for tool in function_tools if tool.__name__ == "query_mcp_status"), None)
+    status_tool = next((tool for tool in function_tools if tool.__name__ == "query_unloaded_mcp_servers"), None)
     if not expected:
         assert status_tool is None
         return
     assert status_tool is not None
-    assert set(json.loads(await status_tool())["servers"]) == set(expected)
-    for name in config.mcp_servers:
-        assert (f"purpose-{name}" in status_tool.__doc__) is (name in expected)
+    assert await status_tool() == "当前没有未加载的 MCP 服务。"
+    statuses.update(dict.fromkeys(config.mcp_servers, "connecting"))
+    assert (await status_tool()).splitlines() == [
+        f"- {name} | purpose-{name} | 状态 connecting | 延迟加载 否" for name in expected
+    ]
 
 
 @pytest.mark.asyncio
@@ -407,6 +411,4 @@ def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     assert dedicated.config.filter == 'channel("crm")'
-    assert mcp_client._persistent_registration_key(public.config) != mcp_client._persistent_registration_key(
-        dedicated.config
-    )
+    assert mcp_client._persistent_registration_key(public) != mcp_client._persistent_registration_key(dedicated)

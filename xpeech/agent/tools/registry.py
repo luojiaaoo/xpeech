@@ -3,7 +3,7 @@ from pathlib import Path
 from typing import Any
 
 from ...config.settings import ToolConfig, settings
-from ...utils.filter_expr import FilterContext, filter_allows_access
+from ...utils.filter_expr import FilterContext
 from ...utils.security.dcg import shell_requires_confirmation
 from ..skills.skill import SkillsLoader
 from .ask_user_question import ask_user_question
@@ -15,10 +15,12 @@ from .filesystem import build_file_tools
 from .fragment import fragment
 from .mcp_client import (
     MCPServerRegistration,
-    build_mcp_status_tool,
+    build_unloaded_mcp_servers_tool,
     get_session_mcp_registration_from_config,
+    iter_visible_mcp_servers,
     register_mcp_bindings,
 )
+from .mcp_search import build_activate_defer_mcp_tools
 from .research import build_research_tools
 from .schedule import feishu_schedule_cancel, feishu_schedule_cron, feishu_schedule_list, feishu_schedule_once
 from .sessions import build_session_tools
@@ -113,9 +115,7 @@ async def register_tools(
     # 按当前用户、渠道和组织筛选允许接入的 MCP 服务。
     registrations: dict[str, MCPServerRegistration] = {}
     filter_context = FilterContext(channel=channel, org=user_organization, user_id=user_id)
-    for server_name, server_config in config.mcp_servers.items():
-        if not filter_allows_access(server_config.filter, filter_context):
-            continue
+    for server_name, server_config in iter_visible_mcp_servers(config, filter_context):
         registration = await get_session_mcp_registration_from_config(
             user_id,
             server_name,
@@ -125,8 +125,11 @@ async def register_tools(
         )
         registrations[server_name] = registration
 
+    def register_unloaded_mcp_servers_tool(_task=None):
+        provider.register_function_tool(build_unloaded_mcp_servers_tool(registrations=registrations))
+
     if registrations:
-        provider.register_function_tool(build_mcp_status_tool(registrations=registrations))
+        register_unloaded_mcp_servers_tool()
 
     # 不等待 MCP 工具发现；发现结束后再将工具注册给提供方。
     for server_name, registration in registrations.items():
@@ -144,3 +147,10 @@ async def register_tools(
             register_bindings(task)
         else:
             task.add_done_callback(register_bindings)
+            task.add_done_callback(register_unloaded_mcp_servers_tool)
+
+    defer_registrations = [registration for registration in registrations.values() if registration.defer_loading]
+    if defer_registrations:
+        provider.register_function_tool(
+            build_activate_defer_mcp_tools(provider, registrations=defer_registrations)
+        )

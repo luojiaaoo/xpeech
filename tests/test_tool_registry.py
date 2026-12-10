@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
@@ -15,7 +16,7 @@ from xpeech.agent.tools import mcp_client, registry
 from xpeech.agent.tools.execution_request import EXECUTION_REQUEST, ExecutionDecision
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.shell import ShellArgs
-from xpeech.config.settings import ToolConfig
+from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 from xpeech.utils.security import dcg as shell_module
@@ -43,6 +44,18 @@ def stub_unrelated_shell_builder(monkeypatch):
     monkeypatch.setattr(registry, "build_shell_tools", lambda **_kwargs: named_tool("shell"))
 
 
+@pytest.fixture
+def mcp_sandbox_context(tmp_path, monkeypatch, mock_builtin_skill_dirs):
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "sandbox-home")
+    mock_builtin_skill_dirs([])
+    token = user_id_var.set("test-user")
+    try:
+        yield
+    finally:
+        user_id_var.reset(token)
+
+
 class FakeProvider:
     def __init__(self) -> None:
         self.support_image = False
@@ -52,10 +65,11 @@ class FakeProvider:
         self.mcp_tools: list[tuple[dict[str, Any], Any]] = []
 
     def register_function_tool(self, tool):
-        self.registered.append(tool.__name__)
+        if tool.__name__ not in self.function_tools:
+            self.registered.append(tool.__name__)
         self.function_tools[tool.__name__] = tool
 
-    def register_mcp_tool(self, tool, *, tool_json):
+    def register_mcp_tool(self, tool, *, tool_json, defer_loading=False):
         self.registered.append(tool.__name__)
         self.mcp_tools.append((tool_json, tool))
 
@@ -88,14 +102,18 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
         provider=provider, workspace=workspace, config=config,
     )
     executor = ToolExecutor(
-        workspace=workspace, max_result_chars=config.max_result_chars, mapping_tool_call_funcs=provider.function_tools,
+        workspace=workspace, max_result_chars=config.max_result_chars
     )
     schema = as_tool(provider.function_tools["read_skill"])["function"]["parameters"]
     assert set(schema["properties"]) == {"name"}
     assert schema["required"] == ["name"]
 
     async def read_skill(**arguments):
-        return await executor.execute_one(ToolCallRequest(id="skill", name="read_skill", arguments=arguments), channel="web_client")
+        return await executor.execute_one(
+            ToolCallRequest(id="skill", name="read_skill", arguments=arguments),
+            tool_call_funcs=provider.function_tools,
+            channel="web_client",
+        )
 
     result = await read_skill(name="custom")
     assert result.succeeded
@@ -114,14 +132,14 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     ):
         reference = await executor.execute_one(ToolCallRequest(
             id="reference", name="read_file", arguments={"path": str(path)},
-        ), channel="web_client")
+        ), tool_call_funcs=provider.function_tools, channel="web_client")
         assert reference.succeeded
         assert instructions in reference.value
 
     write = await executor.execute_one(ToolCallRequest(
         id="write-reference", name="write_file",
         arguments={"path": str(parent_dir / "child-folder" / "SKILL.md"), "content": "changed"},
-    ), channel="web_client")
+    ), tool_call_funcs=provider.function_tools, channel="web_client")
     assert not write.succeeded
     assert "Built-in skills are read-only" in write.value
 
@@ -305,13 +323,13 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
     [result] = [
         result
         async for result in ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=provider.function_tools,
+            workspace=tmp_path, max_result_chars=10_000
         ).execute(
             [
                 ToolCallRequest(
                     id="1", name="shell", arguments={"command": command, "execution_description": "测试检查"}
                 )
-            ], channel="web_client",
+            ], tool_call_funcs=provider.function_tools, channel="web_client",
         )
     ]
     process.communicate.assert_awaited_once_with(command.encode())
@@ -363,10 +381,12 @@ async def test_registers_supported_default_and_mcp_tools(
         return registration
 
     monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
-    mcp_tools = [
-        ({"type": "function", "function": {"name": name}}, named_tool(name))
-        for name in ("mcp_demo_echo", "mcp_demo_ping")
-    ]
+    mcp_tools = []
+    for original_name in ("echo", "ping"):
+        name = f"mcp__demo__{original_name}"
+        tool = named_tool(name)
+        tool.mcp_original_name = original_name
+        mcp_tools.append(({"type": "function", "function": {"name": name}}, tool))
 
     async def collect_tools():
         registration._session = object()
@@ -408,7 +428,7 @@ async def test_registers_supported_default_and_mcp_tools(
         "ask_user_question",
         "list_sessions",
         "read_session",
-        "query_mcp_status",
+        "query_unloaded_mcp_servers",
     ]
     if channel == "feishu" and not not_interactive:
         expected_tools[-1:-1] = [
@@ -430,9 +450,11 @@ async def test_registers_supported_default_and_mcp_tools(
     [result] = [
         result
         async for result in ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=provider.function_tools,
+            workspace=tmp_path, max_result_chars=10_000
         ).execute(
-            [ToolCallRequest(id="shell-1", name="shell", arguments={"execution_description": "测试"})], channel="web_client",
+            [ToolCallRequest(id="shell-1", name="shell", arguments={"execution_description": "测试"})],
+            tool_call_funcs=provider.function_tools,
+            channel="web_client",
         )
     ]
     if not_interactive:
@@ -465,10 +487,12 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
     assert properties["text"]["type"] == "string"
 
     executor = ToolExecutor(
-        workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=provider.function_tools,
+        workspace=tmp_path, max_result_chars=10_000
     )
     result = await executor.execute_one(
-        ToolCallRequest(id="fragment-1", name="fragment", arguments={"text": "这段文本不会被回显"}), channel="web_client",
+        ToolCallRequest(id="fragment-1", name="fragment", arguments={"text": "这段文本不会被回显"}),
+        tool_call_funcs=provider.function_tools,
+        channel="web_client",
     )
     assert result.succeeded
     assert result.value == ""
@@ -476,6 +500,7 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 async def test_mcp_functions_call_the_bound_server_with_original_schema_and_arguments(
     tmp_path, monkeypatch, make_openai_sdk_client,
 ):
@@ -538,22 +563,21 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
             for registration in pooled_mcp_registrations()
         ))
 
-        mcp_tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp_")}
-        assert set(mcp_tools) == {"mcp_alpha_echo", "mcp_alpha_ping", "mcp_beta_echo"}
-        assert mcp_tools["mcp_alpha_echo"].tool_json["function"]["parameters"] == echo_schema
-        assert mcp_tools["mcp_beta_echo"].tool_json["function"]["parameters"] == echo_schema
+        mcp_tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp__")}
+        assert set(mcp_tools) == {"mcp__alpha__echo", "mcp__alpha__ping", "mcp__beta__echo"}
+        assert mcp_tools["mcp__alpha__echo"].tool_json["function"]["parameters"] == echo_schema
+        assert mcp_tools["mcp__beta__echo"].tool_json["function"]["parameters"] == echo_schema
         results = [
             result
             async for result in ToolExecutor(
                 workspace=tmp_path,
                 max_result_chars=10_000,
-                mapping_tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()},
             ).execute(
                 [
-                    ToolCallRequest(id="1", name="mcp_alpha_echo", arguments={"text": "hello", "extra": 1}),
-                    ToolCallRequest(id="2", name="mcp_alpha_ping", arguments={}),
-                    ToolCallRequest(id="3", name="mcp_beta_echo", arguments={"text": "world", "style": None}),
-                ], channel="web_client",
+                    ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={"text": "hello", "extra": 1}),
+                    ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={}),
+                    ToolCallRequest(id="3", name="mcp__beta__echo", arguments={"text": "world", "style": None}),
+                ], tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()}, channel="web_client",
             )
         ]
 
@@ -576,14 +600,15 @@ _LONG_MCP_TOOL_NAME = "update.record-" + "details_" * 12
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize(
     ("requested", "expected_confirmation"),
     [
         ([], set()),
         (["echo"], {"echo"}),
-        (["mcp_demo_echo"], set()),
-        (["echo", "mcp_demo_ping"], {"echo"}),
+        (["mcp__demo__echo"], set()),
+        (["echo", "mcp__demo__ping"], {"echo"}),
         (["*"], {"echo", "ping", _LONG_MCP_TOOL_NAME}),
         (["disabled"], set()),
         (["unknown"], set()),
@@ -591,12 +616,12 @@ _LONG_MCP_TOOL_NAME = "update.record-" + "details_" * 12
         (["e*"], {"echo"}),
         (["p?ng"], {"ping"}),
         (["[ep]*"], {"echo", "ping"}),
-        (["mcp_demo_*"], set()),
-        (["mcp_demo_p*"], set()),
-        (["mcp_other_*"], set()),
-        (["echo*", "mcp_demo_p?ng"], {"echo"}),
+        (["mcp__demo__*"], set()),
+        (["mcp__demo__p*"], set()),
+        (["mcp__other__*"], set()),
+        (["echo*", "mcp__demo__p?ng"], {"echo"}),
         (["update.record-*"], {_LONG_MCP_TOOL_NAME}),
-        (["mcp_demo_update_record-*"], set()),
+        (["mcp__demo__update_record-*"], set()),
         (["E*"], set()),
         (["dis*"], set()),
     ],
@@ -654,11 +679,9 @@ async def test_mcp_confirmation_selection_at_registration(
             config=config,
             not_interactive=not_interactive,
         )
-        await asyncio.gather(*(
-            registration.start_tool_discovery()
-            for registration in pooled_mcp_registrations()
-        ))
-        tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp_")}
+        [registration] = pooled_mcp_registrations()
+        bindings = await registration.start_tool_discovery()
+        tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp__")}
         registered_names = enabled_names - expected_confirmation if not_interactive else enabled_names
         assert set(tools) == {mcp_client._mcp_tool_name("demo", name) for name in registered_names}
         for name in sorted(registered_names):
@@ -673,9 +696,10 @@ async def test_mcp_confirmation_selection_at_registration(
                 async for result in ToolExecutor(
                     workspace=tmp_path,
                     max_result_chars=10_000,
-                    mapping_tool_call_funcs={tool_name: tools[tool_name].func},
                 ).execute(
-                    [ToolCallRequest(id="1", name=tool_name, arguments=arguments)], channel="web_client",
+                    [ToolCallRequest(id="1", name=tool_name, arguments=arguments)],
+                    tool_call_funcs={tool_name: tools[tool_name].func},
+                    channel="web_client",
                 )
             ]
             if needs_confirmation:
@@ -692,20 +716,14 @@ async def test_mcp_confirmation_selection_at_registration(
                 assert result.value == name
                 assert calls[-1] == (name, {})
 
-        registration = await mcp_client.get_session_mcp_registration_from_config(
-            "mcp-confirmation-test",
-            "demo",
-            config.mcp_servers["demo"],
-            workspace=tmp_path,
-            skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
-        )
-        for binding in await registration._get_tool_bindings():
+        for binding in bindings:
             assert "execution_description" not in binding.schema["function"]["parameters"]["properties"]
     finally:
         await mcp_client.close_all_mcp_connections()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("request_user_confirmation", [None, False, True])
 @pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize("prompt_source", ["bindings", "config"])
@@ -764,8 +782,12 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
         if request_user_confirmation is not None:
             arguments["request_user_confirmation"] = request_user_confirmation
         result = await ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs={tool.__name__: tool},
-        ).execute_one(ToolCallRequest(id="prompt", name=tool.__name__, arguments=arguments), channel="web_client")
+            workspace=tmp_path, max_result_chars=10_000
+        ).execute_one(
+            ToolCallRequest(id="prompt", name=tool.__name__, arguments=arguments),
+            tool_call_funcs={tool.__name__: tool},
+            channel="web_client",
+        )
         if request_user_confirmation:
             session.call_tool.assert_not_awaited()
             if not_interactive:
@@ -780,6 +802,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 @pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize(("prompts", "expected_prompts"), [
     ({}, {}),
@@ -787,7 +810,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
     ({"e*": "第一条"}, {"echo": "第一条"}),
     ({"e?ho": "第一条"}, {"echo": "第一条"}),
     ({"[ep]*": "第一条"}, {"echo": "第一条", "ping": "第一条"}),
-    ({"mcp_demo_*": "第一条"}, {}),
+    ({"mcp__demo__*": "第一条"}, {}),
     ({"E*": "第一条"}, {}),
     ({"e*": "第一条", "echo": "第二条"}, {"echo": "第一条"}),
     ({"echo": ""}, {"echo": ""}),
@@ -822,9 +845,9 @@ async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
         ))
         tools = {tool.__name__: (schema, tool) for schema, tool in provider.mcp_tools}
         expected_names = {"plain", *expected_prompts} if not_interactive else {"echo", "ping", "plain"}
-        assert set(tools) == {f"mcp_demo_{name}" for name in expected_names}
+        assert set(tools) == {f"mcp__demo__{name}" for name in expected_names}
         for name in expected_names:
-            schema, tool = tools[f"mcp_demo_{name}"]
+            schema, tool = tools[f"mcp__demo__{name}"]
             properties = schema["function"]["parameters"]["properties"]
             assert ("execution_description" in properties) is (name != "plain")
             assert ("request_user_confirmation" in properties) is (name in expected_prompts)
@@ -879,24 +902,24 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         await asyncio.wait_for(fast.start_tool_discovery(), timeout=1)
 
         [result] = [result async for result in ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=providers[0].function_tools,
-        ).execute([ToolCallRequest(id="status", name="query_mcp_status", arguments={})], channel="web_client")]
+            workspace=tmp_path, max_result_chars=10_000
+        ).execute(
+            [ToolCallRequest(id="status", name="query_unloaded_mcp_servers", arguments={})],
+            tool_call_funcs=providers[0].function_tools,
+            channel="web_client",
+        )]
         assert result.succeeded
-        status = json.loads(result.value)["servers"]
-        assert set(status) == {"slow", "fast"}
-        assert status["slow"]["status"] == "connecting"
-        assert status["slow"]["description"] == "查询客户订单"
-        assert status["fast"]["status"] == "ready"
-        assert status["fast"]["description"] == "查询商品信息"
-        assert status["fast"]["tools"] == ["mcp_fast_echo"]
+        connecting_status = "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
+        assert result.value.splitlines() == [connecting_status]
         for provider in providers:
-            assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_fast_echo"]
+            assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__fast__echo"]
 
         release_slow.set()
         await asyncio.wait_for(asyncio.gather(*(registration.start_tool_discovery() for registration in registrations)), 1)
         for provider in providers:
-            assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_fast_echo", "mcp_slow_echo"]
-            assert json.loads(await provider.function_tools["query_mcp_status"]())["servers"]["slow"]["status"] == "ready"
+            assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__fast__echo", "mcp__slow__echo"]
+            status = await provider.function_tools["query_unloaded_mcp_servers"]()
+            assert status == "当前没有未加载的 MCP 服务。"
 
         cached_provider = FakeProvider()
         await registry.register_tools(
@@ -915,18 +938,19 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             channel="web_client",
             user_id="background-test", provider=reconnecting_provider, workspace=tmp_path, config=config,
         )
-        assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp_fast_echo"]
-        status = json.loads(await reconnecting_provider.function_tools["query_mcp_status"]())["servers"]
-        assert status["slow"]["status"] == "connecting"
+        assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo"]
+        status = await reconnecting_provider.function_tools["query_unloaded_mcp_servers"]()
+        assert status.splitlines() == [connecting_status]
         release_slow.set()
         await asyncio.wait_for(slow.start_tool_discovery(), 1)
-        assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp_fast_echo", "mcp_slow_echo"]
+        assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo", "mcp__slow__echo"]
         assert sorted(attempts) == ["fast", "slow", "slow"]
     finally:
         await mcp_client.close_all_mcp_connections()
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("mcp_sandbox_context")
 async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attempt(tmp_path, monkeypatch):
     release = asyncio.Event()
     reconnect_started = asyncio.Event()
@@ -975,7 +999,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
         release.set()
         await asyncio.wait_for(registration.start_tool_discovery(), 1)
         for provider in providers:
-            assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp_demo_echo"]
+            assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__demo__echo"]
         assert registration.get_status()["status"] == "ready"
         assert attempts == 2
     finally:
@@ -987,7 +1011,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
 async def test_mcp_status_tool_is_not_registered_without_servers(tmp_path):
     provider = FakeProvider()
     await registry.register_tools(channel="web_client", user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig())
-    assert "query_mcp_status" not in provider.function_tools
+    assert "query_unloaded_mcp_servers" not in provider.function_tools
     assert provider.mcp_tools == []
 
 
@@ -1016,30 +1040,31 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
     chats_scheduled_mid_registration = []
     register_mcp_tool = provider.register_mcp_tool
 
-    def register_and_schedule_chat(tool, *, tool_json):
-        register_mcp_tool(tool, tool_json=tool_json)
-        if tool.__name__ == "mcp_demo_echo":
+    def register_and_schedule_chat(tool, *, tool_json, defer_loading):
+        register_mcp_tool(tool, tool_json=tool_json, defer_loading=defer_loading)
+        if tool.__name__ == "mcp__demo__echo":
             # Schedule chat after the first insertion; it must only run once
             # the synchronous registration callback has published both tools.
             chats_scheduled_mid_registration.append(asyncio.create_task(provider.chat(messages=[])))
 
     monkeypatch.setattr(provider, "register_mcp_tool", register_and_schedule_chat)
     config = ToolConfig.model_validate({"mcpServers": {
-        "demo": {"command": "demo", "description": "查询模型评测、对比模型能力和成本"},
+        "demo": {"url": "https://example.test/mcp", "description": "查询模型评测、对比模型能力和成本"},
     }})
     try:
         await registry.register_tools(channel="web_client", user_id="next-model-call", provider=provider, workspace=tmp_path, config=config)
         first = await provider.chat(messages=[])
-        assert "query_mcp_status" in provider.mapping_tool_call_funcs
+        assert "query_unloaded_mcp_servers" in first.tool_call_funcs
         status_schema = next(
             tool for tool in completion.call_args.kwargs["tools"]
-            if tool["function"]["name"] == "query_mcp_status"
+            if tool["function"]["name"] == "query_unloaded_mcp_servers"
         )
-        assert "demo" in status_schema["function"]["description"]
-        assert "查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
         assert "是否需要等待" in status_schema["function"]["description"]
-        assert "mcp_demo_echo" not in provider.mapping_tool_call_funcs
-        assert "mcp_demo_echo" not in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
+        assert "- demo | 查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
+        status = await first.tool_call_funcs["query_unloaded_mcp_servers"]()
+        assert status == "- demo | 查询模型评测、对比模型能力和成本 | 状态 connecting | 延迟加载 否"
+        assert "mcp__demo__echo" not in first.tool_call_funcs
+        assert "mcp__demo__echo" not in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
         assert [chunk async for chunk in first.iter_mix_chunks] == []
 
         release.set()
@@ -1047,14 +1072,23 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
         await asyncio.wait_for(registration.start_tool_discovery(), timeout=1)
         assert len(chats_scheduled_mid_registration) == 1
         [concurrent] = await asyncio.gather(*chats_scheduled_mid_registration)
-        assert {"mcp_demo_echo", "mcp_demo_ping"} <= provider.mapping_tool_call_funcs.keys()
-        assert {"mcp_demo_echo", "mcp_demo_ping"} <= {
+        assert {"mcp__demo__echo", "mcp__demo__ping"} <= concurrent.tool_call_funcs.keys()
+        assert {"mcp__demo__echo", "mcp__demo__ping"} <= {
             tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]
         }
         assert [chunk async for chunk in concurrent.iter_mix_chunks] == []
         second = await provider.chat(messages=[])
-        assert "mcp_demo_echo" in provider.mapping_tool_call_funcs
-        assert "mcp_demo_echo" in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
+        assert "mcp__demo__echo" in second.tool_call_funcs
+        assert "mcp__demo__echo" in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
         assert [chunk async for chunk in second.iter_mix_chunks] == []
+
+        executor = ToolExecutor(workspace=tmp_path, max_result_chars=1000)
+        assert provider.default_tools["mcp__demo__echo"].func is second.tool_call_funcs["mcp__demo__echo"]
+        result = await executor.execute_one(
+            ToolCallRequest(id="late", name="mcp__demo__echo", arguments={}),
+            tool_call_funcs=first.tool_call_funcs,
+        )
+        assert not result.succeeded
+        assert "Tool is not registered for this request" in result.value
     finally:
         await mcp_client.close_all_mcp_connections()

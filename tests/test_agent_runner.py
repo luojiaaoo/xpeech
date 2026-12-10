@@ -7,13 +7,12 @@ import pytest
 from xpeech.agent import runner as runner_module
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
-from xpeech.config.settings import ExtraUserInfoConfig, settings
+from xpeech.config.settings import ExtraUserInfoConfig, ToolConfig, settings
 
 
 class FakeProvider:
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
-        self.mapping_tool_call_funcs: dict = {}
 
 
 class FakeAgentLoop:
@@ -41,7 +40,7 @@ def make_config(workspace_base_path: Path):
             support_video=False,
             support_json_output=True,
         ),
-        tool=object(),
+        tool=ToolConfig(),
         extra_user_info=ExtraUserInfoConfig(),
     )
 
@@ -50,7 +49,7 @@ def make_config(workspace_base_path: Path):
 def runner_dependencies(monkeypatch: pytest.MonkeyPatch):
     FakeAgentLoop.instances.clear()
     create_templates = AsyncMock()
-    register_tools = AsyncMock()
+    register_tools = AsyncMock(return_value=None)
     monkeypatch.setattr(runner_module, "create_workspace_templates", create_templates)
     monkeypatch.setattr(runner_module, "OpenAIProvider", FakeProvider)
     monkeypatch.setattr(runner_module, "AgentLoop", FakeAgentLoop)

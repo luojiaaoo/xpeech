@@ -2,23 +2,27 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 import anyio
 from loguru import logger
 from pydantic import BaseModel, Field
 
-from ..provider.schema import LLMParameters, LLMResponse, ToolCallRequest
+from ..provider.schema import LLMParameters, LLMResponse, ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path
 from .prompt.consolidation import MEMORY_PROMPT, SUMMARY_TOKENS
 from .prompt.helper import remove_system_messages
 from .tool_executor import ToolExecutionResult
 
 ChatCallable = Callable[..., Awaitable[LLMResponse]]
-ToolExecutorCallable = Callable[
-    [list[ToolCallRequest]],
-    AsyncIterator[ToolExecutionResult],
-]
+
+
+class ToolExecutorCallable(Protocol):
+    def __call__(
+        self, tool_calls: list[ToolCallRequest], *, tool_call_funcs: dict[str, ToolFunc],
+    ) -> AsyncIterator[ToolExecutionResult]:
+        """使用本次响应的工具函数执行调用，逐项返回结果。"""
+        ...
 
 
 async def build_memo_tree(root: Path) -> str:
@@ -227,7 +231,7 @@ class MemoryConsolidator:
         execution_results = []
         # 同一模型响应中的多个保存调用也必须按顺序执行。
         for tool_call in response.tool_calls:
-            async for execution in self._execute_tools([tool_call]):
+            async for execution in self._execute_tools([tool_call], tool_call_funcs=response.tool_call_funcs):
                 execution_results.append(execution)
         saved = any(execution.call.name == "save_memory" and execution.succeeded for execution in execution_results)
         if not saved:

@@ -36,8 +36,8 @@ from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
 from .server.session_guard import SessionInbox
-from .tool_executor import ToolExecutor
 from .token_usage import TokenUsage
+from .tool_executor import ToolExecutor
 from .tools.interactions import (
     ExecutionRequest,
     InteractionRequest,
@@ -76,14 +76,12 @@ class AgentLoop:
         workspace: Path,
         channel: str,
         user_organization: str | None = None,
-        mapping_tool_call_funcs: dict[str, Any] | None = None,
     ):
         """初始化模型提供方、会话组件和循环配置。"""
         self.provider = provider
         self.workspace = workspace
         self.channel = channel
         self.user_organization = user_organization
-        self.mapping_tool_call_funcs = mapping_tool_call_funcs if mapping_tool_call_funcs is not None else {}
         # 为压缩和模型输出预留空间，按模型窗口的 90% 扣除摘要预算和固定 buffer。
         self.max_accept_token = (
             int(self.provider.default_context_token * 0.9) - SUMMARY_TOKENS - AUTOCOMPACT_BUFFER_TOKENS
@@ -99,7 +97,6 @@ class AgentLoop:
         self.tool_executor = ToolExecutor(
             workspace=self.workspace,
             max_result_chars=settings.tool.max_result_chars,
-            mapping_tool_call_funcs=self.mapping_tool_call_funcs,
             max_tool_timeout=settings.tool.max_tool_timeout,
         )
         self.compressor = ConversationCompressor(
@@ -206,6 +203,7 @@ class AgentLoop:
 
         async with aclosing(self.tool_executor.execute(
             response.tool_calls,
+            tool_call_funcs=response.tool_call_funcs,
             loop_count=loop_count,
             session_metadata=session_metadata,
             user_id=user_id,
@@ -221,7 +219,7 @@ class AgentLoop:
 
                 if isinstance(execution.value, InteractionRequest) and success:
                     if isinstance(execution.value, ExecutionRequest):
-                        execution_function = self.mapping_tool_call_funcs[tool_call.name].execution_function
+                        execution_function = response.tool_call_funcs[tool_call.name].execution_function
                         confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
                         # 等待用户确认本次执行。
                         logger.info("Waiting for execution confirmation, timeout={:.0f}s", USER_TIMEOUT)
@@ -379,12 +377,11 @@ class AgentLoop:
             # 将命令后的内容作为清空上下文后的第一条用户消息。
             message.content[0].text = command_parts[1].strip()
 
-        messages_yaml: list[dict] = (
+        history_messages = (
             []
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
-
         # 固定系统提示词后按类型插入本轮最新的动态 user 上下文。
         system_prompt = await build_system_prompt(channel=self.channel)
         token_usage = TokenUsage(
@@ -392,21 +389,17 @@ class AgentLoop:
             compression_threshold=self.max_accept_token,
             context_tokens={"系统提示词": await token_counter([system_prompt])},
         )
-        messages_yaml = set_system_prompt(
-            messages_yaml,
-            system_prompt,
-            await build_context_messages(
-                workspace=self.workspace,
-                user_id=message.user_id,
-                channel=self.channel,
-                user_organization=self.user_organization,
-                not_interactive=not_interactive,
-                token_counts=token_usage.context_tokens,
-            ),
+        context_messages = await build_context_messages(
+            workspace=self.workspace,
+            user_id=message.user_id,
+            channel=self.channel,
+            user_organization=self.user_organization,
+            not_interactive=not_interactive,
+            token_counts=token_usage.context_tokens,
         )
+        messages_yaml = set_system_prompt(history_messages, system_prompt, context_messages)
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
-
         _append_turn_message(
             messages_yaml, turn_messages,
             await build_user_prompt(message=message, workspace=self.workspace),

@@ -10,10 +10,11 @@ from xpeech.agent.memory import ConsolidationResult, MemoryConsolidator, MemoryS
 from xpeech.agent.prompt import context as context_prompt_module
 from xpeech.agent.prompt.consolidation import MEMORY_PROMPT
 from xpeech.agent.tool_executor import ToolExecutionResult, ToolExecutor
-from xpeech.provider.schema import LLMResponse, ToolCallChunk, ToolCallRequest
+from xpeech.provider.schema import LLMResponse, ToolCallChunk, ToolCallRequest, ToolFunc
 
 
 def make_response(
+    tool_call_funcs: dict[str, ToolFunc],
     content: str | None = None,
     tool_calls: list[ToolCallRequest] | None = None,
 ) -> LLMResponse:
@@ -30,6 +31,7 @@ def make_response(
 
     response = LLMResponse(
         iter_mix_chunks=chunks(),
+        tool_call_funcs=tool_call_funcs,
     )
     return response
 
@@ -95,12 +97,13 @@ class TestMemoryConsolidator:
             nonlocal chat_kwargs
             chat_kwargs = kwargs
             return make_response(
+                tool_call_funcs={},
                 tool_calls=[tool_call],
             )
 
-        async def execute_tools(tool_calls, loop_count=None):
+        async def execute_tools(tool_calls, *, tool_call_funcs):
             assert tool_calls == [tool_call]
-            assert loop_count is None
+            assert tool_call_funcs == {}
             yield ToolExecutionResult(
                 call=tool_call,
                 value="saved",
@@ -131,7 +134,7 @@ class TestMemoryConsolidator:
     @pytest.mark.asyncio
     async def test_response_without_tool_call_is_skipped(self, tmp_path: Path):
         async def chat(**_kwargs):
-            return make_response(content="nothing to save")
+            return make_response(tool_call_funcs={}, content="nothing to save")
 
         async def execute_tools(*_args, **_kwargs):
             pytest.fail("tools should not be executed without tool calls")
@@ -152,10 +155,7 @@ class TestMemoryConsolidator:
         first_started = asyncio.Event()
         release_first = asyncio.Event()
         calls = []
-        mapping_tool_call_funcs = {}
-        executor = ToolExecutor(
-            workspace=tmp_path, max_result_chars=10_000, mapping_tool_call_funcs=mapping_tool_call_funcs,
-        )
+        executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
 
         async def chat(**kwargs):
             context = kwargs["messages"][1]["content"]
@@ -167,14 +167,14 @@ class TestMemoryConsolidator:
             if fact == "second fact":
                 assert "first fact" in context
             save_memory = kwargs["tools"][0]
-            # 与真实提供方一致：模型可见的工具同时发布到可执行函数映射。
-            mapping_tool_call_funcs["save_memory"] = save_memory
             call = ToolCallRequest(
                 id=fact,
                 name="save_memory",
                 arguments={"history_entry": fact, "memory_update": context + "\n" + fact},
             )
-            return make_response(tool_calls=[call])
+            return make_response(
+                tool_calls=[call], tool_call_funcs={"save_memory": save_memory},
+            )
 
         def make_consolidator(workspace):
             return MemoryConsolidator(
