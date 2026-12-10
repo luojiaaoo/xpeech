@@ -11,11 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from xpeech.agent.server.context import lark_user_access_token_var
+from xpeech.agent.server.context import lark_user_access_token_var, user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tools import mcp_client
 from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
+
+pytestmark = pytest.mark.usefixtures("sandbox_test_user")
 
 
 @pytest.fixture
@@ -486,6 +488,7 @@ async def test_stdio_uses_workspace_home_and_passes_arguments_through(tmp_path, 
         )
         ready = asyncio.get_running_loop().create_future()
         close_event = asyncio.Event()
+        request_user = user_id_var.set(user)
         owner = asyncio.create_task(registration._run_connection(ready, close_event))
         try:
             await ready
@@ -498,6 +501,7 @@ async def test_stdio_uses_workspace_home_and_passes_arguments_through(tmp_path, 
                 for index, argument in enumerate(sandbox_command) if argument == "--setenv"
             }
             assert environment["HOME"] == str(workspace / "home")
+            assert environment["SHELL_USER_ID"] == user
             home = workspace / "home"
             assert environment["PATH"].startswith(f"{home / '.local/bin'}:{home / '.npm-global/bin'}:")
             assert "--unshare-pid" in sandbox_command
@@ -523,6 +527,7 @@ async def test_stdio_uses_workspace_home_and_passes_arguments_through(tmp_path, 
             assert calls[-1] == ("example", arguments)
         finally:
             close_event.set()
+            user_id_var.reset(request_user)
             await owner
 
     assert captured_params[0].args != captured_params[1].args

@@ -26,13 +26,7 @@ from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES, SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.session import SandboxManager
 
-@pytest.fixture(autouse=True)
-def sandbox_test_user(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
-    token = user_id_var.set("test-user")
-    yield
-    user_id_var.reset(token)
-
+pytestmark = pytest.mark.usefixtures("sandbox_test_user")
 
 
 @pytest_asyncio.fixture(autouse=True)

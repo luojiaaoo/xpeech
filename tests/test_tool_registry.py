@@ -20,6 +20,8 @@ from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 from xpeech.utils.security import dcg as shell_module
 
+pytestmark = pytest.mark.usefixtures("sandbox_test_user")
+
 
 def named_tool(name: str):
     async def tool():

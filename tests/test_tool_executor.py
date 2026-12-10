@@ -27,7 +27,7 @@ from xpeech.utils.security.sandbox.session import SandboxManager
 
 
 @pytest_asyncio.fixture
-async def shell_session_manager(monkeypatch):
+async def shell_session_manager(monkeypatch, sandbox_test_user):
     manager = SandboxManager()
     monkeypatch.setattr(executor_module, "sandbox_manager", manager)
     try:

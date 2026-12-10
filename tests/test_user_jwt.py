@@ -92,15 +92,23 @@ def test_answer_uses_and_returns_jwt_identity(monkeypatch):
 
 def test_file_download_is_bound_to_subject(tmp_path, monkeypatch):
     monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     for user_id in ("alice", "bob"):
         (tmp_path / user_id).mkdir()
         (tmp_path / user_id / "report.txt").write_text(user_id)
+        sandbox_tmp = settings.path.cache_path / "tmp" / user_id
+        sandbox_tmp.mkdir(parents=True)
+        (sandbox_tmp / f"{user_id}.txt").write_text(user_id)
     client = TestClient(app)
     headers = {**user_headers(), "x-user-id": "bob"}
     response = client.get("/files?user_id=bob", params={"path": "report.txt"}, headers=headers)
     assert response.status_code == 200
     assert response.text == "alice"
-    assert client.get("/files", params={"path": str(tmp_path / "bob/report.txt")}, headers=headers).status_code == 403
+    assert client.get("/files", params={"path": "../bob/report.txt"}, headers=headers).status_code == 403
+    response = client.get("/files", params={"path": "/tmp/alice.txt"}, headers=headers)
+    assert response.status_code == 200
+    assert response.text == "alice"
+    assert client.get("/files", params={"path": "/tmp/bob.txt"}, headers=headers).status_code == 404
     assert client.get("/sessions/bob/files", params={"path": "report.txt"}, headers=headers).status_code == 404
 
 

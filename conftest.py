@@ -11,6 +11,20 @@ from sqlmodel import create_engine
 
 
 @pytest.fixture
+def sandbox_test_user(tmp_path, monkeypatch):
+    """Provide the authenticated identity and temporary storage used by sandbox calls."""
+    from xpeech.agent.server.context import user_id_var
+    from xpeech.config.settings import settings
+
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    token = user_id_var.set("test-user")
+    try:
+        yield
+    finally:
+        user_id_var.reset(token)
+
+
+@pytest.fixture
 def mock_builtin_skill_dirs(monkeypatch):
     """Stub built-in discovery while preserving real workspace scans."""
     from xpeech.agent.skills import skill

@@ -530,6 +530,7 @@ async def test_confirmed_execution_injects_runtime_context(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("needs_confirmation", [None, False, True])
 @pytest.mark.parametrize("not_interactive", [False, True])
+@pytest.mark.usefixtures("sandbox_test_user")
 async def test_mcp_placeholder_preserves_schema_and_only_sends_original_arguments(
     tmp_path, needs_confirmation, not_interactive
 ):

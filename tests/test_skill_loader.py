@@ -42,7 +42,6 @@ def test_public_builtin_short_descriptions_are_present_and_readable():
         "datasheets",
         "cad-code-generation",
         "cadquery-export",
-        "automotive-ethernet-analysis",
         "iso26262-hara",
         "capl-writer",
         "iso26262-fmea",
@@ -56,7 +55,7 @@ def test_engineering_skill_metadata_and_upstream_integrity(skill_name: str):
     content = (root / "SKILL.md").read_bytes().decode("utf-8")
     skill = SkillInfo(source="builtin", sandbox_filepath=str(root / "SKILL.md"), content=content)
 
-    assert skill.metadata.name == {"automotive-ethernet-analysis": "wireshark"}.get(skill_name, skill_name)
+    assert skill.metadata.name == skill_name
     assert skill.metadata.description.strip()
     assert re.search(r"[\u4e00-\u9fff]", skill.metadata.kwargs["short_description"])
     assert "???" not in content
@@ -195,8 +194,7 @@ async def test_interactive_skill_filter_applies_to_list_and_prompt(
     ("skill_name", "short_description"),
     [
         ("algorithmic-poster-philosophy", "海报设计"),
-        ("chat2duckdb", "DuckDB 数据分析"),
-        ("lark-skills", "飞书全能力助手"),
+        ("lark-skills", "飞书全能助手"),
         ("markdown-formatter", "Markdown 格式化"),
         ("presentation-generation", "HTML 演示文稿生成"),
         ("weather", "天气查询与预报"),
