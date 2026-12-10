@@ -12,11 +12,12 @@ from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.prompt.helper import is_system_message
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
+from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry
 from xpeech.agent.tools.mcp_search import ActivateDeferMCPToolsArgs, active_defer_mcp_tool_names
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
-from xpeech.provider.schema import LLMParameters
+from xpeech.provider.schema import LLMParameters, ToolCallRequest
 
 
 @pytest.fixture(autouse=True)
@@ -351,6 +352,66 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         assert mcp_names(reopened_stream.call_args) == {default_name}
         reopened_history = await history.load("alice", message.session_id, channel="crm")
         assert active_defer_mcp_tool_names(reopened_history) == saved_names
+    finally:
+        await mcp_client.close_all_mcp_connections()
+
+
+@pytest.mark.asyncio
+async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
+    tmp_path, monkeypatch, make_openai_sdk_client,
+):
+    list_tools = AsyncMock(return_value=SimpleNamespace(tools=[{"name": "archive"}, {"name": "report"}]))
+    call_tool = AsyncMock(side_effect=[
+        ConnectionError("connection closed"),
+        {"content": [{"type": "text", "text": "ok"}]},
+    ])
+    attempts = 0
+
+    async def run_connection(registration, ready, close_event):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 2:
+            ready.set_exception(ConnectionError("reconnect failed"))
+            return
+        registration._session = SimpleNamespace(list_tools=list_tools, call_tool=call_tool)
+        ready.set_result(None)
+        await close_event.wait()
+
+    monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    config = ToolConfig.model_validate({"mcpServers": {
+        "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True},
+    }})
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    monkeypatch.setattr(provider._stream_client, "create", lambda **_kwargs: completion())
+    executor = ToolExecutor(tmp_path, max_result_chars=1000)
+
+    async def execute(name, response):
+        call = ToolCallRequest(id=name, name=name, arguments={})
+        return await executor.execute_one(call, tool_call_funcs=response.tool_call_funcs)
+
+    try:
+        await registry.register_tools(
+            user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm",
+        )
+        await wait_for_discovery()
+        activate = provider.default_tools["activate_defer_mcp_tools"].func
+        first = await activate(ActivateDeferMCPToolsArgs(query="archive"))
+        response = await provider.chat(messages=search_messages(first))
+        assert not (await execute("mcp__crm__archive", response)).succeeded
+
+        result = await activate(ActivateDeferMCPToolsArgs(query="crm report"))
+        assert "mcp__crm__report" in parse_search_result(result)["activated_tools"]
+        assert attempts == 1
+        response = await provider.chat(messages=search_messages(result))
+        failed = await execute("mcp__crm__report", response)
+        assert not failed.succeeded and "temporarily unavailable" in failed.value
+        assert attempts == 2
+
+        retried = await execute("mcp__crm__report", response)
+        assert retried.succeeded and retried.value == "ok"
+        assert attempts == 3
+        list_tools.assert_awaited_once()
     finally:
         await mcp_client.close_all_mcp_connections()
 

@@ -799,7 +799,7 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
-服务可以设置 `defer_loading = true`，由 `activate_defer_mcp_tools` 按名称和说明对已就绪服务的延迟工具做 BM25 搜索。返回值的 `<active_mcp_tools>` 标签逐行列出本次前 8 个命中的完整注册名，零命中时标签内容为空。标签后的 JSON 中，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出本次跳过的、正在连接的延迟 MCP 服务名。
+服务可以设置 `defer_loading = true`，由 `activate_defer_mcp_tools` 按名称和说明对当前请求已注册的延迟工具做 BM25 搜索。连接断开时，已注册的工具仍可搜索，调用时会尝试重连，并将失败结果交给模型。返回值的 `<active_mcp_tools>` 标签逐行列出本次前 8 个命中的完整注册名，零命中时标签内容为空。标签后的 JSON 中，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出正在连接或发现工具的延迟 MCP 服务名。
 每次模型请求合并上下文中与搜索调用匹配的工具结果，从标签提取工具名并去重，将其中当前已注册的工具加入请求的 `tools`，模型可直接调用。一次模型响应中的多次搜索和后续搜索的命中均可合并，零命中仅贡献空名单。上下文压缩按普通历史处理搜索记录，某工具的所有命中结果都被压缩掉后，需要重新搜索才能调用该工具。默认加载的工具持续可用。
 
 Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道尚未就绪或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名，`activated_tools` 使用模型工具定义中的完整注册名。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。

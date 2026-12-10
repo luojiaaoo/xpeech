@@ -140,25 +140,21 @@ def build_activate_defer_mcp_tools(
 
         可以根据 query_unloaded_mcp_servers 工具描述中的服务用途选择服务，再用服务名、动作或业务对象的关键词搜索。
         <active_mcp_tools> 列出本次前 8 个命中的完整注册名，从下一次模型请求起可直接调用。
+        已注册工具可在连接断开时继续搜索，连接问题由实际工具调用返回。
         上下文保留的搜索命中会合并，零命中时标签内为空。标签后的 JSON 包含 other_matches（其余最多 16 个候选）
-        和 connecting_servers（本次跳过的、正在连接的延迟 MCP 服务名）。可用候选的完整注册名再次搜索。
+        和 connecting_servers（正在连接或发现工具的延迟 MCP 服务名）。可用候选的完整注册名再次搜索。
         """
-        connecting_servers = []
-        ready_names: set[str] = set()
-        for server_name, registration in servers.items():
-            status = registration.get_status()
-            if status["status"] == "connecting":
-                connecting_servers.append(server_name)
-            elif status["status"] == "ready":
-                ready_names.update(status["tools"])
-
+        connecting_servers = [
+            name for name, registration in servers.items() if registration.get_status()["status"] == "connecting"
+        ]
         query = args.query.strip()
         service_name = query.split(maxsplit=1)[0] if query else ""
-        requested_server = service_name if service_name in servers and query not in ready_names else None
-        searchable_tools = {
-            name: tool for name, tool in provider.total_defer_mcp_tools.items()
-            if name in ready_names and (requested_server is None or tool.mcp_server_name == requested_server)
-        }
+        searchable_tools = provider.total_defer_mcp_tools
+        requested_server = service_name if service_name in servers and query not in searchable_tools else None
+        if requested_server is not None:
+            searchable_tools = {
+                name: tool for name, tool in searchable_tools.items() if tool.mcp_server_name == requested_server
+            }
         names = ToolSearchIndex(searchable_tools).search(query)
         if not names and requested_server is not None and query == service_name:
             names = sorted(searchable_tools)[:_MAX_ACTIVE + _MAX_ADDITIONAL]
