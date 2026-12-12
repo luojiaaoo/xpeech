@@ -1,4 +1,5 @@
 import asyncio
+import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from ..exceptions import PathProtectionError
 from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import format_exception2llm, format_now
+from .tools.background import WaitToolArgs, YieldRequest
 from .tools.helper import get_tool_model_cls
 
 TOOL_RESULT_DIRECTORY = "tool-results"
@@ -32,6 +34,53 @@ class ToolExecutionResult:
     succeeded: bool
     duration_seconds: float
     started_at: datetime
+
+
+class ToolTasks:
+    """一次 AgentLoop.run 独享的任务表，任务完成后保留结果直到模型取走。"""
+
+    def __init__(self) -> None:
+        self._tasks: dict[str, asyncio.Task[ToolExecutionResult]] = {}
+
+    def start(self, task: asyncio.Task[ToolExecutionResult]) -> str:
+        task_id = uuid4().hex
+        self._tasks[task_id] = task
+        return task_id
+
+    async def wait(
+        self, call: ToolCallRequest, task_id: str, yield_time_ms: int, started_at: datetime, start_time: float,
+    ) -> ToolExecutionResult:
+        def reply(value: Any, success: bool) -> ToolExecutionResult:
+            return ToolExecutionResult(call, value, success, time.perf_counter() - start_time, started_at)
+
+        task = self._tasks.get(task_id)
+        if task is not None and not task.done() and yield_time_ms:
+            # 超过本次等待窗口不取消底层工具，同一个任务可继续等待。
+            await asyncio.wait({task}, timeout=yield_time_ms / 1000)
+        if task is None or self._tasks.get(task_id) is not task:
+            return reply("Unknown or already collected task_id for this turn.", False)
+        if not task.done():
+            return reply(json.dumps({
+                "status": "running", "task_id": task_id,
+                "message": "Call wait_tool with this task_id before finishing. Do not restart the tool.",
+            }), True)
+
+        # 从检查到取走之间不挂起，重复或并发等待只能取走一次。
+        del self._tasks[task_id]
+        if task.cancelled():
+            return reply("Tool task was cancelled.", False)
+        result = task.result()
+        # 将原始结果绑定到当前等待调用，保留多模态内容且不重复截断。
+        return reply(result.value, result.succeeded)
+
+    async def close(self) -> None:
+        tasks = list(self._tasks.values())
+        self._tasks.clear()
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class ToolExecutor:
@@ -75,6 +124,7 @@ class ToolExecutor:
         sender_name: str | None = None,
         channel: str | None = None,
         session_id: str | None = None,
+        tool_tasks: ToolTasks | None = None,
     ) -> ToolExecutionResult:
         """执行单个工具调用，并将异常转换为模型可读的结果。"""
         tool_call_func = tool_call_funcs.get(tool_call.name)
@@ -92,7 +142,7 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count)
+        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count, tool_tasks=tool_tasks)
 
     async def execute_function(
         self,
@@ -106,6 +156,7 @@ class ToolExecutor:
         sender_name: str | None = None,
         channel: str,
         session_id: str | None = None,
+        tool_tasks: ToolTasks | None = None,
     ) -> ToolExecutionResult:
         """执行指定的工具函数，共用参数注入、超时和错误处理。
 
@@ -123,7 +174,7 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count)
+        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count, tool_tasks=tool_tasks)
 
     async def _call_tool_function(
         self,
@@ -159,20 +210,42 @@ class ToolExecutor:
         invoke: Callable[[], Awaitable[Any]],
         *,
         loop_count: int | None = None,
+        tool_tasks: ToolTasks | None = None,
+        deadline: float | None = None,
     ) -> ToolExecutionResult:
         """在超时保护内执行 invoke，并将异常转换为模型可读的结果。"""
         start_time = time.perf_counter()
         started_at = datetime.now().astimezone()
-        logger.info(
-            "Tool call started loop_count={} tool_name={} args={}",
-            loop_count,
-            tool_call.name,
-            tool_call.arguments,
-        )
-        timeout_scope = asyncio.timeout(self._max_tool_timeout)
+        if deadline is None:
+            logger.info(
+                "Tool call started loop_count={} tool_name={} args={}",
+                loop_count,
+                tool_call.name,
+                tool_call.arguments,
+            )
+            deadline = asyncio.get_running_loop().time() + self._max_tool_timeout
+        timeout_scope = asyncio.timeout_at(deadline)
         try:
             async with timeout_scope:
                 value = await invoke()
+                if isinstance(value, YieldRequest):
+                    if tool_tasks is None:
+                        # 非 Agent 调用（例如记忆整理）没有后续取回结果的机会。
+                        value = await value.invoke()
+                    else:
+                        # 只有审批通过后的实际调用才能移交。子任务继承原截止时间。
+                        task_id = tool_tasks.start(asyncio.create_task(self._run_tool_call(
+                            tool_call, value.invoke, loop_count=loop_count, deadline=deadline,
+                        )))
+                        value = WaitToolArgs(task_id=task_id, yield_time_ms=value.yield_time_ms)
+                if isinstance(value, WaitToolArgs):
+                    if tool_tasks is None:
+                        raise ValueError("No active tool tasks for this turn")
+                    # 等待窗口独立于执行超时，避免截止时抢先丢失原任务的超时结果。
+                    timeout_scope.reschedule(None)
+                    return await tool_tasks.wait(
+                        tool_call, value.task_id, value.yield_time_ms, started_at, start_time,
+                    )
                 if isinstance(value, str) and tool_call.name not in TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS:
                     value = await self._limit_text(tool_call, value, self._max_result_chars)
         except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model
@@ -239,6 +312,7 @@ class ToolExecutor:
         session_id: str | None = None,
         *,
         channel: str | None = None,
+        tool_tasks: ToolTasks | None = None,
         tool_call_funcs: dict[str, ToolFunc],
     ) -> AsyncIterator[ToolExecutionResult]:
         """并发执行工具调用，每完成一个就立即产出对应结果。"""
@@ -256,6 +330,7 @@ class ToolExecutor:
                     sender_name=sender_name,
                     channel=channel,
                     session_id=session_id,
+                    tool_tasks=tool_tasks,
                 )
             )
             for tool_call in tool_calls

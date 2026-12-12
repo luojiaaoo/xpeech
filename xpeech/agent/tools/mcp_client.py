@@ -35,6 +35,7 @@ from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filt
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
 from ..skills.skill import SkillsLoader
+from .background import build_yield_tool, yield_tool_schema
 from .execution_request import ExecutionConfirmationParam, build_execution_request_tool, execution_request_schema
 
 _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
@@ -1245,6 +1246,12 @@ def register_mcp_bindings(
         tool_json, tool_func = binding.schema, binding.func
         original_name = tool_func.mcp_original_name
         confirmation = confirmation_for(original_name)
+        parameters = tool_json["function"].get("parameters")
+        # 同名参数属于远端服务时，保留其原始调用约定。
+        if parameters is not None and "yield_time_ms" not in parameters.get("properties", {}):
+            tool_func = build_yield_tool(tool_func)
+            tool_func.mcp_original_name = original_name
+            tool_json = yield_tool_schema(tool_json)
         if confirmation is not None:
             if not_interactive and confirmation.prompt is None:
                 continue

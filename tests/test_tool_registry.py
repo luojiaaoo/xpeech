@@ -424,6 +424,7 @@ async def test_registers_supported_default_and_mcp_tools(
         "read_doc_file",
         "send_file",
         "sleep",
+        "wait_tool",
         "fragment",
         "ask_user_question",
         "list_sessions",
@@ -444,7 +445,11 @@ async def test_registers_supported_default_and_mcp_tools(
         }
         expected_tools = [name for name in expected_tools if name not in interactive_names]
     assert provider.registered == expected_tools + [tool.__name__ for _, tool in mcp_tools]
-    assert "execution_description" in get_tool_model_cls(provider.function_tools["shell"]).model_cls.model_fields
+    shell_fields = get_tool_model_cls(provider.function_tools["shell"]).model_cls.model_fields
+    assert {"execution_description", "yield_time_ms"} <= set(shell_fields)
+    assert set(as_tool(provider.function_tools["wait_tool"])["function"]["parameters"]["properties"]) == {
+        "task_id", "yield_time_ms",
+    }
     for name in ("baidu_search", "bing_search"):
         assert "execution_description" not in get_tool_model_cls(provider.function_tools[name]).model_cls.model_fields
     [result] = [
@@ -565,8 +570,10 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
 
         mcp_tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp__")}
         assert set(mcp_tools) == {"mcp__alpha__echo", "mcp__alpha__ping", "mcp__beta__echo"}
-        assert mcp_tools["mcp__alpha__echo"].tool_json["function"]["parameters"] == echo_schema
-        assert mcp_tools["mcp__beta__echo"].tool_json["function"]["parameters"] == echo_schema
+        for name in ("mcp__alpha__echo", "mcp__beta__echo"):
+            params = json.loads(json.dumps(mcp_tools[name].tool_json["function"]["parameters"]))
+            assert params["properties"].pop("yield_time_ms")["minimum"] == 0
+            assert params == echo_schema
         results = [
             result
             async for result in ToolExecutor(
@@ -574,7 +581,9 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
                 max_result_chars=10_000,
             ).execute(
                 [
-                    ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={"text": "hello", "extra": 1}),
+                    ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={
+                        "text": "hello", "extra": 1, "yield_time_ms": 1,
+                    }),
                     ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={}),
                     ToolCallRequest(id="3", name="mcp__beta__echo", arguments={"text": "world", "style": None}),
                 ], tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()}, channel="web_client",

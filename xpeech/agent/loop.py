@@ -37,7 +37,7 @@ from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
-from .tool_executor import ToolExecutor
+from .tool_executor import ToolExecutor, ToolTasks
 from .tools.interactions import (
     ExecutionRequest,
     InteractionRequest,
@@ -122,6 +122,7 @@ class AgentLoop:
         channel: str,
         session_metadata: dict[str, str] | None = None,
         turn_messages: list[dict[str, Any]] | None = None,
+        tool_tasks: ToolTasks | None = None,
     ):
         """执行模型发起的工具调用，并逐步产生工具相关事件。"""
         logger.info(
@@ -204,6 +205,7 @@ class AgentLoop:
         async with aclosing(self.tool_executor.execute(
             response.tool_calls,
             tool_call_funcs=response.tool_call_funcs,
+            tool_tasks=tool_tasks,
             loop_count=loop_count,
             session_metadata=session_metadata,
             user_id=user_id,
@@ -249,6 +251,7 @@ class AgentLoop:
                                 tool_call,
                                 execution_function,
                                 confirmation.arguments,
+                                tool_tasks=tool_tasks,
                                 loop_count=loop_count,
                                 session_metadata=session_metadata,
                                 user_id=user_id,
@@ -259,7 +262,7 @@ class AgentLoop:
                             result = execution_result.value
                             duration_seconds += execution_result.duration_seconds
                             success = execution_result.succeeded
-                            notice = "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。以下为实际结果："
+                            notice = "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。"
                             result = prepend_text(result, notice)
                         elif timed_out:
                             success = False
@@ -405,6 +408,7 @@ class AgentLoop:
             await build_user_prompt(message=message, workspace=self.workspace),
         )
 
+        tool_tasks = ToolTasks()
         try:
             if inbox is not None:
                 inbox.start()
@@ -479,6 +483,7 @@ class AgentLoop:
                         session_metadata=message.session_metadata,
                         channel=message.channel,
                         turn_messages=turn_messages,
+                        tool_tasks=tool_tasks,
                     )) as tool_events:
                         async for i in tool_events:
                             yield i
@@ -527,6 +532,8 @@ class AgentLoop:
             with anyio.CancelScope(shield=True):
                 if inbox is not None:
                     inbox.close()
+                await tool_tasks.close()
+                if inbox is not None:
                     # 停止或异常时保留已接收但还没有处理的消息。
                     for incoming in inbox.drain():
                         _append_turn_message(

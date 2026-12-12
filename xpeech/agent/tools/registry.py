@@ -7,6 +7,7 @@ from ...utils.filter_expr import FilterContext
 from ...utils.security.dcg import shell_requires_confirmation
 from ..skills.skill import SkillsLoader
 from .ask_user_question import ask_user_question
+from .background import build_yield_tool, wait_tool
 from .browser_preview import build_browser_preview_tool
 from .document import build_document_tool
 from .execution_request import ExecutionConfirmationParam, build_execution_request_tool
@@ -65,7 +66,7 @@ async def register_tools(
     # Shell 命令在执行前经过安全检查，需要确认时走用户确认流程。
     provider.register_function_tool(
         build_execution_request_tool(
-            build_shell_tools(workspace=workspace, skills_loader=skills_loader),
+            build_yield_tool(build_shell_tools(workspace=workspace, skills_loader=skills_loader)),
             requires_confirmation=ExecutionConfirmationParam(
                 callback=partial(shell_requires_confirmation, workspace=workspace),
                 prompt="危险操作、大批量不可恢复的操作或覆盖重要数据时需要用户确认；仅读取的命令无需确认。",
@@ -74,12 +75,9 @@ async def register_tools(
         )
     )
 
-    # 网页抓取、搜索和论文检索工具。
-    provider.register_function_tool(web_fetch)
-    for tool in (baidu_search, bing_search):
-        provider.register_function_tool(tool)
-    for tool in build_research_tools(workspace=workspace):
-        provider.register_function_tool(tool)
+    # 默认向模型披露等待参数；build_yield_tool(tool, yield_time_ms=5000) 可固定为 5 秒。
+    for tool in (web_fetch, baidu_search, bing_search, *build_research_tools(workspace=workspace)):
+        provider.register_function_tool(build_yield_tool(tool))
 
     # 工作区内容的预览、文档读取和文件发送。
     browser_preview = config.browser_preview
@@ -90,9 +88,10 @@ async def register_tools(
             browser_preview_base_url=browser_preview.browser_preview_base_url,
         )
     )
-    provider.register_function_tool(build_document_tool(workspace=workspace))
+    provider.register_function_tool(build_yield_tool(build_document_tool(workspace=workspace)))
     provider.register_function_tool(build_file_message_tools(workspace=workspace))
     provider.register_function_tool(sleep)
+    provider.register_function_tool(wait_tool)
 
     # fragment 是空操作；由工具描述要求模型只在用户明确请求时调用。
     provider.register_function_tool(fragment)

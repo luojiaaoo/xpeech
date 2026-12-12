@@ -24,7 +24,8 @@ from xpeech.agent.server.routes.chat import router
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION
+from xpeech.agent.tools.background import build_yield_tool, wait_tool
+from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION, build_execution_request_tool
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.interactions import ExecutionRequest
 from xpeech.config.settings import settings
@@ -80,6 +81,96 @@ def turn(monkeypatch, tmp_path):
 async def saved_turn(agent, message):
     agent.history.save.assert_awaited_once()
     return await agent.history.load(message.user_id, message.session_id, channel=message.channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["confirm", "cancel"])
+async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, decision):
+    agent, message = turn
+    release = asyncio.Event()
+    calls, contexts, results = [], [], []
+
+    async def slow():
+        calls.append("started")
+        await release.wait()
+        return "original output"
+
+    async def chat(**kwargs):
+        contexts.append(deepcopy(kwargs["messages"]))
+        if len(contexts) == 1:
+            return response(("tool_calls", ToolCallChunk(
+                index=0, id="start", name="slow",
+                arguments=json.dumps({"execution_description": "test", "yield_time_ms": 0}),
+            )), tool_call_funcs={"slow": build_execution_request_tool(build_yield_tool(slow))})
+        if decision == "confirm" and len(contexts) == 2:
+            release.set()
+            task_id = json.loads(contexts[-1][-1]["content"].split("\n\n")[-1])["task_id"]
+            return response(("tool_calls", ToolCallChunk(
+                index=0, id="collect", name="wait_tool", arguments=json.dumps({"task_id": task_id}),
+            )), tool_call_funcs={"wait_tool": wait_tool})
+        return response(("content", "done"))
+
+    agent.chat = chat
+    async with asyncio.timeout(3):
+        async for event in agent.run(message, inbox=SessionInbox(message)):
+            if event["event"] == "execution_confirmation":
+                assert not calls
+                pending = agent.PENDING_ANSWERS[message.user_id, message.session_id]
+                pending.answer = decision
+                pending.event.set()
+            if event["event"] == "tool_call_result":
+                results.append(json.loads(event["context"]))
+
+    saved = await saved_turn(agent, message)
+    assert not any("<task-notification>" in str(m) for m in saved)
+    tool_ids = [m["tool_call_id"] for m in saved if m["role"] == "tool"]
+    if decision == "confirm":
+        assert calls == ["started"] and tool_ids == ["start", "collect"]
+        assert results[-1]["tool_call_id"] == "collect" and results[-1]["result"] == "original output"
+        assert contexts[-1][-1]["content"].endswith("original output")
+    else:
+        assert not calls and tool_ids == ["start"] and not results[0]["success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", [False, True])
+async def test_uncollected_tool_stops_with_turn(turn, stop):
+    agent, message = turn
+    started, stopped, model_resumed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def slow():
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    async def chat(**kwargs):
+        if kwargs["messages"][-1]["role"] != "tool":
+            return response(("tool_calls", ToolCallChunk(
+                index=0, id="start", name="slow", arguments='{"yield_time_ms":0}',
+            )), tool_call_funcs={"slow": build_yield_tool(slow)})
+        await started.wait()
+        model_resumed.set()
+        if stop:
+            await asyncio.Event().wait()
+        return response(("content", "done"))
+
+    async def run():
+        return [event async for event in agent.run(message, not_interactive=True)]
+
+    agent.chat = chat
+    async with asyncio.timeout(3):
+        owner = asyncio.create_task(run())
+        await model_resumed.wait()
+        if stop:
+            owner.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await owner
+        else:
+            await owner
+    assert stopped.is_set()
+    await saved_turn(agent, message)
 
 
 @pytest.mark.asyncio
@@ -377,6 +468,7 @@ async def test_tool_chain_continues_until_no_tools_and_no_pending_messages(turn,
 @pytest.mark.parametrize("batches, expected", [
     ([[("lookup", {})]] * 2, []),
     ([[("lookup", {})]] * 5, [("lookup", 3)]),
+    ([[("lookup", {})]] * 2 + [[("sleep", {"seconds": 1})]] * 4 + [[("lookup", {})]] * 2, []),
     ([[("lookup", {"x": 1, "y": 2})], [("lookup", {"y": 2, "x": 1})],
       [("lookup", {"x": 1, "y": 2})]], [("lookup", 3)]),
     ([[("lookup", {})]] * 2 + [[("other", {})]] + [[("lookup", {})]] * 3, [("lookup", 3)]),
@@ -403,7 +495,7 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
                 index=offset, id=f"call-{index}-{offset}", name=name, arguments=json.dumps(arguments),
             ))
             for offset, (name, arguments) in enumerate(batches[index])
-        ], tool_call_funcs={"lookup": lookup, "other": lookup})
+        ], tool_call_funcs={"lookup": lookup, "other": lookup, "sleep": lookup})
 
     agent.chat = model_call
     _ = [event async for event in agent.run(message)]
