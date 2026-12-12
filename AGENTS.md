@@ -257,9 +257,21 @@ Docker 镜像会从 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.89` 标签�
 `app_id`、`app_secret` 只由 lark-token-manager 在运行时读取，修改后重启服务即可。
 backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 的内部地址。
 
+托管模式下，backend 为每条 Shell 命令注入 `SHELL_USER_JWT`。
+`lark-cli` 和 `lark-cli-auth` 将它原样放入 Bearer 认证头，直接调用 lark-token-manager。
+其全部 `/v1/*` 接口独立校验签名、有效期和 `aud=xpeech:shell-user`，仅从通过验签的 `sub`
+提取用户 ID。调用方无需传 `user_id`，请求体、查询参数和 `x-user-id` 请求头中的身份信息均忽略。
+缺少有效令牌返回 401。`/health` 仍可匿名访问。
+沙盒就绪后，每条 Shell 命令执行前单独签发 JWT，有效期为本次命令的超时时间加上
+`tool.shell.sandbox_idle_timeout_seconds`。按默认空闲时间 600 秒计算，默认命令的令牌有效期为
+12 分钟，最长命令为 14 分钟。后续命令会重置沙盒空闲计时，但不会延长已有后台进程继承的令牌。
+令牌过期后需在新命令中调用托管的飞书 CLI。已发起的设备授权由令牌服务继续处理，用户可以稍后确认。
+聊天命令 `/feishu-auth` 按已认证用户签发同类型的短期令牌，
+有效期由 `jwt.access_token_expire_seconds` 决定。升级时需一起重建 backend 和 lark-token-manager。
+
 已有用户访问令牌时，通过环境变量 `LARKSUITE_CLI_USER_ACCESS_TOKEN` 注入即可，
 用户身份命令会直接使用该令牌，跳过 lark-token-manager 的令牌获取、迁移和失效通知。
-此时无需 `SHELL_USER_ID`，令牌过期后由调用方替换：
+此时无需 `SHELL_USER_JWT`，令牌过期后由调用方替换：
 
 ```bash
 LARKSUITE_CLI_USER_ACCESS_TOKEN="<lark_user_access_token>" lark-cli docs +fetch --doc "<文档 URL 或 token>" --as user
@@ -551,7 +563,7 @@ Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
 飞书流式交互会话向模型提供后台任务工具
 `feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`；`/chat_sync` 等非交互执行不提供这些工具。
-对外用户身份只使用 JWT `sub`；仅内部请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 环境变量使用 `SHELL_USER_ID`，
+对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
 OAuth2 用户标识配置使用 `user_id_claim`。
 
 会话历史按用户 ID 编码后的子目录隔离，保存在 `session_history_path` 目录中，文件名固定为
@@ -1081,7 +1093,7 @@ Shell 命令会在 bwrap 进程沙盒中执行：
 - 每个 Shell 沙盒由 bwrap 的 `--unshare-net` 创建独立网络命名空间；启动器确认 bwrap 已完成 loopback 初始化后，再由 slirp4netns 配置出站 TCP/UDP 网络，避免两者同时配置 loopback。网络就绪后才启动命令。不转发入站端口，并禁止通过 slirp 网关访问宿主机的 loopback。不同工作区沙盒的 `localhost`、监听端口和抽象 Unix socket 相互隔离，同一工作区的命令共享网络。
 - bwrap 同时启用 `--unshare-ipc`，隔离 System V IPC 和 POSIX 消息队列；`/dev/shm` 随私有 `/dev` 隔离。相同用户的调用仍共享工作区，因此工作区内文件和文件型 Unix socket 可以共享。
 - 出站 NAT 不限制公网或局域网目标；如果要阻止访问宿主机非 loopback 地址或其他内网服务，需要额外配置出口防火墙。允许外网也意味着可以通过外部服务间接交换数据。
-- 命令正常结束、超时或取消后，本次沙盒内所有进程都会被清理，包括通过 `nohup`、`&` 或 `setsid` 启动的后台进程；工作区文件仍保留。需要临时服务时，应在同一次调用中启动服务、完成访问并停止服务，不能依赖服务跨调用存活。
+- 命令正常结束后，后台进程可在同一沙盒内继续运行。超时或取消会终止该命令的进程组，沙盒空闲回收时清理剩余后台进程，工作区文件仍保留。
 - 内置技能目录以只读方式挂载，便于读取技能脚本和资源。
 - `/tmp` 绑定到 `cache/tmp/<user_id>`，工作区父目录使用临时文件系统隔离，避免命令看到其他用户数据。
 - `/usr`、`/bin`、`/lib`、证书和 DNS 配置等系统路径以只读方式挂载，提供基础运行环境。

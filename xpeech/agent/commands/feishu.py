@@ -1,11 +1,14 @@
 """Start the backend chat command's Feishu device authorization."""
 
 import os
+from datetime import timedelta
 from typing import TYPE_CHECKING
 
 import httpx
 from loguru import logger
 
+from ...config.settings import settings
+from ...utils.security.sandbox.shell_user_jwt import create_shell_user_token
 from ..server.schema import CommandReply, InboundMessage
 
 if TYPE_CHECKING:
@@ -18,10 +21,14 @@ async def authorize_feishu(_loop: "AgentLoop", message: InboundMessage) -> Comma
         return CommandReply(type="raw", content="飞书授权服务未配置，请联系管理员。")
 
     try:
+        token = create_shell_user_token(
+            message.user_id, lifetime=timedelta(seconds=settings.jwt.access_token_expire_seconds),
+        )
         async with httpx.AsyncClient(timeout=35) as client:
             response = await client.post(
                 f"{endpoint}/v1/authorization/start",
-                json={"user_id": message.user_id, "scopes": FEISHU_AUTH_SCOPES},
+                headers={"Authorization": f"Bearer {token}"},
+                json={"scopes": FEISHU_AUTH_SCOPES},
             )
             response.raise_for_status()
             result = response.json()

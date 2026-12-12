@@ -12,12 +12,12 @@ from ...ids import validate_user_id
 _AUDIENCE = "xpeech:shell-user"
 
 
-def create_shell_user_token(user_id: str) -> str:
+def create_shell_user_token(user_id: str, *, lifetime: timedelta) -> str:
     return jwt.encode(
         {
             "sub": validate_user_id(user_id),
             "aud": _AUDIENCE,
-            "exp": datetime.now(UTC) + timedelta(weeks=1),
+            "exp": datetime.now(UTC) + lifetime,
             "jti": uuid4().hex,
         },
         settings.jwt.secret_key,

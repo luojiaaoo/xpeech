@@ -120,7 +120,6 @@ async def wrap_sandbox_command(
         "GOMODCACHE": str(home / "go" / "pkg" / "mod"),
         "GOCACHE": str(home / ".cache" / "go-build"),
         "GOENV": str(config_home / "go" / "env"),
-        "SHELL_USER_ID": user_id,
     }
     for key, value in sandbox_env.items():
         _add_setenv(args, key, value)

@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import time
 import uuid
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -13,8 +14,17 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import SQLModel
 
 from xpeech.utils.database import get_database_engine
+from xpeech.utils.security.sandbox.shell_user_jwt import create_shell_user_token
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
+
+
+def manager_client(manager, user_id):
+    token = create_shell_user_token(user_id, lifetime=timedelta(seconds=60))
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=manager.app), base_url="http://manager",
+        headers={"Authorization": f"Bearer {token}"},
+    )
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -50,14 +60,13 @@ async def test_authorization_status_and_logout_use_open_id(tmp_path, monkeypatch
             {"access_token": "access", "refresh_token": "refresh"},
             {"open_id": open_id, "union_id": "on_other", "user_id": "other", "name": "Alice"},
         )
-        transport = httpx.ASGITransport(app=manager.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
-            response = await client.get("/v1/status", params={"user_id": "employee-1"})
+        async with manager_client(manager, "employee-1") as client:
+            response = await client.get("/v1/status")
             assert response.status_code == 200
             assert response.json()["open_id"] == open_id
             assert store.row("employee-1").user_id == "employee-1"
 
-            response = await client.post("/v1/logout", json={"user_id": "employee-1"})
+            response = await client.post("/v1/logout")
             assert response.status_code == 200
             assert store.row("employee-1").open_id is None
             assert store.row("employee-1").access_token is None
@@ -85,15 +94,14 @@ async def test_token_manager_uses_device_flow_and_returns_nonblocking_url(monkey
     monkeypatch.setattr(manager, "_poll_device_token", lambda code: manager.asyncio.sleep(999))
 
     session = "test-" + uuid.uuid4().hex
-    transport = httpx.ASGITransport(app=manager.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
-        status = await client.get("/v1/status", params={"user_id": session})
+    async with manager_client(manager, session) as client:
+        status = await client.get("/v1/status")
         assert status.status_code == 200
         assert status.json()["status"] == "unauthorized"
 
         started = await client.post(
             "/v1/authorization/start",
-            json={"user_id": session, "scopes": ["docs:doc:readonly"]},
+            json={"scopes": ["docs:doc:readonly"]},
         )
         assert started.status_code == 200
         body = started.json()
@@ -104,14 +112,14 @@ async def test_token_manager_uses_device_flow_and_returns_nonblocking_url(monkey
 
         repeated = await client.post(
             "/v1/authorization/start",
-            json={"user_id": session, "scopes": ["docs:doc:readonly"]},
+            json={"scopes": ["docs:doc:readonly"]},
         )
         assert repeated.json()["authorization_url"] == body["authorization_url"]
         assert requested_scopes[-1] == ["docs:doc:readonly", "offline_access"]
 
         next_started = await client.post(
             "/v1/authorization/start",
-            json={"user_id": session, "scopes": ["drive:drive:readonly"]},
+            json={"scopes": ["drive:drive:readonly"]},
         )
         assert next_started.status_code == 200
         assert requested_scopes[-1] == ["drive:drive:readonly", "offline_access"]
@@ -143,8 +151,8 @@ async def test_token_resolve_returns_device_link_when_refresh_fails(isolated_tok
     device_code = AsyncMock(return_value={"device_code": "device", "verification_uri_complete": url})
     monkeypatch.setattr(manager, "_request_device_code", device_code)
 
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
-        response = await client.post("/v1/token/resolve", json={"user_id": "employee-1"})
+    async with manager_client(manager, "employee-1") as client:
+        response = await client.post("/v1/token/resolve", json={})
 
     assert response.status_code == 428
     assert response.json()["detail"]["authorization_url"] == url
@@ -169,8 +177,8 @@ async def test_forced_authorization_returns_link_with_cached_grant(
     device_code = AsyncMock(return_value={"device_code": "device", "verification_uri_complete": url})
     monkeypatch.setattr(manager, "_request_device_code", device_code)
 
-    request = {"user_id": "employee", "scopes": ["offline_access"], "force": True}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
+    request = {"scopes": ["offline_access"], "force": True}
+    async with manager_client(manager, "employee") as client:
         started = await client.post("/v1/authorization/start", json=request)
         assert started.status_code == 200
         assert started.json()["status"] == "pending"
@@ -209,8 +217,8 @@ async def test_short_authorization_reuses_access_token_until_near_expiry(
     assert row.scope == "docs:doc:readonly"
     assert row.access_expires_at == issued_at + 7200
 
-    request = {"user_id": "employee", "scopes": ["docs:doc:readonly"]}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=manager.app), base_url="http://manager") as client:
+    request = {"scopes": ["docs:doc:readonly"]}
+    async with manager_client(manager, "employee") as client:
         now = row.access_expires_at - 6
         await manager.refresh_due()
         login = await client.post("/v1/authorization/start", json=request)
@@ -222,7 +230,7 @@ async def test_short_authorization_reuses_access_token_until_near_expiry(
 
         now = row.access_expires_at - seconds_remaining
         await manager.refresh_due()
-        status = await client.get("/v1/status", params={"user_id": "employee"})
+        status = await client.get("/v1/status")
         assert status.json()["status"] == "reauthorization_required"
         resolved = await client.post("/v1/token/resolve", json=request)
         assert resolved.status_code == 428
@@ -297,7 +305,7 @@ async def test_refresh_handles_feishu_error_codes(
     post = AsyncMock(return_value=httpx.Response(http_status, json={"code": code}))
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
     if expected_access_token:
-        resolved = await manager.token_resolve(manager.ResolveRequest(user_id=session))
+        resolved = await manager.token_resolve(manager.ResolveRequest(), user_id=session)
         assert resolved["access_token"] == expected_access_token
         assert resolved["expires_at"] == now + access_seconds_remaining
     else:
@@ -367,11 +375,10 @@ async def test_token_invalidate_only_invalidates_matching_current_token():
         access_expires_at=int(time.time()) + 3600,
         refresh_expires_at=int(time.time()) + 7200,
     )
-    transport = httpx.ASGITransport(app=manager.app)
-    async with httpx.AsyncClient(transport=transport, base_url="http://manager") as client:
+    async with manager_client(manager, session) as client:
         wrong = await client.post(
             "/v1/token/invalidate",
-            json={"user_id": session, "token_type": "user", "token_hash": hashlib.sha256(b"other").hexdigest()},
+            json={"token_type": "user", "token_hash": hashlib.sha256(b"other").hexdigest()},
         )
         assert wrong.status_code == 200
         assert wrong.json() == {"invalidated": False}
@@ -379,7 +386,7 @@ async def test_token_invalidate_only_invalidates_matching_current_token():
 
         invalidated = await client.post(
             "/v1/token/invalidate",
-            json={"user_id": session, "token_type": "user", "token_hash": hashlib.sha256(access_token.encode()).hexdigest()},
+            json={"token_type": "user", "token_hash": hashlib.sha256(access_token.encode()).hexdigest()},
         )
         assert invalidated.status_code == 200
         assert invalidated.json() == {"invalidated": True}
@@ -419,7 +426,7 @@ async def test_refresh_scan_refreshes_only_due_sessions(isolated_token_manager, 
     assert row.access_expires_at == now + 120
     assert row.refresh_token is None
     assert row.refresh_expires_at == 0
-    resolved = await manager.token_resolve(manager.ResolveRequest(user_id=row.user_id))
+    resolved = await manager.token_resolve(manager.ResolveRequest(), user_id=row.user_id)
     assert resolved["access_token"] == row.access_token
     assert manager.store.row("due").access_token == "rotated-access"
     assert manager.store.row("fresh").access_token == "fresh-access"

@@ -5,6 +5,7 @@ import (
     "io"
     "net/http"
     "net/http/httptest"
+    "sync/atomic"
     "testing"
 )
 
@@ -47,35 +48,30 @@ func TestLoginRequiresScopeOrDomain(t *testing.T) {
 
 func TestLoginRequestsForcedDeviceAuthorization(t *testing.T) {
     manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        if r.Method == http.MethodGet && r.URL.Path == "/internal/shell/user" {
-            if r.Header.Get("Authorization") != "Bearer shell-credential" {
-                t.Error("missing Shell credential for identity verification")
-            }
-            _, _ = io.WriteString(w, `{"user_id":"employee"}`)
-            return
+        if r.Header.Get("Authorization") != "Bearer shell-credential" {
+            t.Error("missing Shell credential for token manager")
         }
         if r.Method != http.MethodPost || r.URL.Path != "/v1/authorization/start" {
             t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
         }
         var request struct {
             Force  bool     `json:"force"`
-            UserID string   `json:"user_id"`
             Scopes []string `json:"scopes"`
         }
-        if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+        decoder := json.NewDecoder(r.Body)
+        decoder.DisallowUnknownFields()
+        if err := decoder.Decode(&request); err != nil {
             t.Error(err)
             http.Error(w, "invalid request", http.StatusBadRequest)
             return
         }
-        if !request.Force || request.UserID != "employee" || len(request.Scopes) != 1 || request.Scopes[0] != "docs:doc:readonly" {
+        if !request.Force || len(request.Scopes) != 1 || request.Scopes[0] != "docs:doc:readonly" {
             t.Errorf("unexpected authorization request: %+v", request)
         }
         _, _ = io.WriteString(w, `{"status":"pending","authorization_url":"https://feishu.cn/device"}`)
     }))
     defer manager.Close()
-    t.Setenv("SHELL_USER_ID", "employee")
     t.Setenv("SHELL_USER_JWT", "shell-credential")
-    t.Setenv("XPEECH_BACKEND_URL", manager.URL)
     t.Setenv(tokenManagerURLEnv, manager.URL)
 
     if code := run([]string{"login", "--scope", "docs:doc:readonly"}); code != 0 {
@@ -83,20 +79,25 @@ func TestLoginRequestsForcedDeviceAuthorization(t *testing.T) {
     }
 }
 
-func TestStatusRejectsOverriddenShellUserID(t *testing.T) {
-    backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        if r.URL.Path != "/internal/shell/user" {
-            t.Errorf("unexpected manager request: %s", r.URL.Path)
+func TestStatusLeavesJWTValidationToManager(t *testing.T) {
+    var calls atomic.Int32
+    manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        if r.Method != http.MethodGet || r.URL.RequestURI() != "/v1/status" {
+            t.Errorf("unexpected manager request: %s %s", r.Method, r.URL)
         }
-        _, _ = io.WriteString(w, `{"user_id":"employee"}`)
+        if r.Header.Get("Authorization") != "Bearer invalid-token" {
+            t.Error("expected original Shell credential")
+        }
+        calls.Add(1)
+        w.WriteHeader(http.StatusUnauthorized)
+        _, _ = io.WriteString(w, `{"detail":"unauthorized"}`)
     }))
-    defer backend.Close()
-    t.Setenv("SHELL_USER_ID", "another-employee")
-    t.Setenv("SHELL_USER_JWT", "shell-credential")
-    t.Setenv("XPEECH_BACKEND_URL", backend.URL)
-    t.Setenv(tokenManagerURLEnv, backend.URL)
+    defer manager.Close()
+    t.Setenv("SHELL_USER_JWT", "invalid-token")
+    t.Setenv(tokenManagerURLEnv, manager.URL)
 
     if code := run([]string{"status"}); code != 1 {
         t.Fatalf("status exited with code %d, want 1", code)
     }
+    if calls.Load() != 1 { t.Fatal("expected one direct request to token manager") }
 }
