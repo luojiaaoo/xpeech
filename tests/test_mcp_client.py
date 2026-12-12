@@ -501,7 +501,7 @@ async def test_stdio_uses_workspace_home_and_passes_arguments_through(tmp_path, 
                 for index, argument in enumerate(sandbox_command) if argument == "--setenv"
             }
             assert environment["HOME"] == str(workspace / "home")
-            assert environment["SHELL_USER_ID"] == user
+            assert "SHELL_USER_ID" not in environment
             home = workspace / "home"
             assert environment["PATH"].startswith(f"{home / '.local/bin'}:{home / '.npm-global/bin'}:")
             assert "--unshare-pid" in sandbox_command

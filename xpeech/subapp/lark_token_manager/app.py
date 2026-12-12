@@ -12,16 +12,19 @@ import hashlib
 import hmac
 import time
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from fastapi import FastAPI, HTTPException
+import jwt
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from loguru import logger
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from ...config.settings import settings
 from ...utils.database import get_database_engine
+from ...utils.security.sandbox.shell_user_jwt import decode_shell_user_token
 from .dao import DeviceAuthorization, TokenSession, TokenStore
 
 DEVICE_AUTH_URL = "https://accounts.feishu.cn/oauth/v1/device_authorization"
@@ -38,29 +41,21 @@ SHORT_ACCESS_TOKEN_MIN_VALIDITY_SECONDS = 5
 
 
 class StartRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=128)
     scopes: list[str] = Field(default_factory=list)
     force: bool = False
 
 
 class ResolveRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=128)
     token_type: str = "user"
     scopes: list[str] = Field(default_factory=list)
 
 
-class LogoutRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=128)
-
-
 class InvalidateRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=128)
     token_hash: str = Field(min_length=64, max_length=64)
     token_type: str = "user"
 
 
 class MigrateRequest(BaseModel):
-    user_id: str = Field(min_length=1, max_length=128)
     app_id: str
     access_token: str
     refresh_token: str = ""
@@ -398,6 +393,21 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Xpeech Feishu token manager", lifespan=lifespan)
 
 
+async def manager_user(
+    credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
+) -> str:
+    try:
+        return decode_shell_user_token(credentials.credentials)
+    except jwt.InvalidTokenError:
+        raise HTTPException(
+            status_code=401, detail="Invalid or expired token manager credential",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from None
+
+
+ManagerUser = Annotated[str, Depends(manager_user)]
+
+
 @app.get("/health")
 async def health() -> dict[str, bool]:
     return {"ok": True}
@@ -435,23 +445,23 @@ async def _start_device_authorization(user_id: str, scopes: list[str]) -> dict[s
 
 
 @app.post("/v1/authorization/start")
-async def authorization_start(payload: StartRequest) -> dict[str, Any]:
-    async with store.lock(payload.user_id):
+async def authorization_start(payload: StartRequest, user_id: ManagerUser) -> dict[str, Any]:
+    async with store.lock(user_id):
         if not payload.force:
-            row = store.row(payload.user_id)
+            row = store.row(user_id)
             if row:
                 requested = {scope.strip() for scope in payload.scopes if scope.strip()}
                 resolved = await _resolve_access(row, requested, int(time.time()))
                 if resolved:
                     _, granted = resolved
                     return {"status": "authorized", "scopes": sorted(granted)}
-        return await _start_device_authorization(payload.user_id, store.scopes(payload.user_id, payload.scopes))
+        return await _start_device_authorization(user_id, store.scopes(user_id, payload.scopes))
 
 
 @app.post("/v1/token/resolve")
-async def token_resolve(payload: ResolveRequest) -> dict[str, Any]:
-    async with store.lock(payload.user_id):
-        row = store.ensure(payload.user_id)
+async def token_resolve(payload: ResolveRequest, user_id: ManagerUser) -> dict[str, Any]:
+    async with store.lock(user_id):
+        row = store.ensure(user_id)
         now = int(time.time())
         if payload.token_type == "tenant":
             data = _token_data(await _json_post(TENANT_URL, {"app_id": settings.feishu.app_id, "app_secret": settings.feishu.app_secret}))
@@ -464,18 +474,18 @@ async def token_resolve(payload: ResolveRequest) -> dict[str, Any]:
         if resolved:
             row, granted = resolved
             return {"access_token": row.access_token, "expires_at": row.access_expires_at, "scope": " ".join(sorted(granted))}
-        start = await _start_device_authorization(payload.user_id, store.scopes(payload.user_id, payload.scopes))
+        start = await _start_device_authorization(user_id, store.scopes(user_id, payload.scopes))
     raise HTTPException(status_code=428, detail={"type": "authorization_required", **start})
 
 
 @app.post("/v1/token/invalidate")
-async def token_invalidate(payload: InvalidateRequest) -> dict[str, bool]:
+async def token_invalidate(payload: InvalidateRequest, user_id: ManagerUser) -> dict[str, bool]:
     """Forget a token that the upstream API rejected before local expiry."""
     if payload.token_type != "user":
         return {"invalidated": False}
 
-    async with store.lock(payload.user_id):
-        row = store.row(payload.user_id)
+    async with store.lock(user_id):
+        row = store.row(user_id)
         if not row or not row.access_token:
             return {"invalidated": False}
         current_hash = hashlib.sha256(row.access_token.encode()).hexdigest()
@@ -492,12 +502,12 @@ async def token_invalidate(payload: InvalidateRequest) -> dict[str, bool]:
         }
         if not has_refresh:
             values.update(refresh_token=None, refresh_expires_at=0)
-        store.update_session(payload.user_id, values)
+        store.update_session(user_id, values)
         return {"invalidated": True}
 
 
 @app.get("/v1/status")
-async def status(user_id: str) -> dict[str, Any]:
+async def status(user_id: ManagerUser) -> dict[str, Any]:
     row = store.row(user_id)
     if not row:
         return {"status": "unauthorized", "scopes": []}
@@ -520,11 +530,11 @@ async def status(user_id: str) -> dict[str, Any]:
 
 
 @app.post("/v1/logout")
-async def logout(payload: LogoutRequest) -> dict[str, str]:
-    task = _poll_tasks.pop(payload.user_id, None)
+async def logout(user_id: ManagerUser) -> dict[str, str]:
+    task = _poll_tasks.pop(user_id, None)
     if task:
         task.cancel()
-    store.update_session(payload.user_id, {
+    store.update_session(user_id, {
         "open_id": None,
         "user_name": None,
         "access_token": None,
@@ -539,11 +549,11 @@ async def logout(payload: LogoutRequest) -> dict[str, str]:
 
 
 @app.post("/v1/migrate")
-async def migrate(payload: MigrateRequest) -> dict[str, str]:
+async def migrate(payload: MigrateRequest, user_id: ManagerUser) -> dict[str, str]:
     if payload.app_id != settings.feishu.app_id or not payload.access_token:
         raise HTTPException(status_code=400, detail="invalid legacy token")
     now = int(time.time())
-    store.update_session(payload.user_id, {
+    store.update_session(user_id, {
         "access_token": payload.access_token,
         "refresh_token": payload.refresh_token or None,
         "scope": payload.scope,

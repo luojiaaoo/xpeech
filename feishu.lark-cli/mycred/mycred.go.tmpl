@@ -17,7 +17,6 @@ import (
 
     "github.com/larksuite/cli/extension/credential"
     exttransport "github.com/larksuite/cli/extension/transport"
-    "github.com/larksuite/cli/sessionauth"
 )
 
 const (
@@ -46,17 +45,15 @@ func (p *Provider) ResolveToken(ctx context.Context, req credential.TokenSpec) (
     }
     tokenType := "user"
     if req.Type == credential.TokenTypeTAT { tokenType = "tenant" }
-    userID, err := sessionauth.Resolve(ctx)
-    if err != nil { return nil, &credential.BlockError{Provider: p.Name(), Reason: err.Error()} }
     managerURL := tokenManagerURL()
     if managerURL == "" { return nil, fmt.Errorf("%s must be configured", tokenManagerURLEnv) }
-    migrateLegacy(ctx, managerURL, userID)
-    payload, _ := json.Marshal(map[string]any{"user_id": userID, "token_type": tokenType})
+    migrateLegacy(ctx, managerURL)
+    payload, _ := json.Marshal(map[string]any{"token_type": tokenType})
     endpoint := strings.TrimRight(managerURL, "/") + "/v1/token/resolve"
     request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
     if err != nil { return nil, fmt.Errorf("create token manager request: %w", err) }
     request.Header.Set("Content-Type", "application/json")
-    response, err := (&http.Client{Timeout: httpTimeout}).Do(request)
+    response, err := sendManagerRequest(request, httpTimeout)
     if err != nil { return nil, fmt.Errorf("token manager unavailable: %w", err) }
     defer response.Body.Close()
     var body struct {
@@ -78,16 +75,25 @@ func directUserAccessToken() string {
 
 func tokenManagerURL() string { return strings.TrimRight(strings.TrimSpace(os.Getenv(tokenManagerURLEnv)), "/") }
 
-func migrateLegacy(ctx context.Context, endpoint, userID string) {
+func sendManagerRequest(request *http.Request, timeout time.Duration) (*http.Response, error) {
+    request.Header.Set("Authorization", "Bearer "+os.Getenv("SHELL_USER_JWT"))
+    client := &http.Client{
+        Timeout: timeout,
+        CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+    }
+    return client.Do(request)
+}
+
+func migrateLegacy(ctx context.Context, endpoint string) {
     home, err := os.UserHomeDir(); if err != nil { return }
     path := home + "/.config/xpeech/lark-cli-user-token.json"
     data, err := os.ReadFile(path); if err != nil { return }
     var legacy struct { AppID string `json:"app_id"`; AccessToken string `json:"access_token"`; RefreshToken string `json:"refresh_token"`; Scope string `json:"scope"`; ExpiresAt int64 `json:"expires_at"`; RefreshTokenExpiresAt int64 `json:"refresh_token_expires_at"` }
     if json.Unmarshal(data, &legacy) != nil || legacy.AppID != appID || legacy.AccessToken == "" { return }
-    payload, _ := json.Marshal(map[string]any{"user_id": userID, "app_id": legacy.AppID, "access_token": legacy.AccessToken, "refresh_token": legacy.RefreshToken, "scope": legacy.Scope, "expires_at": legacy.ExpiresAt, "refresh_token_expires_at": legacy.RefreshTokenExpiresAt})
+    payload, _ := json.Marshal(map[string]any{"app_id": legacy.AppID, "access_token": legacy.AccessToken, "refresh_token": legacy.RefreshToken, "scope": legacy.Scope, "expires_at": legacy.ExpiresAt, "refresh_token_expires_at": legacy.RefreshTokenExpiresAt})
     request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/migrate", bytes.NewReader(payload)); if err != nil { return }
     request.Header.Set("Content-Type", "application/json")
-    response, err := (&http.Client{Timeout: httpTimeout}).Do(request); if err != nil { return }; response.Body.Close()
+    response, err := sendManagerRequest(request, httpTimeout); if err != nil { return }; response.Body.Close()
     if response.StatusCode >= 200 && response.StatusCode < 300 { _ = os.Remove(path) }
 }
 
@@ -121,15 +127,13 @@ func (i *tokenInvalidationInterceptor) PreRoundTrip(request *http.Request) func(
         if requestErr != nil || response == nil || !invalidTokenResponse(response) { return }
         ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 2 * time.Second)
         defer cancel()
-        userID, err := sessionauth.Resolve(ctx)
-        if err != nil { return }
-        payload, err := json.Marshal(map[string]string{"user_id": userID, "token_type": "user", "token_hash": tokenHash})
+        payload, err := json.Marshal(map[string]string{"token_type": "user", "token_hash": tokenHash})
         if err != nil { return }
         endpoint := strings.TrimRight(i.managerURL, "/") + "/v1/token/invalidate"
         report, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
         if err != nil { return }
         report.Header.Set("Content-Type", "application/json")
-        result, err := (&http.Client{Timeout: 2 * time.Second}).Do(report)
+        result, err := sendManagerRequest(report, 2 * time.Second)
         if err == nil && result != nil { _ = result.Body.Close() }
     }
 }

@@ -16,6 +16,7 @@ from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.routes.chat import router
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
+from xpeech.utils.security.sandbox.shell_user_jwt import decode_shell_user_token
 
 
 @pytest.fixture(autouse=True)
@@ -183,9 +184,13 @@ async def test_feishu_auth_uses_standard_assistant_sse(
         manager_post.assert_not_awaited()
     else:
         assert "offline_access" not in FEISHU_AUTH_SCOPES
-        manager_post.assert_awaited_once_with(
-            manager_url, json={"user_id": "alice", "scopes": FEISHU_AUTH_SCOPES},
-        )
+        manager_post.assert_awaited_once()
+        assert manager_post.await_args.args == (manager_url,)
+        kwargs = manager_post.await_args.kwargs
+        assert kwargs["json"] == {"scopes": FEISHU_AUTH_SCOPES}
+        scheme, token = kwargs["headers"]["Authorization"].split()
+        assert scheme == "Bearer"
+        assert decode_shell_user_token(token) == "alice"
     agent_loop.chat.assert_not_awaited()
     agent_loop.history.load.assert_not_awaited()
     agent_loop.history.save.assert_not_awaited()

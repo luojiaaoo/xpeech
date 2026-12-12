@@ -324,9 +324,9 @@ async def test_sandbox_command_uses_private_home_and_maps_mirror_configs(
     assert environment["GOMODCACHE"] == str(home / "go/pkg/mod")
     assert environment["GOCACHE"] == str(home / ".cache/go-build")
     assert environment["GOENV"] == str(home / ".config/go/env")
-    assert str(home / "go/bin") in environment["PATH"].split(":")
-    assert "/usr/local/go/bin" in environment["PATH"].split(":")
-    assert environment["SHELL_USER_ID"] == user_id
+    assert f":{home / 'go/bin'}:" in environment["PATH"]
+    assert ":/usr/local/go/bin:" in environment["PATH"]
+    assert "SHELL_USER_ID" not in environment
     assert environment["PATH"].startswith(f"{home / '.local/bin'}:{home / '.npm-global/bin'}:")
     assert writable_binds == {(str(workspace), str(workspace)), (str(settings.path.cache_path / "tmp" / user_id), "/tmp")}
     assert {

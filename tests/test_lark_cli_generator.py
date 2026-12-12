@@ -8,7 +8,6 @@ GENERATOR_PATH = PROJECT_ROOT / "feishu.lark-cli" / "generate.py"
 MYCRED_TEMPLATE_PATH = PROJECT_ROOT / "feishu.lark-cli" / "mycred" / "mycred.go.tmpl"
 OAUTH_TEMPLATE_PATH = PROJECT_ROOT / "feishu.lark-cli" / "oauth" / "main.go.tmpl"
 OAUTH_GO_TEST_PATH = PROJECT_ROOT / "feishu.lark-cli" / "oauth" / "main_test.go"
-SESSION_AUTH_PATH = PROJECT_ROOT / "feishu.lark-cli" / "sessionauth" / "session.go"
 DOCKERFILE_PATH = PROJECT_ROOT / "Dockerfile"
 
 SPEC = spec_from_file_location("lark_cli_generator", GENERATOR_PATH)
@@ -37,8 +36,10 @@ def test_render_oauth_source_uses_non_blocking_manager_client(tmp_path: Path):
     assert 'tokenManagerURLEnv = "XPEECH_TOKEN_MANAGER_URL"' in source
     assert "os.Getenv(tokenManagerURLEnv)" in source
     assert '"/v1/authorization/start"' in source
-    assert '"/v1/status?user_id="' in source
+    assert '"/v1/status"' in source
+    assert "user_id" not in source
     assert '"/v1/logout"' in source
+    assert 'req.Header.Set("Authorization", "Bearer "+os.Getenv("SHELL_USER_JWT"))' in source
     assert '"domain"' in source
     assert "scopesForDomains" in source
     assert "device_code" not in source
@@ -81,8 +82,10 @@ def test_refresh_flow_requires_rotation_and_classifies_terminal_errors(
     source = lark_cli_generator.render_source(config_path, MYCRED_TEMPLATE_PATH)
 
     assert '"/v1/token/resolve"' in source
-    assert "sessionauth.Resolve(ctx)" in source
-    assert "SHELL_USER_JWT" in SESSION_AUTH_PATH.read_text(encoding="utf-8")
+    assert "user_id" not in source
+    assert source.count("sendManagerRequest(request, httpTimeout)") == 2
+    assert "sendManagerRequest(report, 2 * time.Second)" in source
+    assert 'request.Header.Set("Authorization", "Bearer "+os.Getenv("SHELL_USER_JWT"))' in source
     assert "access_token" in source
     assert '"/v1/token/invalidate"' in source
     assert "sha256.Sum256" in source

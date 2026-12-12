@@ -33,33 +33,30 @@ def configured_test_channel(monkeypatch):
     monkeypatch.setitem(settings.jwt.channels, TEST_CHANNEL, JWTChannelConfig(secret_key=TEST_CHANNEL_KEY))
 
 
-def test_shell_identity_endpoint_accepts_only_valid_shell_tokens(monkeypatch):
+def test_shell_tokens_honor_lifetime_and_cannot_access_backend(monkeypatch):
     client = TestClient(app)
-    endpoint = "/internal/shell/user"
     now = datetime.now(UTC)
-    issued_at = now - timedelta(days=6, hours=23)
+    lifetime = timedelta(seconds=150)
+    issued_at = now - timedelta(seconds=120)
     monkeypatch.setattr(shell_user_jwt, "datetime", SimpleNamespace(now=lambda tz: issued_at))
-    token = shell_user_jwt.create_shell_user_token("alice")
+    token = shell_user_jwt.create_shell_user_token("alice", lifetime=lifetime)
     headers = {"Authorization": f"Bearer {token}", "x-user-id": "bob"}
-    response = client.get(endpoint, headers=headers, params={"user_id": "bob"})
-    assert response.status_code == 200
-    assert response.json() == {"user_id": "alice"}
-    assert response.headers["Cache-Control"] == "no-store"
+    assert shell_user_jwt.decode_shell_user_token(token) == "alice"
+    assert client.get("/internal/shell/user", headers=headers).status_code == 404
     assert client.get("/statistics", headers=headers).status_code == 401
-    assert client.get(endpoint).status_code == 401
 
     header, _, signature = token.split(".")
-    _, altered_payload, _ = shell_user_jwt.create_shell_user_token("bob").split(".")
+    _, altered_payload, _ = shell_user_jwt.create_shell_user_token("bob", lifetime=lifetime).split(".")
     altered_token = f"{header}.{altered_payload}.{signature}"
-    issued_at = now - timedelta(weeks=1, minutes=1)
+    issued_at = now - lifetime - timedelta(seconds=1)
     for invalid_token in (
         create_internal_access_token(),
         create_token(UserTokenParams(channel=TEST_CHANNEL, user_id="alice")),
         altered_token,
-        shell_user_jwt.create_shell_user_token("alice"),
+        shell_user_jwt.create_shell_user_token("alice", lifetime=lifetime),
     ):
-        response = client.get(endpoint, headers={"Authorization": f"Bearer {invalid_token}"})
-        assert response.status_code == 401
+        with pytest.raises(jwt.InvalidTokenError):
+            shell_user_jwt.decode_shell_user_token(invalid_token)
 
 
 def test_example_jwt_config_defines_web_and_feishu_as_channels():

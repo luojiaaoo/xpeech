@@ -1,10 +1,12 @@
 import asyncio
 import platform
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import jwt
 import pytest
 import pytest_asyncio
 from pydantic import ValidationError
@@ -17,6 +19,7 @@ from xpeech.agent.tools.shell import ShellArgs
 from xpeech.config.settings import Settings, ShellConfig, ToolConfig, settings
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox import session as session_module
+from xpeech.utils.security.sandbox import shell_user_jwt
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
@@ -132,6 +135,32 @@ async def stubbed_sandbox(tmp_path, monkeypatch):
     finally:
         async with session.lock:
             await session.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("idle_timeout", [600, 1200])
+async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, monkeypatch, idle_timeout):
+    session, spawn, _ = stubbed_sandbox
+    loader = SkillsLoader(session.workspace, channel="web_client")
+    issued_at = datetime.now(UTC).replace(microsecond=0)
+    monkeypatch.setattr(shell_user_jwt, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    tokens = []
+
+    async def capture(request):
+        tokens.append(request["env"]["SHELL_USER_JWT"])
+        session.pending[request["id"]].set_result(CommandResult(b"", b"", 0))
+
+    monkeypatch.setattr(session, "send", capture)
+    for timeout_ms in (1_000, 120_000, 240_000, 120_000):
+        await session.execute("true", timeout_ms, idle_timeout=idle_timeout, skills_loader=loader)
+        token = tokens[-1]
+        assert decode_shell_user_token(token) == "test-user"
+        claims = jwt.decode(
+            token, settings.jwt.secret_key, algorithms=[settings.jwt.algorithm], audience="xpeech:shell-user",
+        )
+        assert claims["exp"] == int(issued_at.timestamp()) + timeout_ms // 1000 + idle_timeout
+    assert len(set(tokens)) == 4
+    assert spawn.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -314,7 +343,7 @@ async def test_request_credentials_are_refreshed_without_replaying_commands(tmp_
         for value in ("old-token", "new-token", None):
             context = lark_user_access_token_var.set(value)
             try:
-                await session.execute("true", 100, skills_loader=SkillsLoader(session.workspace, channel="web_client"))
+                await session.execute("true", 100, idle_timeout=600, skills_loader=SkillsLoader(session.workspace, channel="web_client"))
             finally:
                 lark_user_access_token_var.reset(context)
         assert [r["env"]["LARKSUITE_CLI_USER_ACCESS_TOKEN"] for r in requests] == [
@@ -325,7 +354,6 @@ async def test_request_credentials_are_refreshed_without_replaying_commands(tmp_
         shell_tokens = [request["env"]["SHELL_USER_JWT"] for request in requests]
         assert len(set(shell_tokens)) == len(requests)
         assert [decode_shell_user_token(token) for token in shell_tokens] == ["alice"] * len(requests)
-        # SHELL_USER_ID 由沙盒级设置，不随命令下发。
         assert all("SHELL_USER_ID" not in r["env"] for r in requests)
     finally:
         user_id_var.reset(user_context)
@@ -429,17 +457,16 @@ async def wait_for_command_file(path, task):
 @pytest.mark.asyncio
 async def test_reused_sandbox_gets_a_fresh_user_token_for_each_command(tmp_path, manager):
     loader = SkillsLoader(tmp_path, channel="web_client")
-    command = "printf '%s\\n' \"$SHELL_USER_ID\" \"$SHELL_USER_JWT\"; readlink /proc/self/ns/net"
+    command = "printf '%s\\n' \"$SHELL_USER_JWT\"; readlink /proc/self/ns/net"
     first = await manager.run(command, tmp_path, skills_loader=loader)
     session = manager.sessions["test-user", tmp_path]
     config_id = session.config_id
     second = await manager.run(command, tmp_path, skills_loader=loader)
     assert first.returncode == second.returncode == 0
-    first_id, first_token, first_network = first.stdout.decode().splitlines()
-    second_id, second_token, second_network = second.stdout.decode().splitlines()
+    first_token, first_network = first.stdout.decode().splitlines()
+    second_token, second_network = second.stdout.decode().splitlines()
     assert first_network == second_network
     assert session.config_id == config_id
-    assert first_id == second_id == "test-user"
     assert first_token != second_token
     assert decode_shell_user_token(first_token) == decode_shell_user_token(second_token) == "test-user"
 
