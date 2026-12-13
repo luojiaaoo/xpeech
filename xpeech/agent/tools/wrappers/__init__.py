@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from .background import build_yield_tool, wait_tool, yield_tool_schema
+from .background import build_yield_tool, yield_tool_schema
 from .execution_request import (
     ExecutionConfirmationParam,
     ExecutionDecision,
@@ -11,7 +11,7 @@ from .execution_request import (
     execution_request_schema,
 )
 
-__all__ = ["ExecutionConfirmationParam", "ExecutionDecision", "register_tool", "wait_tool"]
+__all__ = ["ExecutionConfirmationParam", "ExecutionDecision", "register_tool"]
 
 
 def register_tool(

@@ -24,10 +24,11 @@ from xpeech.agent.server.routes.chat import router
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools.wrappers.background import build_yield_tool, wait_tool
-from xpeech.agent.tools.wrappers.execution_request import build_execution_request_tool
 from xpeech.agent.tools.ask_user_question import ask_user_question
-from xpeech.agent.tools.interactions import ExecutionRequest
+from xpeech.agent.tools.postprocess import ExecutionRequest
+from xpeech.agent.tools.wait_tool import wait_tool
+from xpeech.agent.tools.wrappers.background import build_yield_tool
+from xpeech.agent.tools.wrappers.execution_request import build_execution_request_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
@@ -85,19 +86,19 @@ async def saved_turn(agent, message):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confirmation", [False, True])
-async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, confirmation):
+@pytest.mark.parametrize("request_kind", ["confirmation", "question", "background_question"])
+async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, request_kind):
     agent, message = turn
 
     async def restricted():
         pytest.fail("unconfirmed tool must not start")
 
-    if confirmation:
+    if request_kind == "confirmation":
         tool = build_execution_request_tool(build_yield_tool(restricted))
         arguments = {"execution_description": "测试", "yield_time_ms": 0}
     else:
-        tool = ask_user_question
-        arguments = QUESTION_FORM.model_dump(by_alias=True)
+        tool = build_yield_tool(ask_user_question) if request_kind == "background_question" else ask_user_question
+        arguments = QUESTION_FORM.model_dump()
     agent.chat.side_effect = [
         response(("tool_calls", ToolCallChunk(
             index=0, id="request", name=tool.__name__, arguments=json.dumps(arguments),

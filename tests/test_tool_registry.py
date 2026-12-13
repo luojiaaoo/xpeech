@@ -14,9 +14,9 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
+from xpeech.agent.tools.postprocess import YieldRequest
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
-from xpeech.agent.tools.wrappers.background import YieldRequest
 from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
@@ -88,8 +88,8 @@ async def test_register_tool_combines_background_and_confirmation():
     assert await wrapped(args) is EXECUTION_REQUEST
     execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
     request = await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms))
-    assert isinstance(request, YieldRequest) and request.yield_time_ms == 0
-    assert await request.invoke() == "lookup"
+    assert isinstance(request, YieldRequest)
+    assert await request.task == "lookup"
 
 
 def test_register_tool_defaults_to_direct_execution():
@@ -439,7 +439,7 @@ async def test_registers_supported_default_and_mcp_tools(
 
     monkeypatch.setattr(registration, "_get_tool_bindings", collect_tools)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp_servers": {"demo": {"command": "demo"}}})
 
     await registry.register_tools(
         user_id="session-1",
@@ -586,7 +586,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
     )
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "alpha": {"command": "demo", "enabled_tools": ["echo", "ping"]},
                 "beta": {"command": "demo", "enabled_tools": ["echo"]},
             }
@@ -708,7 +708,7 @@ async def test_mcp_confirmation_selection_at_registration(
     )
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "demo": {
                     "command": "demo",
                     "enabled_tools": ["e*", "p?ng", "update.record-*"],
@@ -802,7 +802,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
         if prompt_source == "config":
             get_registration = AsyncMock(return_value=registration)
             monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
-            config = ToolConfig.model_validate({"mcpServers": {"demo": {
+            config = ToolConfig.model_validate({"mcp_servers": {"demo": {
                 "command": "demo", "execution_request_tools": ["e*"],
                 "execution_request_tool_prompts": {"e?ho": prompt},
             }}})
@@ -876,7 +876,7 @@ async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {
+    config = ToolConfig.model_validate({"mcp_servers": {"demo": {
         "command": "demo", "enabled_tools": ["echo", "ping", "plain"],
         "execution_request_tools": ["e*", "p?ng"],
         "execution_request_tool_prompts": prompts,
@@ -930,7 +930,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "slow": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询客户订单"},
         "fast": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询商品信息"},
         "private": {"url": "https://example.test/mcp", "filter": 'channel("private")', "description": "查询内部薪资"},
@@ -1024,7 +1024,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
                 registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp_servers": {"demo": {"command": "demo"}}})
     try:
         first = FakeProvider()
         await registry.register_tools(channel="web_client", user_id="retry-test", provider=first, workspace=tmp_path, config=config)
@@ -1094,7 +1094,7 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
             chats_scheduled_mid_registration.append(asyncio.create_task(provider.chat(messages=[])))
 
     monkeypatch.setattr(provider, "register_mcp_tool", register_and_schedule_chat)
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "demo": {"url": "https://example.test/mcp", "description": "查询模型评测、对比模型能力和成本"},
     }})
     try:

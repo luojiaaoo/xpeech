@@ -7,7 +7,7 @@ import pytest
 
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools.interactions import SendFileRequest
+from xpeech.agent.tools.postprocess import SendFileRequest
 from xpeech.provider.schema import ToolCallRequest
 
 

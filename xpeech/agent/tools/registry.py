@@ -26,8 +26,9 @@ from .sessions import build_session_tools
 from .shell import build_shell_tools
 from .sleep import sleep
 from .skills import build_read_skill_tool
+from .wait_tool import wait_tool
 from .web import baidu_search, bing_search, web_fetch
-from .wrappers import ExecutionConfirmationParam, register_tool, wait_tool
+from .wrappers import ExecutionConfirmationParam, register_tool
 
 
 async def register_tools(

@@ -70,7 +70,7 @@ test('execution confirmation cards render only confirm and cancel buttons', asyn
 test('the first page shows one question, its option rows and its supplementary input', async () => {
   const html = await renderInteraction({
     questions: [
-      { question: '想选哪些水果？', header: '水果', multiSelect: true,
+      { question: '想选哪些水果？', header: '水果', multi_select: true,
         options: [{ label: '苹果', description: '红色' }, { label: '香蕉', description: '黄色' }] },
       { question: '什么格式？', header: '格式',
         options: [{ label: 'PDF', description: '固定版式' }, { label: 'Markdown', description: '纯文本' }] },
@@ -90,7 +90,7 @@ test('pagination preserves choices and custom answers and submits them once on t
   const questions = [
     { question: '选哪种格式？', header: '格式',
       options: [{ label: 'PDF', description: '固定版式' }, { label: 'Markdown', description: '纯文本' }] },
-    { question: '要哪些水果？', header: '水果', multiSelect: true,
+    { question: '要哪些水果？', header: '水果', multi_select: true,
       options: [{ label: '苹果', description: '红色' }, { label: '香蕉', description: '黄色' }] },
     { question: '还有别的吗？', header: '其他', options },
     { question: '还有问题吗？', header: '问题', options },
@@ -153,7 +153,7 @@ test('pagination preserves choices and custom answers and submits them once on t
 });
 
 test('history restores checkboxes and supplemental text for the original question index', async () => {
-  const question = { question: '要选哪些？\n1. 可多选', multiSelect: true,
+  const question = { question: '要选哪些？\n1. 可多选', multi_select: true,
     options: [{ label: 'A, B' }, { label: 'B' }, { label: 'C' }] };
   const tool: ToolCallInfo = {
     id: 'ask-1', name: 'ask_user_question', input: {}, status: 'completed', success: true, durationSeconds: 1,

@@ -306,7 +306,7 @@ async def test_mcp_only_registers_public_and_matching_servers(
     monkeypatch.setattr(registry, "build_shell_tools", lambda **_kwargs: shell)
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "public": {"command": "demo"},
                 "crm": {"command": "demo", "filter": 'channel("crm")'},
                 "erp": {"command": "demo", "filter": 'channel("erp")'},

@@ -394,7 +394,7 @@ def test_rejects_nonstandard_transport_names(tmp_path, transport: str):
 def test_tls_verification_can_be_disabled_from_config(tmp_path):
     settings = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "test": {
                     "description": "查询客户资料和订单",
                     "url": "https://example.test/mcp",
@@ -429,7 +429,7 @@ def test_user_scoped_is_loaded_from_config(tmp_path):
 
 def test_stdio_env_is_loaded_from_server_config(tmp_path):
     config = ToolConfig.model_validate({
-        "mcpServers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
+        "mcp_servers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
     })
 
     registration = mcp_client.create_mcp_registration_from_config(

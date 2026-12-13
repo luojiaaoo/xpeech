@@ -140,7 +140,7 @@ filter: channel("crm") or org("公司/研发/", "公司/平台/") or user_id("al
 ```
 
 ```toml
-[tool.mcpServers.crm-api]
+[tool.mcp_servers.crm-api]
 url = "https://crm.example.com/mcp"
 filter = 'channel("crm") and not org("公司/销售/")'
 ```
@@ -807,7 +807,8 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 ## MCP 工具
 
-外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
+外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcp_servers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。
+升级已有部署时，请将 `[tool.mcpServers.<name>]` 改为 `[tool.mcp_servers.<name>]`，否则对应的 MCP 服务不会加载。请同时从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
@@ -821,7 +822,7 @@ Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看�
 stdio Server 示例：
 
 ```toml
-[tool.mcpServers.filesystem]
+[tool.mcp_servers.filesystem]
 description = "读写工作区文件；任务需要本地文件操作时可等待此服务就绪"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
@@ -834,7 +835,7 @@ tool_timeout = 30
 远程 MCP Server 示例：
 
 ```toml
-[tool.mcpServers.my-api]
+[tool.mcp_servers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
 defer_loading = true
@@ -948,8 +949,8 @@ Xpeech 提供以下内置工具：
 执行确认使用独立的 `execution_confirmation` 事件，正文为 `ExecutionConfirmation`，用于展示说明、参数和“确认” / “取消”按钮。
 按钮通过 `POST /answer` 的 `answer` 表单字段提交纯文本 `confirm` 或 `cancel`。
 `ask_user_question` 接收只含 `questions` 题目列表的 `QuestionForm` 对象。
-`questions` 包含 1 到 4 道选择题，每道题含 `question`、`header`、`options` 和 `multiSelect`。
-每题有 2 到 4 个选项，选项含 `label` 与 `description`。`multiSelect` 默认为 `false`。
+`questions` 包含 1 到 4 道选择题，每道题含 `question`、`header`、`options` 和 `multi_select`。
+每题有 2 到 4 个选项，选项含 `label` 与 `description`。`multi_select` 默认为 `false`。
 后端在 `question` 事件中发送 `QuestionForm`。Web 一页展示一道题，飞书用分割线依次展示所有题目。
 两端都在每道题的选项下方提供选填的「其他补充…」输入框。
 Web 和飞书在提交时将答案写成 Markdown 有序列表，每项格式为「题号. 题目 → JSON 对象」。
@@ -1075,9 +1076,16 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 
 ### 耗时工具与 wait_tool
 
+`xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
+子类包括 `ExecutionRequest`（执行确认）、`QuestionRequest`（追问）、`SendFileRequest`（发送文件）和 `YieldRequest`（登记仍在运行的任务）。
+工具包装器在首次等待窗口内完成时直接返回原结果。只有仍在运行的任务才返回 `YieldRequest`，由 `AgentLoop` 登记并返回任务 ID。
+同一批任务的首次等待可并行进行。后台任务沿用原工具的执行截止时间。
+`xpeech/agent/tools/wait_tool.py` 独立定义查询工具和本轮任务表。执行器注入 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
+
 Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工具支持 `yield_time_ms`。
 它控制这一次等待的毫秒数，范围为 0 到 300000，初次调用默认 10000。传 0 可立即取得任务 ID。
-需要确认时，先完成审批再启动工具。等待时间不改变 Shell 的 `timeout_ms`、MCP 的 `tool_timeout` 或全局执行上限。
+需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`。
+等待时间不改变 Shell 的 `timeout_ms`、MCP 的 `tool_timeout` 或全局执行上限。
 
 工具在等待窗口内结束就直接返回结果。否则返回包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
 模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_ms=30000)`。该工具默认等待 30000 毫秒，

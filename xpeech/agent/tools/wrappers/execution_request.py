@@ -17,7 +17,7 @@ from ....utils.answer import (
 )
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls
-from ..interactions import ExecutionRequest
+from ..postprocess import ExecutionRequest
 
 # 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
 EXECUTION_REQUEST = ExecutionRequest()

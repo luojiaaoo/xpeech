@@ -420,7 +420,7 @@ Agent 通过 `question` 事件发出表单，通过 `execution_confirmation` 事
     {
       "question": "本次部署使用哪个环境？",
       "header": "部署环境",
-      "multiSelect": false,
+      "multi_select": false,
       "options": [
         {"label": "测试环境", "description": "先验证配置和发布流程"},
         {"label": "生产环境", "description": "发布到生产服务"}
@@ -432,9 +432,9 @@ Agent 通过 `question` 事件发出表单，通过 `execution_confirmation` 事
 
 | 键 | 说明 |
 | --- | --- |
-| `questions` | 1 到 4 道题。每项包含题干 `question`、最多 12 字符的短标签 `header`、2 到 4 个 `options` 和 `multiSelect` |
+| `questions` | 1 到 4 道题。每项包含题干 `question`、最多 12 字符的短标签 `header`、2 到 4 个 `options` 和 `multi_select` |
 | `questions[].options` | 每个选项包含 `label` 和 `description`，提交答案时使用 `label` |
-| `questions[].multiSelect` | `true` 允许多选，默认 `false` |
+| `questions[].multi_select` | `true` 允许多选，默认 `false` |
 
 Web 每页展示一道题，可返回修改或跳过，最后一页统一提交。飞书按顺序展示所有题目，用分割线分隔。
 两端都在每道题下提供选填的「其他补充…」输入框。只填文字时，用该文字作为该题的答案。
@@ -737,13 +737,13 @@ async def collect_question_answer(form: dict[str, Any]) -> str:
         for index, option in enumerate(options, start=1):
             print(f"  {index}. {option['label']}（{option['description']}）")
         while True:
-            hint = "，多选用逗号分隔" if question.get("multiSelect") else ""
+            hint = "，多选用逗号分隔" if question.get("multi_select") else ""
             raw = await async_input(f"请选择序号{hint}，留空跳过: ")
             try:
                 indexes = [int(item.strip()) for item in raw.split(",")] if raw else []
                 if any(index < 1 or index > len(options) for index in indexes):
                     raise ValueError
-                if len(indexes) > 1 and not question.get("multiSelect"):
+                if len(indexes) > 1 and not question.get("multi_select"):
                     raise ValueError
             except ValueError:
                 print("输入无效，请重新选择。")

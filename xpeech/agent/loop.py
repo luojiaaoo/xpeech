@@ -37,13 +37,15 @@ from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
-from .tool_executor import ToolExecutor, ToolTasks
-from .tools.interactions import (
+from .tool_executor import ToolExecutor
+from .tools.postprocess import (
     ExecutionRequest,
-    InteractionRequest,
+    PostProcessRequest,
     QuestionRequest,
     SendFileRequest,
+    YieldRequest,
 )
+from .tools.wait_tool import ToolTasks
 
 
 def _append_turn_message(
@@ -221,8 +223,11 @@ class AgentLoop:
                 success = execution.succeeded
                 duration_seconds = execution.duration_seconds
 
-                if isinstance(execution.value, InteractionRequest) and success:
-                    if isinstance(execution.value, ExecutionRequest):
+                file_source = None
+                if success and isinstance(result, PostProcessRequest):
+                    if isinstance(result, YieldRequest) and tool_tasks is not None:
+                        result = tool_tasks.register(result.task)
+                    elif isinstance(result, ExecutionRequest):
                         execution_function = response.tool_call_funcs[tool_call.name].execution_function
                         confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
                         # 等待用户确认本次执行。
@@ -247,8 +252,7 @@ class AgentLoop:
                         # 覆盖方法调用的时间，遵守实际用户回答耗时
                         duration_seconds = time.perf_counter() - answer_wait_started_at
                         decision = pending_answer.answer
-                        user_confirmed = not timed_out and decision == "confirm"
-                        if user_confirmed:
+                        if not timed_out and decision == "confirm":
                             execution_result = await self.tool_executor.execute_function(
                                 tool_call,
                                 execution_function,
@@ -262,10 +266,14 @@ class AgentLoop:
                                 session_id=session_id,
                             )
                             result = execution_result.value
+                            # 确认后的耗时工具仍可转入后台，不再分发其他请求。
+                            if isinstance(result, YieldRequest) and tool_tasks is not None:
+                                result = tool_tasks.register(result.task)
+                            elif isinstance(result, PostProcessRequest):
+                                raise TypeError(f"确认执行后不允许返回 {type(result).__name__} (tool={tool_call.name})")
+                            result = prepend_text(result, "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。")
                             duration_seconds += execution_result.duration_seconds
                             success = execution_result.succeeded
-                            notice = "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。"
-                            result = prepend_text(result, notice)
                         elif timed_out:
                             success = False
                             result = "用户确认超时，工具未执行。"
@@ -275,22 +283,11 @@ class AgentLoop:
                         else:
                             success = False
                             result = "执行确认回复格式异常，工具未执行。"
-
-                        append_tool_result_messages_yaml(
-                            tool_call, result, started_at=execution.started_at,
-                            duration_seconds=duration_seconds,
-                        )
-                        tool_result_content = result
-                    elif isinstance(execution.value, SendFileRequest):
-                        # 发送文件
-                        logger.info("Sending file {}", execution.value.source)
-                        tool_result_content = f"文件已发送：{execution.value.source}"
-                        append_tool_result_messages_yaml(
-                            tool_call, tool_result_content, started_at=execution.started_at,
-                            duration_seconds=duration_seconds,
-                        )
-                        yield {"event": "send_file", "context": execution.value.source}
-                    elif isinstance(execution.value, QuestionRequest):
+                    elif isinstance(result, SendFileRequest):
+                        file_source = result.source
+                        logger.info("Sending file {}", file_source)
+                        result = f"文件已发送：{file_source}"
+                    elif isinstance(result, QuestionRequest):
                         # 等待用户输入
                         logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
                         session_key = (user_id, session_id)
@@ -301,7 +298,7 @@ class AgentLoop:
                         self.PENDING_ANSWERS[session_key] = pending_answer
                         answer_wait_started_at = time.perf_counter()
                         try:
-                            yield {"event": "question", "context": execution.value.question.model_dump_json(by_alias=True)}
+                            yield {"event": "question", "context": result.question.model_dump_json()}
                             await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
                             logger.info("User answered the question {}", pending_answer.answer)
                         except TimeoutError:
@@ -311,26 +308,20 @@ class AgentLoop:
                             self.PENDING_ANSWERS.pop(session_key, None)
                         # 覆盖方法调用的时间，遵守实际用户回答耗时
                         duration_seconds = time.perf_counter() - answer_wait_started_at
-                        tool_result_content = pending_answer.answer
-                        append_tool_result_messages_yaml(
-                            tool_call, tool_result_content, started_at=execution.started_at,
-                            duration_seconds=duration_seconds,
-                        )
+                        result = pending_answer.answer
                     else:
-                        raise TypeError(
-                            f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call.name})"
-                        )
-                else:
-                    append_tool_result_messages_yaml(
-                        tool_call, result, started_at=execution.started_at,
-                        duration_seconds=duration_seconds,
-                    )
-                    tool_result_content = result
+                        raise TypeError(f"未处理的工具请求类型: {type(result).__name__} (tool={tool_call.name})")
+
+                append_tool_result_messages_yaml(
+                    tool_call, result, started_at=execution.started_at, duration_seconds=duration_seconds,
+                )
+                if file_source is not None:
+                    yield {"event": "send_file", "context": file_source}
 
                 tool_call_result = {
                     "tool_call_id": tool_call.id,
                     "name": tool_call.name,
-                    "result": tool_result_content,
+                    "result": result,
                     "duration_seconds": duration_seconds,
                     "success": success,
                 }

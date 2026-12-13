@@ -366,7 +366,7 @@ test('continues a restored conversation without merging its final turn into the 
 });
 
 test('history associates each question with its own tool result', () => {
-  const prompt = JSON.stringify({ questions: [{ question: '选哪些？', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] }] });
+  const prompt = JSON.stringify({ questions: [{ question: '选哪些？', multi_select: true, options: [{ label: 'A' }, { label: 'B' }] }] });
   const first = '1. 选哪些？ → {"choices":["A","B"],"supplement":""}';
   const second = '1. 选哪些？ → {"choices":["B"],"supplement":""}';
   const firstResult = toolResult({ tool_call_id: 'a', name: 'ask_user_question', result: first, duration_seconds: 1, success: true });

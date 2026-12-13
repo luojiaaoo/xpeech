@@ -36,7 +36,7 @@ class ChoiceQuestion(_StrictModel):
     header: str = Field(min_length=1, max_length=12, description="概括题干的简短标签，最多 12 个字符。")
     options: list[QuestionOption] = Field(min_length=2, max_length=4, description="供用户选择的 2 到 4 个选项。")
     multi_select: bool = Field(
-        default=False, alias="multiSelect", description="允许同时选择多个选项时设为 true，默认单选。",
+        default=False, description="允许同时选择多个选项时设为 true，默认单选。",
     )
 
     @field_validator("options")

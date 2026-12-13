@@ -2,7 +2,7 @@ from __future__ import annotations
 from pathlib import Path
 from pydantic import BaseModel, Field
 from .helper import safe_resolve_workspace_path
-from .interactions import SendFileRequest
+from .postprocess import SendFileRequest
 
 # https://open.feishu.cn/document/server-docs/im-v1/message-content-description/create_json
 # https://open.feishu.cn/document/server-docs/im-v1/file/create

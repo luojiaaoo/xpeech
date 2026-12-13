@@ -5,11 +5,10 @@ from typing import Any
 
 from fastapi import HTTPException, status
 from openai import AsyncOpenAI
-from pydantic import BaseModel
 
 from ..agent.tools.helper import as_tool
-from ..agent.tools.interactions import InteractionRequest
 from ..agent.tools.mcp_search import active_defer_mcp_tool_names
+from ..agent.tools.postprocess import PostProcessRequest
 from ..utils.helper import ensure_async, token_counter
 from .openai_stream import OpenAIStreamClient
 from .schema import (
@@ -21,6 +20,8 @@ from .schema import (
     ToolFunc,
     ToolRegistry,
 )
+
+type _ToolResult = str | list | PostProcessRequest
 
 
 class OpenAIProvider:
@@ -70,13 +71,13 @@ class OpenAIProvider:
 
     def _build_function_tool(
         self,
-        func_: Callable[[type[BaseModel] | None], str | list | InteractionRequest],
+        func_: ToolFunc,
         *,
         tool_json: dict[str, Any] | None = None,
     ) -> RegisteredTool:
-        def format_result(rt) -> str | list | InteractionRequest:
-            if isinstance(rt, InteractionRequest):
-                # 交互请求交由 Agent 主循环识别处理，原样透传。
+        def format_result(rt) -> _ToolResult:
+            if isinstance(rt, PostProcessRequest):
+                # 需要二次处理的工具结果原样交给 AgentLoop。
                 return rt
             if isinstance(rt, str) or (isinstance(rt, list) and all("type" in item for item in rt)):  # 必须是合法的消息
                 return rt
@@ -86,7 +87,7 @@ class OpenAIProvider:
         async_func = ensure_async(func_)
 
         @functools.wraps(func_)
-        async def wrapper(*args, **kwargs) -> str | list | InteractionRequest:
+        async def wrapper(*args, **kwargs) -> _ToolResult:
             rt = await async_func(*args, **kwargs)
             return format_result(rt)
 
@@ -101,7 +102,7 @@ class OpenAIProvider:
 
     def register_function_tool(
         self,
-        func_: Callable[[type[BaseModel] | None], str | list],
+        func_: ToolFunc,
     ) -> None:
         """注册普通函数工具，从函数生成 schema。"""
 
@@ -109,7 +110,7 @@ class OpenAIProvider:
 
     def register_mcp_tool(
         self,
-        func_: Callable[[type[BaseModel] | None], str | list],
+        func_: ToolFunc,
         *,
         tool_json: dict[str, Any],
         defer_loading: bool = False,

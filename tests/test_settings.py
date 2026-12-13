@@ -36,6 +36,7 @@ print(json.dumps({
     "reloaded_host": Settings().database.host,
     "constructor_host": Settings(database={"host": "constructor-host"}).database.host,
     "fallback_username": settings.web_client.fallback_username,
+    "mcp_timeout": settings.tool.mcp_servers["xsct-bench"].tool_timeout,
     "tokenizer": settings.llm.tokenizer.model_dump(),
     "dotenv_loaded": "XPEECH_DOTENV_ONLY" in os.environ,
 }))
@@ -45,5 +46,6 @@ print(json.dumps({
     assert json.loads(result.stdout) == {
         "host": "postgres", "reloaded_host": "postgres",
         "constructor_host": "postgres", "fallback_username": "Unknown", "dotenv_loaded": False,
+        "mcp_timeout": 120.0,
         "tokenizer": {"api_base": "https://tokenizer.test/render", "model": "Qwen/Qwen3.8-27B", "timeout": 120.0},
     }

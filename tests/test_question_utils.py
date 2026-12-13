@@ -53,7 +53,7 @@ def test_ask_user_question_exposes_structured_form_schema():
     assert questions["type"] == "array"
     assert (questions["minItems"], questions["maxItems"]) == (1, 4)
     choice = parameters["$defs"]["ChoiceQuestion"]["properties"]
-    assert set(choice) == {"question", "header", "options", "multiSelect"}
+    assert set(choice) == {"question", "header", "options", "multi_select"}
     assert choice["header"]["maxLength"] == 12
     assert (choice["options"]["minItems"], choice["options"]["maxItems"]) == (2, 4)
     assert set(parameters["$defs"]["QuestionOption"]["properties"]) == {"label", "description"}
@@ -92,6 +92,11 @@ def test_validators_reject_the_other_question_type(serialized):
 def test_confirmation_validator_reports_invalid_json():
     with pytest.raises(ValueError, match="Invalid JSON"):
         ExecutionConfirmation.model_validate_json("{")
+
+
+def test_question_form_rejects_camel_case_multi_select():
+    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+        QuestionForm.model_validate({"questions": [{**CHOICE, "multiSelect": True}]})
 
 
 def test_question_form_rejects_old_field_format():

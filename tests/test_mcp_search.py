@@ -142,7 +142,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
     monkeypatch.setattr(settings.path, "session_history_path", tmp_path / "history")
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
     monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True, "description": "CRM 配置用途"},
         "health": {"url": "https://health.example.test/mcp", "description": "Health 配置用途"},
         "private": {"url": "https://private.example.test/mcp", "defer_loading": True, "filter": 'channel("private")'},
@@ -379,7 +379,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True},
     }})
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
@@ -440,7 +440,7 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
     offline_name = "mcp__offline__ping"
     saved_result = f"<active_mcp_tools>\n{restored_name}\n{missing_name}\n{offline_name}\n</active_mcp_tools>"
     saved_messages = search_messages(saved_result)
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {
             "url": "https://crm.example.test/mcp", "defer_loading": True, "execution_request_tools": ["delete_*"],
             "enabled_tools": ["find_customer_invoices", "removed_report", "delete_customer", "find_*"],
@@ -517,7 +517,7 @@ async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, m
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         name: {"url": "https://crm.example.test/mcp", "defer_loading": True} for name in raw_names
     }})
     try:
@@ -573,7 +573,7 @@ async def test_search_uses_mcp_original_name_with_execution_confirmation(tmp_pat
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
-    config = ToolConfig.model_validate({"mcpServers": {"crm": {
+    config = ToolConfig.model_validate({"mcp_servers": {"crm": {
         "url": "https://crm.example.test/mcp", "defer_loading": True, "execution_request_tools": ["导出客户"],
     }}})
     try:

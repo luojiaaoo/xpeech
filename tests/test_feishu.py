@@ -737,7 +737,7 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
     question_card = _remember_interaction(bridge, "om_message", {"questions": [
         CHOICE_QUESTION,
-        {**CHOICE_QUESTION, "question": "请选择多项？", "multiSelect": True, "options": [
+        {**CHOICE_QUESTION, "question": "请选择多项？", "multi_select": True, "options": [
             {"label": "A-B 带空格", "description": "选项 A"},
             {"label": "中文&符号", "description": "选项 B"},
         ]},

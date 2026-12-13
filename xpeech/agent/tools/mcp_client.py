@@ -2,7 +2,7 @@
 
 Default MCP servers are configured in ``conf.toml``:
 
-    [tool.mcpServers.filesystem]
+    [tool.mcp_servers.filesystem]
     command = "npx"
     args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
 """

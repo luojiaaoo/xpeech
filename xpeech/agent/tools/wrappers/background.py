@@ -1,46 +1,23 @@
 """将可等待的工具包装在执行确认内层，只在获准后创建实际调用。"""
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
-from functools import partial
-from typing import Annotated, Any
+from typing import Any
 
-from pydantic import BaseModel, Field, create_model
+import anyio
+from pydantic import Field, create_model
 
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls
-from ..interactions import InteractionRequest
+from ..postprocess import YieldRequest
+from ..wait_tool import MAX_YIELD_MS, YieldTime
 
 DEFAULT_YIELD_MS = 10_000
-MAX_YIELD_MS = 300_000
-YieldTime = Annotated[int, Field(strict=True, ge=0, le=MAX_YIELD_MS)]
 _YIELD_DESCRIPTION = (
     f"Wait this many milliseconds before returning a running task_id (default {DEFAULT_YIELD_MS}, 0 yields immediately). "
     "Retrieve the result with wait_tool in this turn. Does not change the execution timeout."
 )
-
-
-@dataclass(frozen=True)
-class YieldRequest(InteractionRequest):
-    invoke: Callable[[], Awaitable[Any]]
-    yield_time_ms: int
-
-
-class WaitToolArgs(BaseModel, InteractionRequest):
-    task_id: str = Field(min_length=1, description="Running task ID returned by a tool in this turn")
-    yield_time_ms: YieldTime = Field(
-        default=30_000, description="Wait up to this many milliseconds for completion. Zero checks once.",
-    )
-
-
-async def wait_tool(args: WaitToolArgs) -> WaitToolArgs:
-    """Collect a prior task's result once, or return running with the same task_id. Never restarts the tool.
-
-    Prefer a long wait when no independent work remains. Wait again if still running. Independent tasks can be waited on in parallel.
-    Tasks are scoped to this turn and cancelled when it ends.
-    """
-    return args
 
 
 def build_yield_tool(function: Callable) -> Callable:
@@ -54,14 +31,23 @@ def build_yield_tool(function: Callable) -> Callable:
     )
     execute = ensure_async(function)
 
-    async def wrapped(args) -> YieldRequest:
+    async def wrapped(args) -> Any:
         values = args.model_dump(exclude={"yield_time_ms"}, exclude_unset=True)
         original = (info.model_cls(**values),) if info.has_pydantic_param else ()
-        return YieldRequest(partial(execute, *original), args.yield_time_ms)
+        task = asyncio.create_task(execute(*original))
+        if args.yield_time_ms:
+            try:
+                await asyncio.wait({task}, timeout=args.yield_time_ms / 1000)
+            except asyncio.CancelledError:
+                task.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(task, return_exceptions=True)
+                raise
+        return task.result() if task.done() else YieldRequest(task)
 
     wrapped.__name__ = function.__name__
     wrapped.__doc__ = function.__doc__
-    wrapped.__annotations__ = {"args": model, "return": YieldRequest}
+    wrapped.__annotations__ = {"args": model, "return": Any}
     return wrapped
 
 

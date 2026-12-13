@@ -15,7 +15,7 @@ interface QuestionOption {
 interface ChoiceQuestion {
   question: string;
   header: string;
-  multiSelect?: boolean;
+  multi_select?: boolean;
   options: QuestionOption[];
 }
 
@@ -60,7 +60,7 @@ function restoreFormAnswers(questions: ChoiceQuestion[], answer: string): Questi
           && 'choices' in saved && Array.isArray(saved.choices) && 'supplement' in saved && typeof saved.supplement === 'string') {
           const labels = new Set(question.options.map(option => option.label));
           const choices = saved.choices.filter((choice): choice is string => typeof choice === 'string' && labels.has(choice));
-          return { choices: question.multiSelect ? choices : choices.slice(0, 1), supplement: saved.supplement };
+          return { choices: question.multi_select ? choices : choices.slice(0, 1), supplement: saved.supplement };
         }
       } catch {
         // A result outside the structured format has no saved selection.
@@ -91,10 +91,10 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
       if (index !== page) return answer;
       const selected = answer.choices.includes(label);
       const nextChoices = selected ? answer.choices.filter(choice => choice !== label)
-        : question.multiSelect ? [...answer.choices, label] : [label];
+        : question.multi_select ? [...answer.choices, label] : [label];
       return { ...answer, choices: nextChoices };
     }));
-    if (!choices.includes(label) && !question.multiSelect && !lastPage) setPage(page + 1);
+    if (!choices.includes(label) && !question.multi_select && !lastPage) setPage(page + 1);
   }
 
   async function submit(cancelled = false) {
@@ -123,7 +123,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
         <div className="question-pages-prompt">
           {question.header && <span>【{question.header}】</span>}
           {question.question}
-          {question.multiSelect && <span className="question-pages-mode">可多选</span>}
+          {question.multi_select && <span className="question-pages-mode">可多选</span>}
         </div>
         <div className="question-pages-nav">
           <button type="button" aria-label="上一题" title="上一题" disabled={page === 0 || submitting}
@@ -146,7 +146,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
               {option.description && <span className="question-pages-option-description">{option.description}</span>}
             </span>
           );
-          if (question.multiSelect) {
+          if (question.multi_select) {
             return (
               <label key={option.label} className="question-pages-option">
                 <input type="checkbox" className="question-pages-checkbox" checked={selected}

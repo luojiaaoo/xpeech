@@ -16,6 +16,7 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import ask_user_question
+from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest
 from xpeech.agent.tools.wrappers.execution_request import (
     EXECUTION_REQUEST,
     ExecutionConfirmationParam,
@@ -778,7 +779,7 @@ async def test_ask_user_question_passes_structured_form_to_channels_and_returns_
     current_provider.register_function_tool(ask_user_question)
     questions = [
         {**CHOICE_QUESTION, "question": "选哪个？"},
-        {**CHOICE_QUESTION, "question": "选哪些？", "multiSelect": True},
+        {**CHOICE_QUESTION, "question": "选哪些？", "multi_select": True},
     ]
     arguments = {"questions": questions}
     call = ToolCallRequest(id="1", name="ask_user_question", arguments=arguments)
@@ -792,7 +793,7 @@ async def test_ask_user_question_passes_structured_form_to_channels_and_returns_
         if event["event"] == "question":
             question_shown = True
             form = QuestionForm.model_validate_json(event["context"])
-            assert form.model_dump(by_alias=True) == {"questions": [{"multiSelect": False, **questions[0]}, questions[1]]}
+            assert form.model_dump() == {"questions": [{"multi_select": False, **questions[0]}, questions[1]]}
             card = build_feishu_interaction_card(event["context"])
             assert "header" not in card
             assert card["config"] == {"update_multi": True}
@@ -827,6 +828,29 @@ CHOICE_QUESTION = {
         {"label": "选项乙", "description": "选择乙"},
     ],
 }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_value", [
+    PostProcessRequest(),
+    EXECUTION_REQUEST,
+    SendFileRequest(source="report.pdf"),
+    ask_user_question(QuestionForm(questions=[CHOICE_QUESTION])),
+])
+async def test_confirmed_execution_rejects_nested_requests_except_yield(tmp_path, request_value):
+    async def run():
+        """Return a request."""
+        return request_value
+
+    current_provider = provider()
+    current_provider.register_function_tool(build_execution_request_tool(run))
+    call = ToolCallRequest(id="1", name="run", arguments={"execution_description": "测试确认"})
+    stream = stream_for(tmp_path, current_provider, [call], [])
+    assert (await anext(stream))["event"] == "tool_call"
+    assert (await anext(stream))["event"] == "execution_confirmation"
+    await answer("confirm")
+    with pytest.raises(TypeError, match=f"确认执行后不允许返回 {type(request_value).__name__}"):
+        await anext(stream)
 
 
 @pytest.mark.asyncio
