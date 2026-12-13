@@ -1,17 +1,14 @@
 """将可等待的工具包装在执行确认内层，只在获准后创建实际调用。"""
 
-import asyncio
 from collections.abc import Callable
 from copy import deepcopy
 from typing import Any
 
-import anyio
 from pydantic import Field, create_model
 
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls
-from ..postprocess import YieldRequest
-from ..wait_tool import MAX_YIELD_MS, YieldTime
+from ..wait_tool import MAX_YIELD_MS, ToolTasks, YieldTime
 
 DEFAULT_YIELD_MS = 10_000
 _YIELD_DESCRIPTION = (
@@ -31,19 +28,13 @@ def build_yield_tool(function: Callable) -> Callable:
     )
     execute = ensure_async(function)
 
-    async def wrapped(args) -> Any:
+    async def wrapped(args, *, tool_tasks: ToolTasks | None = None) -> Any:
         values = args.model_dump(exclude={"yield_time_ms"}, exclude_unset=True)
         original = (info.model_cls(**values),) if info.has_pydantic_param else ()
-        task = asyncio.create_task(execute(*original))
-        if args.yield_time_ms:
-            try:
-                await asyncio.wait({task}, timeout=args.yield_time_ms / 1000)
-            except asyncio.CancelledError:
-                task.cancel()
-                with anyio.CancelScope(shield=True):
-                    await asyncio.gather(task, return_exceptions=True)
-                raise
-        return task.result() if task.done() else YieldRequest(task)
+        # 记忆整理等直接调用没有本轮任务池，始终等待原函数完成。
+        if tool_tasks is not None:
+            tool_tasks.yield_after(args.yield_time_ms)
+        return await execute(*original)
 
     wrapped.__name__ = function.__name__
     wrapped.__doc__ = function.__doc__

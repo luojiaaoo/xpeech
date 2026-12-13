@@ -12,7 +12,7 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, YieldRequest
 from xpeech.agent.tools.wait_tool import ToolTasks, WaitToolArgs, wait_tool
-from xpeech.agent.tools.wrappers import register_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
 from xpeech.agent.tools.wrappers.background import build_yield_tool
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -57,6 +57,9 @@ async def test_provider_preserves_postprocess_requests(tmp_path, tasks, make_ope
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
     register_tool(provider, lookup, background=True)
     register_tool(provider, wait_tool)
+    assert get_tool_model_cls(wait_tool).has_tool_tasks
+    lookup_parameters = provider.default_tools["lookup"].tool_json["function"]["parameters"]
+    assert set(lookup_parameters["properties"]) == {"query", "yield_time_ms"}
     parameters = provider.default_tools["wait_tool"].tool_json["function"]["parameters"]
     assert set(parameters["properties"]) == {"task_id", "yield_time_ms"}
     executor = ToolExecutor(tmp_path, 1000)
@@ -68,12 +71,87 @@ async def test_provider_preserves_postprocess_requests(tmp_path, tasks, make_ope
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("yield_time_ms", [0, 5])
+async def test_yield_window_starts_after_approval(tmp_path, tasks, make_openai_sdk_client, yield_time_ms):
+    async def approve(_):
+        await asyncio.sleep(0.02)
+        return ExecutionDecision.ALLOW
+
+    async def lookup():
+        """Find matches."""
+        return "found"
+
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    register_tool(
+        provider, lookup, background=True,
+        requires_confirmation=ExecutionConfirmationParam(callback=approve),
+    )
+    executor = ToolExecutor(tmp_path, 1000)
+    tool = provider.default_tools["lookup"]
+    assert "tool_tasks" not in tool.tool_json["function"]["parameters"]["properties"]
+    result = await invoke(executor, tasks, tool.func, execution_description="lookup", yield_time_ms=yield_time_ms)
+    if yield_time_ms == 0:
+        result = await invoke(executor, tasks, wait_tool, task_id=json.loads(result.value)["task_id"])
+    assert result.succeeded and result.value == "found"
+
+
+@pytest.mark.asyncio
+async def test_same_task_id_in_two_turns_is_isolated(tmp_path, tasks, monkeypatch):
+    from uuid import UUID
+
+    monkeypatch.setattr("xpeech.agent.tools.wait_tool.uuid4", lambda: UUID(int=1))
+    executor = ToolExecutor(tmp_path, 1000)
+    other = ToolTasks()
+
+    async def lookup(args: Args):
+        return args.query
+
+    wrapped = build_yield_tool(lookup)
+    try:
+        first, second = await asyncio.gather(
+            invoke(executor, tasks, wrapped, query="first", yield_time_ms=0),
+            invoke(executor, other, wrapped, query="second", yield_time_ms=0),
+        )
+        task_id = json.loads(first.value)["task_id"]
+        assert task_id == json.loads(second.value)["task_id"]
+        assert (await invoke(executor, tasks, wait_tool, task_id=task_id)).value == "first"
+        assert (await invoke(executor, other, wait_tool, task_id=task_id)).value == "second"
+    finally:
+        await other.close()
+
+
+@pytest.mark.asyncio
+async def test_wait_timeout_preserves_task_and_original_output(tmp_path, tasks, make_openai_sdk_client):
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    register_tool(provider, wait_tool)
+    executor = ToolExecutor(tmp_path, 20, max_tool_timeout=0.05)
+    release = asyncio.Event()
+
+    async def original():
+        await release.wait()
+        return "x" * 100
+
+    first = await invoke(ToolExecutor(tmp_path, 500), tasks, build_yield_tool(original), yield_time_ms=0)
+    task_id = json.loads(first.value)["task_id"]
+    wait = provider.default_tools["wait_tool"].func
+    timed_out = await invoke(executor, tasks, wait, task_id=task_id, yield_time_ms=1000)
+    assert not timed_out.succeeded and timed_out.value == "Tool call timed out after 0.05s"
+
+    release.set()
+    result = await invoke(executor, tasks, wait, task_id=task_id)
+    assert result.succeeded and result.value == "x" * 100
+    assert not (tmp_path / "tool-results").exists()
+
+
+@pytest.mark.asyncio
 async def test_executor_only_yields_when_first_wait_expires(tmp_path, tasks):
     executor = ToolExecutor(tmp_path, 1000)
     release = asyncio.Event()
     calls = []
+    running = {}
 
     async def lookup(args: Args):
+        running[args.query] = asyncio.current_task()
         calls.append(args.query)
         if args.query == "slow":
             await release.wait()
@@ -81,22 +159,73 @@ async def test_executor_only_yields_when_first_wait_expires(tmp_path, tasks):
 
     wrapped = build_yield_tool(lookup)
 
-    async def execute(query, ms):
-        return await executor.execute_one(
-            ToolCallRequest(id=query, name="lookup", arguments={"query": query, "yield_time_ms": ms}),
-            tool_call_funcs={"lookup": wrapped}, tool_tasks=tasks,
-        )
-
-    fast = await execute("fast", 1000)
-    assert fast.succeeded and fast.value == "fast"
-    slow = await execute("slow", 5)
-    assert slow.succeeded and isinstance(slow.value, YieldRequest)
-    assert not slow.value.task.done()
-    assert calls == ["fast", "slow"]
-    receipt = json.loads(tasks.register(slow.value.task))
+    calls_to_run = [
+        ToolCallRequest(id=query, name="lookup", arguments={"query": query, "yield_time_ms": ms})
+        for query, ms in (("fast", 1000), ("slow", 5))
+    ]
+    async for result in executor.execute(calls_to_run, tool_call_funcs={"lookup": wrapped}, tool_tasks=tasks):
+        if result.call.id == "fast":
+            assert result.succeeded and result.value == "fast"
+        else:
+            assert result.succeeded and isinstance(result.value, YieldRequest)
+            assert result.value.task is running["slow"]
+            assert result.value.task.get_coro().__name__ == "execute_one"
+            assert not result.value.task.done()
+            receipt = json.loads(tasks.register(result.value.task))
     release.set()
     assert await tasks.wait(receipt["task_id"], 1000) == "slow"
     assert calls == ["fast", "slow"]
+
+
+@pytest.mark.asyncio
+async def test_direct_execution_without_task_table_waits_for_original_result(tmp_path):
+    async def lookup():
+        await asyncio.sleep(0)
+        return "done"
+
+    result = await ToolExecutor(tmp_path, 1000).execute_one(
+        ToolCallRequest(id="1", name="lookup", arguments={"yield_time_ms": 0}),
+        tool_call_funcs={"lookup": build_yield_tool(lookup)},
+    )
+    assert result.succeeded and result.value == "done"
+
+
+@pytest.mark.asyncio
+async def test_executor_passes_through_yield_request_unchanged(tmp_path, tasks):
+    request = YieldRequest(asyncio.create_task(asyncio.sleep(0, result="found")))
+
+    async def passthrough():
+        return request
+
+    result = await ToolExecutor(tmp_path, 1000).execute_one(
+        ToolCallRequest(id="1", name="passthrough", arguments={}),
+        tool_call_funcs={"passthrough": passthrough}, tool_tasks=tasks,
+    )
+    assert result.value is request
+    assert await result.value.task == "found"
+
+
+@pytest.mark.asyncio
+async def test_closing_another_batch_preserves_pending_handoff(tmp_path, tasks):
+    executor = ToolExecutor(tmp_path, 1000)
+    release = asyncio.Event()
+
+    async def slow():
+        await release.wait()
+        return "done"
+
+    first = executor.execute(
+        [ToolCallRequest(id="1", name="slow", arguments={"yield_time_ms": 0})],
+        tool_call_funcs={"slow": build_yield_tool(slow)}, tool_tasks=tasks,
+    )
+    try:
+        pending = (await anext(first)).value
+        assert [item async for item in executor.execute([], tool_call_funcs={}, tool_tasks=tasks)] == []
+        task_id = json.loads(tasks.register(pending.task))["task_id"]
+    finally:
+        await first.aclose()
+    release.set()
+    assert await tasks.wait(task_id, 1000) == "done"
 
 
 @pytest.mark.asyncio
@@ -214,7 +343,7 @@ async def test_initial_yield_repeated_wait_and_single_collection(tmp_path, tasks
 
 
 @pytest.mark.asyncio
-async def test_wait_time_is_selected_per_call():
+async def test_wrapped_tool_without_task_pool_returns_directly():
     async def lookup(args: Args):
         """Find matches."""
         return args.query
@@ -223,8 +352,7 @@ async def test_wait_time_is_selected_per_call():
     model = get_tool_model_cls(wrapped).model_cls
     immediate = await wrapped(model(query="a", yield_time_ms=0))
     default = await wrapped(model(query="b"))
-    assert isinstance(immediate, YieldRequest)
-    assert await immediate.task == "a"
+    assert immediate == "a"
     assert model(query="b").yield_time_ms == 10_000
     assert default == "b"
 
@@ -267,5 +395,7 @@ async def test_wait_preserves_timeout_errors_and_original_output(tmp_path, tasks
         assert path.name.startswith("original-") and path.read_text(encoding="utf8") == "x" * 1200
     elif outcome == "image":
         assert final.value == image
+    elif outcome == "timeout":
+        assert final.value == "Tool call timed out after 0.05s"
     else:
-        assert ("timed out" if outcome == "timeout" else "failed action") in final.value
+        assert final.value == "RuntimeError: failed action"

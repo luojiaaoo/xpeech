@@ -90,7 +90,7 @@ def build_execution_request_tool(
     execution_function = ensure_async(function)
     check_confirmation = ensure_async(confirmation.callback) if confirmation.callback is not None else None
 
-    async def execution_request(args) -> Any:
+    async def execution_request(args, *, tool_tasks=None) -> Any:
         if check_confirmation is None:
             decision = ExecutionDecision.CONFIRM if confirmation.prompt is None else ExecutionDecision.ALLOW
         else:
@@ -105,6 +105,8 @@ def build_execution_request_tool(
             return EXECUTION_REQUEST
         arguments = args.model_dump(exclude=EXECUTION_PARAMETERS, exclude_unset=True)
         original_args = (model_info.model_cls(**arguments),) if model_info.has_pydantic_param else ()
+        if model_info.has_tool_tasks:
+            return await execution_function(*original_args, tool_tasks=tool_tasks)
         return await execution_function(*original_args)
 
     execution_request.__name__ = function.__name__

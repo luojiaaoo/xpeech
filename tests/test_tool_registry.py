@@ -14,7 +14,6 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
-from xpeech.agent.tools.postprocess import YieldRequest
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
 from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST
@@ -87,9 +86,7 @@ async def test_register_tool_combines_background_and_confirmation():
     args = model(execution_description="查询", yield_time_ms=0)
     assert await wrapped(args) is EXECUTION_REQUEST
     execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
-    request = await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms))
-    assert isinstance(request, YieldRequest)
-    assert await request.task == "lookup"
+    assert await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms)) == "lookup"
 
 
 def test_register_tool_defaults_to_direct_execution():

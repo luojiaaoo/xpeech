@@ -1078,9 +1078,10 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 
 `xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
 子类包括 `ExecutionRequest`（执行确认）、`QuestionRequest`（追问）、`SendFileRequest`（发送文件）和 `YieldRequest`（登记仍在运行的任务）。
-工具包装器在首次等待窗口内完成时直接返回原结果。只有仍在运行的任务才返回 `YieldRequest`，由 `AgentLoop` 登记并返回任务 ID。
-同一批任务的首次等待可并行进行。后台任务沿用原工具的执行截止时间。
-`xpeech/agent/tools/wait_tool.py` 独立定义查询工具和本轮任务表。执行器注入 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
+`ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，`wrappers/background.py` 通知任务池开始计算首次等待时间。
+工具在窗口内完成时直接返回原结果，否则 `YieldRequest` 将同一个任务交给 `AgentLoop` 登记并返回任务 ID。确认后执行的工具也使用相同的等待机制。
+同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时，`wait_tool` 直接领取原任务的执行结果。记忆整理等没有任务池的调用直接等待原函数完成。
+`xpeech/agent/tools/wait_tool.py` 定义查询工具和任务池。每次 `AgentLoop.run()` 创建独立的任务池。执行器根据 `has_tool_tasks` 向 `wait_tool` 注入本轮的 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
 
 Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工具支持 `yield_time_ms`。
 它控制这一次等待的毫秒数，范围为 0 到 300000，初次调用默认 10000。传 0 可立即取得任务 ID。
@@ -1089,7 +1090,8 @@ Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工�
 
 工具在等待窗口内结束就直接返回结果。否则返回包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
 模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_ms=30000)`。该工具默认等待 30000 毫秒，
-传 0 只检查一次。未结束时沿用原 ID，结束后返回原工具结果或错误。可在同一批中并行等待不同任务。
+传 0 只检查一次。等待窗口结束时，仍在运行的任务沿用原 ID。若本次查询先触发全局工具超时，可用原 ID 再次查询，原任务的截止时间保持不变。
+任务结束后返回原工具结果或错误，不重复截断结果。可在同一批中并行等待不同任务。
 结果只可取回一次，不会自动注入上下文。任务只属于当前 Agent 轮次，模型应在最终回答前取回所需结果。
 本轮正常结束、异常、停止或断开时会取消剩余任务并释放结果，远端已执行的操作不会回滚。
 
