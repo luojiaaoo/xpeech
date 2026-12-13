@@ -8,16 +8,16 @@ from typing import Any
 
 from pydantic import Field, create_model
 
-from ...utils.answer import (
+from ....utils.answer import (
     DEFAULT_EXECUTION_TITLE,
     EXECUTION_DESCRIPTION,
     EXECUTION_PARAMETERS,
     EXECUTION_TITLE,
     REQUEST_USER_CONFIRMATION,
 )
-from ...utils.helper import ensure_async
-from .helper import get_tool_model_cls
-from .interactions import ExecutionRequest
+from ....utils.helper import ensure_async
+from ..helper import get_tool_model_cls
+from ..interactions import ExecutionRequest
 
 # 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
 EXECUTION_REQUEST = ExecutionRequest()
@@ -48,6 +48,10 @@ class ExecutionConfirmationParam:
     callback: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None
     prompt: str | None = None
 
+    @property
+    def always_confirm(self) -> bool:
+        return self.callback is None and self.prompt is None
+
 
 def build_execution_request_tool(
     function: Callable,
@@ -65,7 +69,7 @@ def build_execution_request_tool(
     not_interactive=True 时必须提供至少一种规则，否则应在注册时过滤；需要确认的调用直接拒绝。
     """
     confirmation = requires_confirmation or ExecutionConfirmationParam()
-    if not_interactive and confirmation.callback is None and confirmation.prompt is None:
+    if not_interactive and confirmation.always_confirm:
         raise ValueError(
             "not_interactive=True 时必须提供 requires_confirmation；请在注册的时候就屏蔽掉，而不是在运行时屏蔽"
         )

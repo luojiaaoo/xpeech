@@ -3,8 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ....agent.tools.execution_request import EXECUTION_PARAMETERS
-from ....utils.answer import ChoiceQuestion, ExecutionConfirmation, QuestionForm
+from ....utils.answer import EXECUTION_PARAMETERS, ChoiceQuestion, ExecutionConfirmation, QuestionForm
 from .formatting import collapsible_header, ensure_markdown, plain_text
 
 

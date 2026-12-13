@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from xpeech.agent.model_anomaly import ModelAnomalyGuard
 from xpeech.agent.tool_executor import ToolExecutor, ToolTasks
-from xpeech.agent.tools.background import build_yield_tool, wait_tool
+from xpeech.agent.tools.wrappers.background import build_yield_tool, wait_tool
 from xpeech.agent.tools.helper import as_tool
 from xpeech.provider.schema import ToolCallRequest
 

@@ -13,9 +13,11 @@ from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry
-from xpeech.agent.tools.execution_request import EXECUTION_REQUEST, ExecutionDecision
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.shell import ShellArgs
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
+from xpeech.agent.tools.wrappers.background import YieldRequest
+from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -72,6 +74,42 @@ class FakeProvider:
     def register_mcp_tool(self, tool, *, tool_json, defer_loading=False):
         self.registered.append(tool.__name__)
         self.mcp_tools.append((tool_json, tool))
+
+
+@pytest.mark.asyncio
+async def test_register_tool_combines_fixed_wait_and_confirmation():
+    provider = FakeProvider()
+    tool = named_tool("lookup")
+    register_tool(provider, tool, yield_time_ms=0, requires_confirmation=ExecutionConfirmationParam())
+    wrapped = provider.function_tools["lookup"]
+    model = get_tool_model_cls(wrapped).model_cls
+    assert "yield_time_ms" not in model.model_fields
+    assert await wrapped(model(execution_description="查询")) is EXECUTION_REQUEST
+    request = await wrapped.execution_function(get_tool_model_cls(wrapped.execution_function).model_cls())
+    assert isinstance(request, YieldRequest) and request.yield_time_ms == 0
+    assert await request.invoke() == "lookup"
+
+    unattended = FakeProvider()
+    register_tool(unattended, tool, not_interactive=True, requires_confirmation=ExecutionConfirmationParam())
+    assert not unattended.registered
+
+
+def test_register_tool_preserves_mcp_business_wait_parameter():
+    provider = FakeProvider()
+    tool = named_tool("mcp__demo__lookup")
+    tool.mcp_original_name = "lookup"
+    parameters = {"type": "object", "properties": {"yield_time_ms": {"type": "string"}}}
+    schema = {"function": {"name": tool.__name__, "parameters": parameters}}
+    register_tool(
+        provider, tool, mcp_schema=schema, background=True, requires_confirmation=ExecutionConfirmationParam(),
+    )
+    [(registered, wrapped)] = provider.mcp_tools
+    assert wrapped.mcp_original_name == "lookup"
+    assert wrapped.execution_function is tool
+    fields = registered["function"]["parameters"]["properties"]
+    assert fields["yield_time_ms"] == {"type": "string"}
+    assert "execution_description" in fields
+    assert "execution_description" not in parameters["properties"]
 
 
 @pytest.mark.asyncio

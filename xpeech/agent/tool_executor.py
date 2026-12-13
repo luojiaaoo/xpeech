@@ -15,7 +15,7 @@ from ..exceptions import PathProtectionError
 from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import format_exception2llm, format_now
-from .tools.background import WaitToolArgs, YieldRequest
+from .tools.wrappers.background import WaitToolArgs, YieldRequest
 from .tools.helper import get_tool_model_cls
 
 TOOL_RESULT_DIRECTORY = "tool-results"

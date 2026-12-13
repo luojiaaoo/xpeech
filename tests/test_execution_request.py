@@ -16,7 +16,7 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import ask_user_question
-from xpeech.agent.tools.execution_request import (
+from xpeech.agent.tools.wrappers.execution_request import (
     EXECUTION_REQUEST,
     ExecutionConfirmationParam,
     ExecutionDecision,

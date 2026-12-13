@@ -24,13 +24,13 @@ from xpeech.agent.server.routes.chat import router
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools.background import build_yield_tool, wait_tool
-from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION, build_execution_request_tool
+from xpeech.agent.tools.wrappers.background import build_yield_tool, wait_tool
+from xpeech.agent.tools.wrappers.execution_request import build_execution_request_tool
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.interactions import ExecutionRequest
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
-from xpeech.utils.answer import QuestionForm
+from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
 
 
 QUESTION_FORM = QuestionForm.model_validate({"questions": [{

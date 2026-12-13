@@ -961,8 +961,9 @@ Web 历史消息从追问的工具结果恢复已选选项和补充文字。
 在 300 秒内收到完全匹配的 `confirm` 才会运行原工具。收到 `cancel` 时取消执行，其他值按格式错误处理。
 等待确认不占用工具执行超时；非交互模式下，需要确认的调用会直接拒绝执行，不发起询问。
 
-`xpeech/agent/tools/registry.py` 通过 `build_execution_request_tool(tool)` 注册同名包装函数，
-默认返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后通过 `build_execution_confirmation` 构造并发出 `execution_confirmation` 事件，
+内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
+`register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
+每次调用都返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后通过 `build_execution_confirmation` 构造并发出 `execution_confirmation` 事件，
 用户确认后才调用保存的真实函数；执行器无需处理特殊异常或额外结果字段。
 执行确认通过同一 `/answer` 接口提交决策。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
@@ -1001,8 +1002,8 @@ Shell 不在宿主机上解析命令路径或拦截 `../`、`..\` 等路径文�
 ```python
 import json
 
-from xpeech.agent.tools.execution_request import ExecutionConfirmationParam, ExecutionDecision, build_execution_request_tool
 from xpeech.agent.tools.shell import build_shell_tools
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
 
 
 def check_confirmation(payload: str) -> ExecutionDecision:
@@ -1011,12 +1012,12 @@ def check_confirmation(payload: str) -> ExecutionDecision:
     return ExecutionDecision.ALLOW if request["command"] == "pwd" else ExecutionDecision.CONFIRM
 
 
-provider.register_function_tool(
-    build_execution_request_tool(
-        build_shell_tools(workspace=workspace),
-        requires_confirmation=ExecutionConfirmationParam(callback=check_confirmation),
-        not_interactive=not_interactive,
-    )
+register_tool(
+    provider,
+    build_shell_tools(workspace=workspace, skills_loader=skills_loader),
+    background=True,
+    requires_confirmation=ExecutionConfirmationParam(callback=check_confirmation),
+    not_interactive=not_interactive,
 )
 ```
 
@@ -1032,14 +1033,13 @@ provider.register_function_tool(
 `ExecutionConfirmationParam.prompt` 用于向模型注入是否需要确认的判断提示词，也可与回调组合：
 
 ```python
-provider.register_function_tool(
-    build_execution_request_tool(
-        tool,
-        requires_confirmation=ExecutionConfirmationParam(
-            callback=check_confirmation,
-            prompt="删除文件或向外部发送消息时需要用户确认，读取信息时无需确认。",
-        ),
-    )
+register_tool(
+    provider,
+    tool,
+    requires_confirmation=ExecutionConfirmationParam(
+        callback=check_confirmation,
+        prompt="删除文件或向外部发送消息时需要用户确认，读取信息时无需确认。",
+    ),
 )
 ```
 
@@ -1050,8 +1050,8 @@ provider.register_function_tool(
 此参数仅在配置了 `prompt` 时新增。只需一种判断规则时，仅填写 `callback` 或 `prompt` 即可。
 
 `not_interactive` 默认为 `False`。设置为 `True` 时，回调或模型任意一方要求确认都会直接拒绝执行，
-两者均不要求确认时直接执行，不发出 `execution_confirmation` 事件。此时必须通过 `requires_confirmation` 提供至少一种判断规则，
-否则在构造包装器时抛出 `ValueError`，提示“请在注册的时候就屏蔽掉，而不是在运行时屏蔽”。
+两者均不要求确认时直接执行，不发出 `execution_confirmation` 事件。若传入的 `ExecutionConfirmationParam` 没有任何判断规则，
+`register_tool` 会在非交互模式下跳过该工具。
 `registry.py` 会把当前会话的 `not_interactive` 传给 Shell 和需要确认的 MCP 包装器。
 
 直接执行时会移除 `execution_description`、`execution_title` 和 `request_user_confirmation`，仅把原工具参数传给原函数。
@@ -1085,9 +1085,10 @@ Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工�
 结果只可取回一次，不会自动注入上下文。任务只属于当前 Agent 轮次，模型应在最终回答前取回所需结果。
 本轮正常结束、异常、停止或断开时会取消剩余任务并释放结果，远端已执行的操作不会回滚。
 
-在 `xpeech/agent/tools/registry.py` 中，`build_yield_tool(tool)` 由模型逐次选择等待时长，
-`build_yield_tool(tool, yield_time_ms=5000)` 固定首次等待 5 秒且不暴露该参数。
-需要审批时将 `build_execution_request_tool` 包在外层。MCP 服务已声明同名参数时，保留业务含义并跳过等待包装。
+`register_tool(provider, tool, background=True)` 由模型逐次选择等待时长，
+`register_tool(provider, tool, yield_time_ms=5000)` 固定首次等待 5 秒且不暴露该参数。
+同时传入 `requires_confirmation` 时，注册函数自动将确认逻辑放在外层。
+MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。远端已声明同名参数时，保留业务含义并跳过等待包装。
 
 ### 工具安全
 

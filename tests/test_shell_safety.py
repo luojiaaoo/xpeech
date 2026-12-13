@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from xpeech.agent.tools.execution_request import ExecutionDecision
+from xpeech.agent.tools.wrappers import ExecutionDecision
 from xpeech.utils.security.dcg import shell_requires_confirmation
 
 pytestmark = [
