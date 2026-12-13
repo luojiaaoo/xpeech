@@ -7,8 +7,8 @@ from pydantic import BaseModel
 
 from xpeech.agent.model_anomaly import ModelAnomalyGuard
 from xpeech.agent.tool_executor import ToolExecutor, ToolTasks
+from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.wrappers.background import build_yield_tool, wait_tool
-from xpeech.agent.tools.helper import as_tool
 from xpeech.provider.schema import ToolCallRequest
 
 
@@ -71,19 +71,19 @@ async def test_initial_yield_repeated_wait_and_single_collection(tmp_path, tasks
 
 
 @pytest.mark.asyncio
-async def test_fixed_wait_is_hidden_and_cannot_be_overridden(tmp_path, tasks):
+async def test_wait_time_is_selected_per_call():
     async def lookup(args: Args):
         """Find matches."""
         return args.query
 
-    executor = ToolExecutor(tmp_path, 1000)
-    fixed = build_yield_tool(lookup, yield_time_ms=0)
-    assert "yield_time_ms" not in as_tool(fixed)["function"]["parameters"]["properties"]
-    first = await invoke(executor, tasks, fixed, query="q", yield_time_ms=1000)
-    final = await invoke(executor, tasks, wait_tool, task_id=json.loads(first.value)["task_id"])
-    assert final.succeeded and final.value == "q"
-    fast = await invoke(executor, tasks, build_yield_tool(lookup), query="q")
-    assert fast.succeeded and fast.value == "q"
+    wrapped = build_yield_tool(lookup)
+    model = get_tool_model_cls(wrapped).model_cls
+    immediate = await wrapped(model(query="a", yield_time_ms=0))
+    default = await wrapped(model(query="b"))
+    assert immediate.yield_time_ms == 0
+    assert default.yield_time_ms == 10_000
+    assert await immediate.invoke() == "a"
+    assert await default.invoke() == "b"
 
 
 @pytest.mark.asyncio

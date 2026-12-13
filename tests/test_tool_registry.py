@@ -77,21 +77,30 @@ class FakeProvider:
 
 
 @pytest.mark.asyncio
-async def test_register_tool_combines_fixed_wait_and_confirmation():
+async def test_register_tool_combines_background_and_confirmation():
     provider = FakeProvider()
     tool = named_tool("lookup")
-    register_tool(provider, tool, yield_time_ms=0, requires_confirmation=ExecutionConfirmationParam())
+    register_tool(provider, tool, background=True, requires_confirmation=ExecutionConfirmationParam())
     wrapped = provider.function_tools["lookup"]
     model = get_tool_model_cls(wrapped).model_cls
-    assert "yield_time_ms" not in model.model_fields
-    assert await wrapped(model(execution_description="查询")) is EXECUTION_REQUEST
-    request = await wrapped.execution_function(get_tool_model_cls(wrapped.execution_function).model_cls())
+    args = model(execution_description="查询", yield_time_ms=0)
+    assert await wrapped(args) is EXECUTION_REQUEST
+    execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
+    request = await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms))
     assert isinstance(request, YieldRequest) and request.yield_time_ms == 0
     assert await request.invoke() == "lookup"
 
     unattended = FakeProvider()
     register_tool(unattended, tool, not_interactive=True, requires_confirmation=ExecutionConfirmationParam())
     assert not unattended.registered
+
+
+def test_register_tool_defaults_to_direct_execution():
+    provider = FakeProvider()
+    tool = named_tool("lookup")
+    register_tool(provider, tool)
+    assert provider.function_tools["lookup"] is tool
+    assert "yield_time_ms" not in get_tool_model_cls(tool).model_cls.model_fields
 
 
 def test_register_tool_preserves_mcp_business_wait_parameter():

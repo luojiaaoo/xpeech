@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, TypeAdapter, create_model
+from pydantic import BaseModel, Field, create_model
 
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls
@@ -43,26 +43,21 @@ async def wait_tool(args: WaitToolArgs) -> WaitToolArgs:
     return args
 
 
-def build_yield_tool(function: Callable, *, yield_time_ms: int | None = None) -> Callable:
-    """默认由模型传等待时间；注册时指定固定值则不向模型暴露参数。"""
+def build_yield_tool(function: Callable) -> Callable:
+    """为工具添加由模型逐次指定的等待时间。"""
     info = get_tool_model_cls(function)
     if "yield_time_ms" in info.model_cls.model_fields:
         raise ValueError("Tool already defines yield_time_ms")
-    model = info.model_cls
-    if yield_time_ms is None:
-        model = create_model(
-            f"{function.__name__}YieldArgs", __base__=model,
-            yield_time_ms=(YieldTime, Field(default=DEFAULT_YIELD_MS, description=_YIELD_DESCRIPTION)),
-        )
-    else:
-        yield_time_ms = TypeAdapter(YieldTime).validate_python(yield_time_ms)
+    model = create_model(
+        f"{function.__name__}YieldArgs", __base__=info.model_cls,
+        yield_time_ms=(YieldTime, Field(default=DEFAULT_YIELD_MS, description=_YIELD_DESCRIPTION)),
+    )
     execute = ensure_async(function)
 
     async def wrapped(args) -> YieldRequest:
         values = args.model_dump(exclude={"yield_time_ms"}, exclude_unset=True)
         original = (info.model_cls(**values),) if info.has_pydantic_param else ()
-        delay = args.yield_time_ms if yield_time_ms is None else yield_time_ms
-        return YieldRequest(partial(execute, *original), delay)
+        return YieldRequest(partial(execute, *original), args.yield_time_ms)
 
     wrapped.__name__ = function.__name__
     wrapped.__doc__ = function.__doc__

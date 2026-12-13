@@ -1085,8 +1085,8 @@ Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工�
 结果只可取回一次，不会自动注入上下文。任务只属于当前 Agent 轮次，模型应在最终回答前取回所需结果。
 本轮正常结束、异常、停止或断开时会取消剩余任务并释放结果，远端已执行的操作不会回滚。
 
-`register_tool(provider, tool, background=True)` 由模型逐次选择等待时长，
-`register_tool(provider, tool, yield_time_ms=5000)` 固定首次等待 5 秒且不暴露该参数。
+注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
+启用后，模型可在每次调用时通过 `yield_time_ms` 指定等待时长，省略时默认等待 10 秒。
 同时传入 `requires_confirmation` 时，注册函数自动将确认逻辑放在外层。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。远端已声明同名参数时，保留业务含义并跳过等待包装。
 
