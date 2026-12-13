@@ -1099,7 +1099,6 @@ async def test_connection_scope_and_cleanup(tmp_path, options, user_scoped):
     {"user_id": "alice"},
     {"channel": "crm"},
     {"user_organization": "company/engineering"},
-    {"not_interactive": True},
 ])
 async def test_stdio_cache_separates_skill_visibility(tmp_path, stdio, access, monkeypatch):
     await mcp_client.close_all_mcp_connections()

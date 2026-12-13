@@ -3,7 +3,7 @@ from .interactions import QuestionRequest
 
 
 def ask_user_question(args: QuestionForm) -> QuestionRequest:
-    """在任务执行过程中需要用户回答时，使用此工具提问并等待答复。
+    """在任务执行过程中需要用户回答时，使用此工具提问并等待答复。非交互模式下不可用。
 
     - 收集用户的偏好或要求。
     - 澄清含义不明确的指令。

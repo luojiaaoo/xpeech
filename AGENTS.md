@@ -120,7 +120,7 @@ Skill 的 YAML frontmatter 和 MCP 配置都支持 `filter` 过滤表达式。�
 求值为真时展示或注册；省略 `filter` 的资源是公共资源，一律可见。同一条件作用于内建技能、
 用户工作区技能（含 `always` 技能）、技能列表 API，以及 MCP 状态、用途和工具注册；未匹配的 MCP 不会发起连接。
 过滤控制资源加载，不是工作区文件的访问控制。同一 `user_id` 的工作区和历史仍然共享；需要系统间数据隔离时应使用独立的用户 ID。
-MCP 在注册阶段过滤，不匹配时不会建立连接；同步聊天和定时任务也在注册阶段跳过追问、创建/查看/取消调度等交互式工具。
+同步聊天、定时任务与交互聊天使用相同的工具和技能注册规则，均保留通道和资源过滤条件。
 
 表达式是 Python 布尔表达式的极小子集，用 `and` / `or` / `not` 和括号组合三个内置短名函数：
 
@@ -174,8 +174,8 @@ timeout = 10.0
 未配置查询命令、命令失败、超时（默认 10 秒）或输出为空时，用户组织视为未知，`org()` 不匹配任何前缀，
 此时只有不依赖 `org()` 的过滤器和未配置 `filter` 的公共资源可见。
 
-`ask_user_question` 的用法由工具说明和参数定义提供。同步聊天和定时任务在 `not_interactive=True`
-时跳过该工具。已有名为 `ask-user-question` 的自定义技能也会在非交互模式下跳过。
+`ask_user_question` 的用法由工具说明和参数定义提供。非交互模式下该工具及 `ask-user-question` 自定义技能仍然可见，
+调用时如需等待用户回答，执行器立即返回工具错误，不发送表单。
 
 ## 模型与 token 计数
 
@@ -452,7 +452,7 @@ docker compose up -d --force-recreate lark-token-manager backend nginx feishu we
 docker compose up -d --build --force-recreate backend
 ```
 
-飞书进程内管理和持久化定时任务。backend 的飞书交互聊天通过内部 JWT 调用飞书任务 API，
+飞书进程内管理和持久化定时任务。backend 的飞书通道工具通过内部 JWT 调用飞书任务 API，
 到期后由飞书携带用户 JWT 请求网关的 `/chat_sync`，并将结果直接发送到创建者的飞书私聊。
 任务保存在 PostgreSQL 的 `feishu_scheduled_jobs` 表，飞书进程必须保持单实例、单 worker。
 
@@ -561,8 +561,8 @@ docker compose up -d --build --force-recreate backend
 省略、空值或其他格式均返回 HTTP 422。
 Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥接使用其 channel 内定义的固定
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
-飞书流式交互会话向模型提供后台任务工具
-`feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`；`/chat_sync` 等非交互执行不提供这些工具。
+飞书通道的流式聊天和 `/chat_sync` 均向模型提供后台任务工具
+`feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
 对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
 OAuth2 用户标识配置使用 `user_id_claim`。
 
@@ -736,7 +736,7 @@ XPEECH_TEST_DATABASE_URL='postgresql://test_user:test_password@127.0.0.1:5432/xp
 在飞书会话中可以直接用自然语言要求 Agent 创建、查看或取消定时任务，例如“明天上午 9 点提醒我
 提交周报”或“每天上午 9 点发送一份行业简报”。Agent 使用 `feishu_schedule_once` 创建单次任务，
 使用 `feishu_schedule_cron` 创建周期任务，使用 `feishu_schedule_list` 查看、`feishu_schedule_cancel` 取消任务。
-这四个工具仅在飞书交互聊天中提供；查看和取消操作只会
+这四个工具仅在飞书通道提供，查看和取消操作只会
 作用于当前用户拥有的任务。每个用户最多同时保留 4 个定时任务。
 
 创建任务时，两个工具都需要 `prompt`，并且只接收各自的时间字段：
@@ -906,12 +906,11 @@ MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
 `enabled_tools`、`execution_request_tools` 和 `execution_request_tool_prompts` 的 key 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。
 
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。
-命中的工具会增加必填的 `execution_description` 参数，并通过 `question` 表单等待用户确认；
-说明字段不会传给 MCP 服务器。非交互模式下，未匹配提示词时，这些工具会在注册阶段被过滤；匹配提示词时，按每次调用的模型判断决定直接执行或拒绝执行。
+命中的工具会增加必填的 `execution_description` 参数，说明字段不会传给 MCP 服务器。
+需要确认时，交互模式通过 `execution_confirmation` 事件等待用户确认，非交互模式立即返回工具错误。
 
 如果同一工具也匹配 `execution_request_tool_prompts` 的 key，会把对应提示词注入工具说明，
 并增加 `request_user_confirmation: bool = False` 参数供模型判断。`True` 时请求用户确认，`False` 或省略时直接执行。
-非交互模式仍注册匹配提示词的工具，但 `request_user_confirmation=True` 的调用会被拒绝。
 只匹配提示词、未命中 `execution_request_tools` 的工具保持普通执行，提示词不会单独启用确认或启用被禁用的工具。
 
 ## 内置工具
@@ -1017,7 +1016,6 @@ register_tool(
     build_shell_tools(workspace=workspace, skills_loader=skills_loader),
     background=True,
     requires_confirmation=ExecutionConfirmationParam(callback=check_confirmation),
-    not_interactive=not_interactive,
 )
 ```
 
@@ -1049,15 +1047,17 @@ register_tool(
 `request_user_confirmation` 不会传给原工具或 MCP 服务器，也不会显示在确认卡片的执行参数中。
 此参数仅在配置了 `prompt` 时新增。只需一种判断规则时，仅填写 `callback` 或 `prompt` 即可。
 
-`not_interactive` 默认为 `False`。设置为 `True` 时，回调或模型任意一方要求确认都会直接拒绝执行，
-两者均不要求确认时直接执行，不发出 `execution_confirmation` 事件。若传入的 `ExecutionConfirmationParam` 没有任何判断规则，
-`register_tool` 会在非交互模式下跳过该工具。
-`registry.py` 会把当前会话的 `not_interactive` 传给 Shell 和需要确认的 MCP 包装器。
+非交互模式下，Agent 在动态上下文末尾追加一条独立的 `<system-reminder>`，正文仅为“当前处于非交互模式。”，计入“用户上下文”。
+`ask_user_question` 和每次都需要确认的工具在工具说明中标明非交互模式下不可用。
+按调用判断是否需要确认的工具会说明，非交互模式下只能执行无需用户确认的操作。内置工具和 MCP 工具共用这套说明。
+`not_interactive` 不参与工具注册和技能加载。Agent 循环在调用工具时将其传给 `ToolExecutor`。
+非交互模式下，执行器收到 `ExecutionRequest` 或 `QuestionRequest` 时立即返回 `success: false`，
+不等待用户输入，也不启动待确认的操作。无需用户输入的调用正常执行，包括后台等待和文件发送。
 
 直接执行时会移除 `execution_description`、`execution_title` 和 `request_user_confirmation`，仅把原工具参数传给原函数。
 MCP 工具通过 `conf.toml` 的 `execution_request_tools` 选择需要确认的工具，
 并通过 `execution_request_tool_prompts` 配置模型判断提示词；未匹配提示词时每次都询问。
-非交互模式下未匹配提示词时，需要确认的 MCP 工具不会注册。
+非交互模式下，这些工具仍可注册和激活，实际需要确认的调用会被拒绝。
 
 工具文本结果超过 `[tool].max_result_chars`（默认 10,000）时不会丢弃尾部内容：完整结果会以
 文本文件保存到当前用户 workspace 的 `tool-results/`，工具消息返回原始内容前缀、总字符数和

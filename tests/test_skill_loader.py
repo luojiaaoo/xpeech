@@ -158,10 +158,9 @@ def test_internal_builtin_skills_are_marked(skill_name: str):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("not_interactive", [False, True])
-async def test_context_excludes_removed_ask_user_question_skill(tmp_path: Path, not_interactive: bool):
+async def test_context_excludes_removed_ask_user_question_skill(tmp_path: Path):
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, not_interactive=not_interactive, token_counts={},
+        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
     ))
 
     assert "<name>ask-user-question</name>" not in prompt
@@ -173,14 +172,12 @@ async def test_context_excludes_removed_ask_user_question_skill(tmp_path: Path, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["builtin", "workspace"])
 @pytest.mark.parametrize("always", [False, True])
-@pytest.mark.parametrize("not_interactive", [False, True])
-async def test_interactive_skill_filter_applies_to_list_and_prompt(
+async def test_custom_question_skill_in_list_and_prompt(
     tmp_path: Path,
     mock_builtin_skill_dirs,
     monkeypatch: pytest.MonkeyPatch,
     source: str,
     always: bool,
-    not_interactive: bool,
 ):
     skill_dir = tmp_path / "builtin" if source == "builtin" else tmp_path / "skills" / "ask-user-question"
     skill_dir.mkdir(parents=True)
@@ -195,20 +192,17 @@ async def test_interactive_skill_filter_applies_to_list_and_prompt(
     (regular_dir / "SKILL.md").write_text(
         "---\nname: regular-skill\n---\n# Regular instructions\n", encoding="utf-8",
     )
-    loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user", not_interactive=not_interactive)
+    loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
 
     skills = await loader.list_skill_info()
     if source == "builtin":
         assert await loader.list_skill_info(builtin_only=True) == [skill for skill in skills if skill.source == "builtin"]
     names = {skill.metadata.name for skill in skills}
-    expected = {"regular-skill"}
-    if not not_interactive:
-        expected.add("ask-user-question")
-    assert names == expected
+    assert names == {"regular-skill", "ask-user-question"}
 
     prompt = await loader.build_skills_prompt()
-    assert ("<name>ask-user-question</name>" in prompt) is not not_interactive
-    assert ("# Interactive instructions" in prompt) is (always and not not_interactive)
+    assert "<name>ask-user-question</name>" in prompt
+    assert ("# Interactive instructions" in prompt) is always
     assert "<name>regular-skill</name>" in prompt
 
 

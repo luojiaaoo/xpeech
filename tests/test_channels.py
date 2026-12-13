@@ -44,7 +44,7 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(
     channels["crm"].custom_system_prompt = "CRM custom prompt"
 
     contexts = await build_context_messages(
-        tmp_path, user_id="test-user", channel="crm", user_organization=None, not_interactive=False, token_counts={},
+        tmp_path, user_id="test-user", channel="crm", user_organization=None, token_counts={},
     )
     identity = contexts[0]
     system = await build_system_prompt(channel="crm")
@@ -59,7 +59,7 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(
     assert system["content"].index("Global custom prompt") < system["content"].index("CRM custom prompt")
 
     fallback_identity = (await build_context_messages(
-        tmp_path, user_id="test-user", channel="erp", user_organization=None, not_interactive=False, token_counts={},
+        tmp_path, user_id="test-user", channel="erp", user_organization=None, token_counts={},
     ))[0]["content"]
     assert (global_identity or "You are xpeech") in fallback_identity
     assert "CRM identity" not in fallback_identity
@@ -269,7 +269,7 @@ async def test_always_skill_filter_restricts_builtin_skills_only(monkeypatch, mo
     assert skill.metadata.filter == 'channel("crm")'
     assert "filter" not in skill.metadata.kwargs
     contexts = await build_context_messages(
-        tmp_path, user_id="test-user", channel="crm", user_organization=None, not_interactive=False, token_counts={},
+        tmp_path, user_id="test-user", channel="crm", user_organization=None, token_counts={},
     )
     assert "# CRM instructions" in "\n\n".join(item["content"] for item in contexts)
 
@@ -295,11 +295,10 @@ async def test_invalid_skill_filters_are_skipped(monkeypatch, mock_builtin_skill
         ("CRM", ["public"]),
     ],
 )
-@pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize("include_public", [False, True])
 @pytest.mark.asyncio
 async def test_mcp_only_registers_public_and_matching_servers(
-    monkeypatch, tmp_path, channel, expected, not_interactive, include_public
+    monkeypatch, tmp_path, channel, expected, include_public
 ):
     async def shell():
         return "unused"
@@ -360,7 +359,6 @@ async def test_mcp_only_registers_public_and_matching_servers(
         workspace=tmp_path,
         config=config,
         channel=channel,
-        not_interactive=not_interactive,
     )
     assert requested == registered == expected
     status_tool = next((tool for tool in function_tools if tool.__name__ == "query_unloaded_mcp_servers"), None)
@@ -392,7 +390,7 @@ async def test_user_id_skill_filter_in_list_and_context(monkeypatch, mock_builti
     assert bool(skills) is visible
     messages = await build_context_messages(
         tmp_path, user_id=user_id, channel="web_client", user_organization=None,
-        not_interactive=False, token_counts={},
+        token_counts={},
     )
     context = "\n".join(message["content"] for message in messages)
     assert ("# Dedicated instructions" in context) is visible

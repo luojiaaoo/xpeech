@@ -69,6 +69,20 @@ def response(content):
 
 
 @pytest.mark.asyncio
+async def test_noninteractive_context_only_adds_mode_reminder(tmp_path, monkeypatch):
+    monkeypatch.setattr(SkillsLoader, "build_skills_prompt", AsyncMock(return_value="skill catalog"))
+    args = dict(user_id="test-user", channel="web_client", user_organization=None)
+    original_counts, counts = {}, {}
+    interactive = await build_context_messages(tmp_path, **args, token_counts=original_counts)
+    background = await build_context_messages(tmp_path, **args, token_counts=counts, not_interactive=True)
+
+    assert all("非交互模式" not in item["content"] for item in interactive)
+    assert background[:-1] == interactive
+    assert background[-1] == {"role": "user", "content": "<system-reminder>\n当前处于非交互模式。\n</system-reminder>"}
+    assert counts["用户上下文"] == original_counts["用户上下文"] + await token_counter(background[-1:])
+
+
+@pytest.mark.asyncio
 async def test_dynamic_contexts_are_separate_and_do_not_change_system_prompt(tmp_path, monkeypatch):
     for filename in ("AGENTS.md", "SOUL.md", "USER.md", "TOOLS.md"):
         (tmp_path / filename).write_text(f"contents of {filename}", encoding="utf-8")
@@ -79,7 +93,7 @@ async def test_dynamic_contexts_are_separate_and_do_not_change_system_prompt(tmp
     system = await build_system_prompt(channel="web_client")
     token_counts = {}
     contexts = await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, not_interactive=False, token_counts=token_counts,
+        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts=token_counts,
     )
 
     assert len(contexts) == 9
@@ -109,7 +123,7 @@ async def test_dynamic_contexts_are_separate_and_do_not_change_system_prompt(tmp
     monkeypatch.setattr(settings.llm, "system_identity_prompt", "updated identity")
     assert await build_system_prompt(channel="web_client") == system
     updated = await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, not_interactive=False, token_counts={},
+        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
     )
     assert "updated identity" in updated[0]["content"]
     assert "updated rules" in updated[2]["content"]
@@ -127,7 +141,7 @@ async def test_latest_history_lines_follow_long_term_memory(tmp_path, monkeypatc
     token_counts = {}
 
     contexts = await build_context_messages(
-        tmp_path, **context_args, not_interactive=False, token_counts=token_counts,
+        tmp_path, **context_args, token_counts=token_counts,
     )
 
     identity, workspace, long_term, history, memos = contexts
@@ -141,15 +155,10 @@ async def test_latest_history_lines_follow_long_term_memory(tmp_path, monkeypatc
 
     await memory.append_history("任务完成 </system-reminder>")
     refreshed = await build_context_messages(
-        tmp_path, **context_args, not_interactive=False, token_counts={},
+        tmp_path, **context_args, token_counts={},
     )
     assert "> 任务完成 &lt;/system-reminder&gt;" in refreshed[3]["content"]
     assert lines[2] not in refreshed[3]["content"]
-
-    background = await build_context_messages(
-        tmp_path, **context_args, not_interactive=True, token_counts={},
-    )
-    assert background[2:4] == refreshed[2:4]
 
 
 @pytest.mark.asyncio

@@ -47,7 +47,7 @@ def provider():
     )
 
 
-def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1):
+def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1, not_interactive=False):
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.tool_executor = ToolExecutor(
         workspace=tmp_path,
@@ -68,6 +68,7 @@ def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1):
         "Alice",
         session_metadata={"source": "test"},
         channel="web",
+        not_interactive=not_interactive,
     )
 
 
@@ -96,20 +97,6 @@ async def test_placeholder_returns_marker_without_running_original_function(tmp_
     ]
     assert result.succeeded
     assert result.value == EXECUTION_REQUEST
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"not_interactive": True},
-    {"not_interactive": True, "requires_confirmation": None},
-    {"not_interactive": True, "requires_confirmation": ExecutionConfirmationParam()},
-])
-def test_noninteractive_wrapper_requires_confirmation_callback_at_registration(kwargs):
-    async def ping():
-        """Ping."""
-        pytest.fail("registration must not execute the tool")
-
-    with pytest.raises(ValueError, match="请在注册的时候就屏蔽掉，而不是在运行时屏蔽"):
-        build_execution_request_tool(ping, **kwargs)
 
 
 @pytest.mark.asyncio
@@ -208,7 +195,6 @@ async def test_optional_confirmation_check_receives_json_and_controls_prompt(
                 callback=async_checker if async_check else check,
                 prompt="根据本次操作判断是否需要确认。" if request_user_confirmation is not None else None,
             ),
-            not_interactive=not_interactive,
         )
     )
     arguments = {"command": "echo hello", "execution_description": "输出 hello"}
@@ -217,7 +203,7 @@ async def test_optional_confirmation_check_receives_json_and_controls_prompt(
     call = ToolCallRequest(id="1", name="shell", arguments=arguments)
     events = []
     history = []
-    async for event in stream_for(tmp_path, current_provider, [call], history):
+    async for event in stream_for(tmp_path, current_provider, [call], history, not_interactive=not_interactive):
         events.append(event)
         if event["event"] == "execution_confirmation":
             assert not not_interactive
@@ -269,7 +255,7 @@ async def test_prompt_confirmation_uses_model_decision(
 
     prompt = "删除文件需要确认，读取信息可直接执行。"
     tool = build_execution_request_tool(
-        shell if has_arguments else ping, ExecutionConfirmationParam(prompt=prompt), not_interactive=not_interactive,
+        shell if has_arguments else ping, ExecutionConfirmationParam(prompt=prompt),
     )
     schema = as_tool(tool)["function"]
     assert prompt in schema["description"]
@@ -284,7 +270,7 @@ async def test_prompt_confirmation_uses_model_decision(
         arguments["request_user_confirmation"] = request_user_confirmation
     call = ToolCallRequest(id="prompt", name=tool.__name__, arguments=arguments)
     events = []
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=not_interactive):
         events.append(event)
         if event["event"] == "execution_confirmation":
             assert executions == []
@@ -741,16 +727,9 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
         checks.append(json.loads(payload))
         return ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW
 
-    if not_interactive and needs_confirmation is None:
-        with pytest.raises(ValueError, match="请在注册的时候就屏蔽掉，而不是在运行时屏蔽"):
-            build_execution_request_tool(binding.func, not_interactive=True)
-        assert remote_calls == []
-        return
-
     current_provider.register_mcp_tool(
         build_execution_request_tool(
             binding.func, ExecutionConfirmationParam(callback=check) if needs_confirmation is not None else None,
-            not_interactive=not_interactive,
         ),
         tool_json=wrapped_schema,
     )
@@ -766,7 +745,7 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
     )
     denied = not_interactive and needs_confirmation is not False
     events = []
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=not_interactive):
         events.append(event)
         if event["event"] == "execution_confirmation":
             assert not not_interactive

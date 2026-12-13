@@ -86,9 +86,8 @@ async def test_runner_initializes_dependencies_once_and_yields_events(
     create_templates.assert_awaited_once_with(runner.workspace)
     register_tools.assert_awaited_once()
     assert set(register_tools.await_args.kwargs) == {
-        "user_id", "provider", "workspace", "config", "not_interactive", "channel", "user_organization",
+        "user_id", "provider", "workspace", "config", "channel", "user_organization",
     }
-    assert register_tools.await_args.kwargs["not_interactive"] is False
     assert register_tools.await_args.kwargs["channel"] == "test"
     assert len(FakeAgentLoop.instances) == 1
     assert FakeAgentLoop.instances[0].messages == [message]
@@ -175,7 +174,7 @@ async def test_runner_can_run_without_interaction(tmp_path: Path, runner_depende
 
     assert FakeAgentLoop.instances[0].not_interactive_values == [True]
     _, register_tools = runner_dependencies
-    assert register_tools.await_args.kwargs["not_interactive"] is True
+    assert "not_interactive" not in register_tools.await_args.kwargs
     assert register_tools.await_args.kwargs["channel"] == "crm"
     assert FakeAgentLoop.instances[0].kwargs["channel"] == "crm"
 

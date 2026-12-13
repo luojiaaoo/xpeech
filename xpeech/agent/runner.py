@@ -75,7 +75,6 @@ class AgentRunner:
             provider=provider,
             workspace=self.workspace,
             config=self.config.tool,
-            not_interactive=self.not_interactive,
             channel=self.channel,
             user_organization=self.user_organization,
         )

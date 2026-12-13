@@ -20,18 +20,14 @@ def register_tool(
     *,
     background: bool = False,
     requires_confirmation: ExecutionConfirmationParam | None = None,
-    not_interactive: bool = False,
     mcp_schema: dict[str, Any] | None = None,
     defer_loading: bool = False,
 ) -> None:
     """默认直接注册。background=True 时，模型可在每次调用时通过 yield_time_ms 指定等待时间。
 
-    传入空的 ExecutionConfirmationParam() 表示每次都询问，非交互会话跳过这类工具。
+    传入空的 ExecutionConfirmationParam() 表示每次调用都需要用户确认。
     提供 mcp_schema 时同步扩展远端工具定义，保留原始名称和延迟加载设置。
     """
-    if not_interactive and requires_confirmation is not None and requires_confirmation.always_confirm:
-        return
-
     tool = function
     if background and mcp_schema is not None:
         # 远端已声明的 yield_time_ms 属于业务参数，不能被等待包装器截获。
@@ -46,7 +42,7 @@ def register_tool(
 
     # 确认始终在最外层，获准后才能创建后台任务。
     if requires_confirmation is not None:
-        tool = build_execution_request_tool(tool, requires_confirmation, not_interactive=not_interactive)
+        tool = build_execution_request_tool(tool, requires_confirmation)
         if mcp_schema is not None:
             tool.mcp_original_name = function.mcp_original_name
             mcp_schema = execution_request_schema(mcp_schema, requires_confirmation=requires_confirmation)

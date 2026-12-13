@@ -123,6 +123,7 @@ class AgentLoop:
         session_metadata: dict[str, str] | None = None,
         turn_messages: list[dict[str, Any]] | None = None,
         tool_tasks: ToolTasks | None = None,
+        not_interactive: bool = False,
     ):
         """执行模型发起的工具调用，并逐步产生工具相关事件。"""
         logger.info(
@@ -206,6 +207,7 @@ class AgentLoop:
             response.tool_calls,
             tool_call_funcs=response.tool_call_funcs,
             tool_tasks=tool_tasks,
+            not_interactive=not_interactive,
             loop_count=loop_count,
             session_metadata=session_metadata,
             user_id=user_id,
@@ -484,6 +486,7 @@ class AgentLoop:
                         channel=message.channel,
                         turn_messages=turn_messages,
                         tool_tasks=tool_tasks,
+                        not_interactive=not_interactive,
                     )) as tool_events:
                         async for i in tool_events:
                             yield i

@@ -79,7 +79,7 @@ async def build_context_messages(
     user_id: str,
     channel: str,
     user_organization: str | None,
-    not_interactive: bool,
+    not_interactive: bool = False,
     token_counts: dict[str, int],
 ) -> list[dict[str, Any]]:
     """组装动态上下文时同步统计各块占用；空内容不产生消息或统计项。"""
@@ -105,6 +105,7 @@ async def build_context_messages(
     await add("用户上下文", await memory.get_self_improvement_context())
     await add("技能", await SkillsLoader(
         workspace, user_id=user_id, channel=channel, user_organization=user_organization,
-        not_interactive=not_interactive,
     ).build_skills_prompt())
+    if not_interactive:
+        await add("用户上下文", "当前处于非交互模式。")
     return messages

@@ -31,6 +31,7 @@ from xpeech.agent.tools.interactions import ExecutionRequest
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
+from xpeech.utils.helper import ensure_async
 
 
 QUESTION_FORM = QuestionForm.model_validate({"questions": [{
@@ -81,6 +82,36 @@ def turn(monkeypatch, tmp_path):
 async def saved_turn(agent, message):
     agent.history.save.assert_awaited_once()
     return await agent.history.load(message.user_id, message.session_id, channel=message.channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirmation", [False, True])
+async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, confirmation):
+    agent, message = turn
+
+    async def restricted():
+        pytest.fail("unconfirmed tool must not start")
+
+    if confirmation:
+        tool = build_execution_request_tool(build_yield_tool(restricted))
+        arguments = {"execution_description": "测试", "yield_time_ms": 0}
+    else:
+        tool = ask_user_question
+        arguments = QUESTION_FORM.model_dump(by_alias=True)
+    agent.chat.side_effect = [
+        response(("tool_calls", ToolCallChunk(
+            index=0, id="request", name=tool.__name__, arguments=json.dumps(arguments),
+        )), tool_call_funcs={tool.__name__: ensure_async(tool)}),
+        response(("content", "done")),
+    ]
+
+    async with asyncio.timeout(3):
+        events = [event async for event in agent.run(message, not_interactive=True)]
+    assert not any(event["event"] in {"question", "execution_confirmation"} for event in events)
+    assert (message.user_id, message.session_id) not in agent.PENDING_ANSWERS
+    [result] = [json.loads(event["context"]) for event in events if event["event"] == "tool_call_result"]
+    assert not result["success"] and "非交互模式" in result["result"]
+    assert agent.chat.await_count == 2
 
 
 @pytest.mark.asyncio

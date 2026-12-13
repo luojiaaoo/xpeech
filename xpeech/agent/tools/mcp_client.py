@@ -1018,7 +1018,6 @@ def _persistent_registration_key(registration: MCPServerRegistration) -> tuple[A
         loader.channel if loader is not None else None,
         loader.user_id if loader is not None else None,
         loader.user_organization if loader is not None else None,
-        loader.not_interactive if loader is not None else False,
     )
 
 
@@ -1218,7 +1217,6 @@ def register_mcp_bindings(
     provider: Any,
     execution_request_tools: list[str],
     execution_request_tool_prompts: Mapping[str, str] | None,
-    not_interactive: bool,
 ) -> None:
     if not task.done() or task.cancelled():
         return
@@ -1247,7 +1245,6 @@ def register_mcp_bindings(
             binding.func,
             background=True,
             requires_confirmation=confirmation_for(binding.func.mcp_original_name),
-            not_interactive=not_interactive,
             mcp_schema=binding.schema,
             defer_loading=registration.defer_loading,
         )

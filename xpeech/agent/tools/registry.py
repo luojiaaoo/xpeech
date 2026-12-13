@@ -36,16 +36,14 @@ async def register_tools(
     provider: Any,
     workspace: Path,
     config: ToolConfig,
-    not_interactive: bool = False,
     channel: str,
     user_organization: str | None = None,
 ) -> None:
     """向模型提供方注册内置工具及配置中的 MCP 工具。"""
     workspace = workspace.resolve()
-    register = partial(register_tool, provider, not_interactive=not_interactive)
+    register = partial(register_tool, provider)
     skills_loader = SkillsLoader(
         workspace, user_id=user_id, channel=channel, user_organization=user_organization,
-        not_interactive=not_interactive,
     )
 
     # 文本文件工具始终注册；图片和视频读取取决于模型能力。
@@ -93,9 +91,7 @@ async def register_tools(
     # fragment 是空操作；由工具描述要求模型只在用户明确请求时调用。
     register(fragment)
 
-    # 后台执行无法等待用户回答，但仍可读取当前用户的会话历史。
-    if not not_interactive:
-        register(ask_user_question)
+    register(ask_user_question)
     for tool in build_session_tools(
         user_id=user_id,
         history_path=settings.path.session_history_path,
@@ -103,8 +99,8 @@ async def register_tools(
     ):
         register(tool)
 
-    # 定时任务工具只开放给飞书交互会话。
-    if channel == "feishu" and not not_interactive:
+    # 定时任务工具只开放给飞书通道。
+    if channel == "feishu":
         for tool in (feishu_schedule_cron, feishu_schedule_once, feishu_schedule_list, feishu_schedule_cancel):
             register(tool)
 
@@ -137,7 +133,6 @@ async def register_tools(
             provider=provider,
             execution_request_tools=server_config.execution_request_tools,
             execution_request_tool_prompts=server_config.execution_request_tool_prompts,
-            not_interactive=not_interactive,
         )
         if task.done():
             register_bindings(task)

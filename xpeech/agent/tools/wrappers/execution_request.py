@@ -26,13 +26,6 @@ _TITLE = "根据本次操作生成简短的确认卡片标题。"
 _REQUEST_USER_CONFIRMATION_DESCRIPTION = "根据工具说明中的判断规则决定是否需要用户确认；需要时为 true，否则为 false，默认 false。"
 
 
-def _confirmation_prompt(prompt: str) -> str:
-    return (
-        f"请根据以下规则判断本次调用是否需要用户确认，并设置 {REQUEST_USER_CONFIRMATION}：\n"
-        f"{prompt}\n{_REQUEST_USER_CONFIRMATION_DESCRIPTION}"
-    )
-
-
 class ExecutionDecision(StrEnum):
     """工具执行检查的结果。"""
 
@@ -48,16 +41,25 @@ class ExecutionConfirmationParam:
     callback: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None
     prompt: str | None = None
 
-    @property
-    def always_confirm(self) -> bool:
-        return self.callback is None and self.prompt is None
+
+def _tool_description(description: str, confirmation: ExecutionConfirmationParam) -> str:
+    """内置工具和 MCP 工具共用相同的确认说明。"""
+    parts = [description, _DESCRIPTION]
+    if confirmation.prompt is not None:
+        parts.append(
+            f"请根据以下规则判断本次调用是否需要用户确认，并设置 {REQUEST_USER_CONFIRMATION}：\n"
+            f"{confirmation.prompt}\n{_REQUEST_USER_CONFIRMATION_DESCRIPTION}"
+        )
+    if confirmation.callback is None and confirmation.prompt is None:
+        parts.append("此工具每次调用都需要用户确认，非交互模式下不可用。")
+    else:
+        parts.append("非交互模式下只能执行无需用户确认的操作。不要为了执行操作而绕过确认规则。")
+    return "\n\n".join(parts).strip()
 
 
 def build_execution_request_tool(
     function: Callable,
     requires_confirmation: ExecutionConfirmationParam | None = None,
-    *,
-    not_interactive: bool = False,
 ) -> Callable:
     """创建同名工具，默认返回标记，交由 Agent 询问用户后执行。
 
@@ -66,13 +68,8 @@ def build_execution_request_tool(
     requires_confirmation.prompt 注入模型判断提示词，并增加 request_user_confirmation: bool = False 参数。
     回调返回 CONFIRM 或模型要求确认时询问用户；回调返回 DENY 时始终拒绝，不询问用户。
     回调异常或返回其他类型时按工具错误处理，不执行原函数。两种规则均未提供时每次询问。
-    not_interactive=True 时必须提供至少一种规则，否则应在注册时过滤；需要确认的调用直接拒绝。
     """
     confirmation = requires_confirmation or ExecutionConfirmationParam()
-    if not_interactive and confirmation.always_confirm:
-        raise ValueError(
-            "not_interactive=True 时必须提供 requires_confirmation；请在注册的时候就屏蔽掉，而不是在运行时屏蔽"
-        )
     model_info = get_tool_model_cls(function)
     for name in EXECUTION_PARAMETERS:
         if name in model_info.model_cls.model_fields:
@@ -105,8 +102,6 @@ def build_execution_request_tool(
         if decision is ExecutionDecision.CONFIRM or (
             confirmation.prompt is not None and args.request_user_confirmation
         ):
-            if not_interactive:
-                raise PermissionError("非交互模式下无法获取用户确认，拒绝执行该工具。")
             return EXECUTION_REQUEST
         arguments = args.model_dump(exclude=EXECUTION_PARAMETERS, exclude_unset=True)
         original_args = (model_info.model_cls(**arguments),) if model_info.has_pydantic_param else ()
@@ -114,9 +109,7 @@ def build_execution_request_tool(
 
     execution_request.__name__ = function.__name__
     execution_request.__annotations__ = {"args": model_cls, "return": Any}
-    execution_request.__doc__ = f"{function.__doc__ or function.__name__}\n\n{_DESCRIPTION}"
-    if confirmation.prompt is not None:
-        execution_request.__doc__ += f"\n\n{_confirmation_prompt(confirmation.prompt)}"
+    execution_request.__doc__ = _tool_description(function.__doc__ or function.__name__, confirmation)
     execution_request.execution_function = execution_function
     return execution_request
 
@@ -146,12 +139,12 @@ def execution_request_schema(
         "pattern": r"\S",
     }
     parameters.setdefault("required", []).append(EXECUTION_DESCRIPTION)
-    function["description"] = f"{function.get('description', '')}\n\n{_DESCRIPTION}".strip()
-    if requires_confirmation is not None and requires_confirmation.prompt is not None:
+    confirmation = requires_confirmation or ExecutionConfirmationParam()
+    function["description"] = _tool_description(function.get("description") or "", confirmation)
+    if confirmation.prompt is not None:
         properties[REQUEST_USER_CONFIRMATION] = {
             "type": "boolean",
             "description": _REQUEST_USER_CONFIRMATION_DESCRIPTION,
             "default": False,
         }
-        function["description"] += f"\n\n{_confirmation_prompt(requires_confirmation.prompt)}"
     return schema
