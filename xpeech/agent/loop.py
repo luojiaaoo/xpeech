@@ -40,8 +40,8 @@ from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
 from .tool_executor import ToolExecutor
 from .tools.postprocess import (
-    BlockingPostProcessRequest,
     ExecutionRequest,
+    InteractivePostProcessRequest,
     PostProcessRequest,
     QuestionRequest,
     SendFileRequest,
@@ -280,7 +280,7 @@ class AgentLoop:
         async def process(execution: ToolExecutionResult) -> None:
             started_at = execution.started_at
             confirmation_seconds = None
-            if isinstance(execution.value, BlockingPostProcessRequest):
+            if isinstance(execution.value, InteractivePostProcessRequest):
                 execution, confirmation_seconds = await interact(execution)
 
             background_task_id = None
@@ -331,7 +331,7 @@ class AgentLoop:
                     if isinstance(execution.value, YieldRequest):
                         # 执行器已移交任务，处理协程启动前若关闭事件流也要负责取消。
                         unclaimed.add(execution.value.task)
-                    if isinstance(execution.value, (BlockingPostProcessRequest, YieldRequest, WaitRequest)):
+                    if isinstance(execution.value, (InteractivePostProcessRequest, YieldRequest, WaitRequest)):
                         schedule(process(execution))
                     else:
                         events.put_nowait((execution, False))
