@@ -42,6 +42,7 @@ from .tool_executor import ToolExecutor
 from .tools.postprocess import (
     ExecutionRequest,
     InteractivePostProcessRequest,
+    NonInteractivePostProcessRequest,
     PostProcessRequest,
     QuestionRequest,
     SendFileRequest,
@@ -210,15 +211,25 @@ class AgentLoop:
                     }
                 )
 
-        # 只有等待答复需要串行。工具执行和后台登记均不占用会话的答复位置。
+        # 从下方的 schedule(collect()) 开始读：collect 收集同批工具的返回值，
+        # 普通结果和文件发送请求直接入队，需要交互或后台处理的交给独立协程。
+        # 这样即使工具 A 在等用户答复，主循环也能先发出工具 B 的结果。
+
+        # /answer 按 (user_id, session_id) 查找唯一的待答请求，同批提问和确认必须排队。
         interaction_lock = asyncio.Lock()
+        # 主循环按入队顺序处理三种消息：
+        # dict 是要发给用户的提问或确认，元组是 (工具结果, 是否经用户确认后执行)，
+        # Task 表示一个收集或处理结果的协程已经结束。
         events = asyncio.Queue[dict[str, str] | tuple[ToolExecutionResult, bool] | asyncio.Task[None]]()
         workers: set[asyncio.Task[None]] = set()
+        # 暂存执行器已移交、但处理协程还没来得及接手的工具任务。
         unclaimed: set[asyncio.Task[ToolExecutionResult]] = set()
 
         def schedule(coro: Coroutine[Any, Any, None]) -> None:
             worker = asyncio.create_task(coro)
             workers.add(worker)
+            # 完成通知排在该协程的结果之后。主循环收到通知才移除 worker，
+            # 避免最后一个协程结束时，队列里还有结果没发出去。
             worker.add_done_callback(events.put_nowait)
 
         async def interact(execution: ToolExecutionResult) -> tuple[ToolExecutionResult, float | None]:
@@ -236,6 +247,7 @@ class AgentLoop:
 
                 session_key = (user_id, session_id)
                 pending = PendingAnswer(event=asyncio.Event())
+                # 先登记再发送，确保用户立即回复时，/answer 也能找到并唤醒这里的等待者。
                 self.PENDING_ANSWERS[session_key] = pending
                 start = time.perf_counter()
                 try:
@@ -249,6 +261,7 @@ class AgentLoop:
                     self.PENDING_ANSWERS.pop(session_key, None)
                 elapsed = time.perf_counter() - start
 
+            # 普通提问直接把答复作为工具结果。只有用户确认执行时，才返回等待秒数供后续累加。
             if confirmation is None:
                 return replace(
                     execution, value=answer if answer is not None else "User timeout answering the question",
@@ -263,6 +276,7 @@ class AgentLoop:
                     error = "执行确认回复格式异常，工具未执行。"
                 return replace(execution, value=error, succeeded=False, duration_seconds=elapsed), None
 
+            # 此时已释放交互锁，执行工具期间可以继续询问下一个问题。
             executed = await self.tool_executor.execute_function(
                 tool_call,
                 response.tool_call_funcs[tool_call.name].execution_function,
@@ -278,14 +292,9 @@ class AgentLoop:
                 raise TypeError(f"确认执行后不允许返回 {type(executed.value).__name__} (tool={tool_call.name})")
             return executed, elapsed
 
-        async def process(execution: ToolExecutionResult) -> None:
-            started_at = execution.started_at
-            confirmation_seconds = None
-            if isinstance(execution.value, InteractivePostProcessRequest):
-                execution, confirmation_seconds = await interact(execution)
-
-            background_task_id = None
+        async def process_background(execution: ToolExecutionResult) -> ToolExecutionResult:
             if isinstance(execution.value, YieldRequest):
+                # 首次等待已结束，原工具仍在运行。登记成功后由后台保存最终结果。
                 task = execution.value.task
                 unclaimed.discard(task)
                 try:
@@ -293,10 +302,9 @@ class AgentLoop:
                 except OSError:
                     # 登记失败时只等待这次调用，不阻塞同批其他结果。
                     logger.exception("Cannot create background task file, waiting for tool to finish")
-                    execution = await task
-                    if confirmation_seconds is not None and isinstance(execution.value, PostProcessRequest):
-                        raise TypeError(f"确认执行后不允许返回 {type(execution.value).__name__} (tool={execution.call.name})")
+                    return await task
             elif isinstance(execution.value, WaitRequest):
+                # wait_tool 只查询已有任务。等待结束时若仍在运行，沿用原任务 ID。
                 args = execution.value.args
                 execution = await self.tool_executor.run_tool_call(
                     execution.call,
@@ -304,18 +312,31 @@ class AgentLoop:
                     not_interactive=not_interactive,
                     loop_count=loop_count,
                 )
-                if isinstance(execution.value, RunningTask):
-                    background_task_id = args.task_id
+                if not isinstance(execution.value, RunningTask):
+                    return execution
+                background_task_id = args.task_id
+            else:
+                raise TypeError(f"未处理的工具请求类型: {type(execution.value).__name__} (tool={execution.call.name})")
 
-            if background_task_id is not None:
-                execution = replace(
-                    execution, value=running_receipt(background_task_id), background_task_id=background_task_id,
-                )
+            return replace(execution, value=running_receipt(background_task_id), background_task_id=background_task_id)
+
+        async def process_interactive(execution: ToolExecutionResult) -> None:
+            started_at = execution.started_at
+            execution, confirmation_seconds = await interact(execution)
+            # 确认后执行的工具也可能转入后台。登记失败时要检查原工具的最终返回值。
+            if isinstance(execution.value, YieldRequest):
+                execution = await process_background(execution)
+                if isinstance(execution.value, PostProcessRequest):
+                    raise TypeError(f"确认执行后不允许返回 {type(execution.value).__name__} (tool={execution.call.name})")
             if confirmation_seconds is not None:
                 execution = replace(
                     execution, started_at=started_at, duration_seconds=confirmation_seconds + execution.duration_seconds,
                 )
             events.put_nowait((execution, confirmation_seconds is not None))
+
+        async def process_noninteractive(execution: ToolExecutionResult) -> None:
+            execution = await process_background(execution)
+            events.put_nowait((execution, False))
 
         async def collect() -> None:
             async with aclosing(self.tool_executor.execute(
@@ -331,13 +352,23 @@ class AgentLoop:
                 session_id=session_id,
             )) as executions:
                 async for execution in executions:
-                    if isinstance(execution.value, YieldRequest):
-                        # 执行器已移交任务，处理协程启动前若关闭事件流也要负责取消。
-                        unclaimed.add(execution.value.task)
-                    if isinstance(execution.value, (InteractivePostProcessRequest, YieldRequest, WaitRequest)):
-                        schedule(process(execution))
-                    else:
+                    request = execution.value
+                    if not isinstance(request, PostProcessRequest):
                         events.put_nowait((execution, False))
+                        continue
+
+                    if isinstance(request, InteractivePostProcessRequest):
+                        schedule(process_interactive(execution))
+                    elif isinstance(request, NonInteractivePostProcessRequest):
+                        # 发送文件只需主循环写历史并推送事件，无需启动协程。
+                        if isinstance(request, SendFileRequest):
+                            events.put_nowait((execution, False))
+                            continue
+                        if isinstance(request, YieldRequest):
+                            unclaimed.add(request.task)
+                        schedule(process_noninteractive(execution))
+                    else:
+                        raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={execution.call.name})")
 
         schedule(collect())
         try:
@@ -345,6 +376,7 @@ class AgentLoop:
                 item = await events.get()
                 if isinstance(item, asyncio.Task):
                     workers.remove(item)
+                    # 任务已经结束，直接取结果，让协程中的异常在主循环中抛出。
                     item.result()
                     continue
                 if isinstance(item, dict):
@@ -384,6 +416,8 @@ class AgentLoop:
                     tool_call_result["background_task_id"] = background_task_id
                 yield {"event": "tool_call_result", "context": json.dumps(tool_call_result)}
         finally:
+            # 事件流提前关闭时，取消收集和处理协程，再清理尚未接手的工具任务。
+            # 已成功登记的后台任务继续运行，结果可通过 wait_tool 查询。
             for worker in workers:
                 worker.cancel()
             with anyio.CancelScope(shield=True):

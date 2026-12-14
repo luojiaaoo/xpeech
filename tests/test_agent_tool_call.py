@@ -7,8 +7,38 @@ import pytest
 
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools.postprocess import SendFileRequest
+from xpeech.agent.tools.postprocess import (
+    InteractivePostProcessRequest,
+    NonInteractivePostProcessRequest,
+    PostProcessRequest,
+    SendFileRequest,
+)
 from xpeech.provider.schema import ToolCallRequest
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("request_type", [
+    PostProcessRequest, InteractivePostProcessRequest, NonInteractivePostProcessRequest,
+])
+async def test_unhandled_postprocess_requests_raise_before_recording_result(tmp_path, request_type):
+    async def unknown_tool():
+        return request_type()
+
+    agent_loop = AgentLoop.__new__(AgentLoop)
+    agent_loop.tool_executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
+    response = SimpleNamespace(
+        tool_calls=[ToolCallRequest(id="call", name="unknown_tool", arguments={})],
+        content="",
+        tool_call_funcs={"unknown_tool": unknown_tool},
+    )
+    history = []
+    events = agent_loop.tool_call(
+        response, history, 0, "user", "session", "Alice", channel="test", not_interactive=False,
+    )
+    assert (await anext(events))["event"] == "tool_call"
+    with pytest.raises(TypeError, match=rf"未处理的工具请求类型: {request_type.__name__} .*unknown_tool"):
+        await anext(events)
+    assert [message["role"] for message in history] == ["assistant"]
 
 
 @pytest.mark.asyncio
