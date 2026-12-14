@@ -129,7 +129,8 @@ class AgentLoop:
         channel: str,
         session_metadata: dict[str, str] | None = None,
         turn_messages: list[dict[str, Any]] | None = None,
-        not_interactive: bool = False,
+        *,
+        not_interactive: bool,
     ):
         """执行模型发起的工具调用，并逐步产生工具相关事件。"""
         logger.info(
@@ -300,6 +301,7 @@ class AgentLoop:
                 execution = await self.tool_executor.run_tool_call(
                     execution.call,
                     lambda: wait_for_task(args, user_id=user_id, session_id=session_id),
+                    not_interactive=not_interactive,
                     loop_count=loop_count,
                 )
                 if isinstance(execution.value, RunningTask):
@@ -319,6 +321,7 @@ class AgentLoop:
             async with aclosing(self.tool_executor.execute(
                 response.tool_calls,
                 tool_call_funcs=response.tool_call_funcs,
+                allow_background=True,
                 not_interactive=not_interactive,
                 loop_count=loop_count,
                 session_metadata=session_metadata,
@@ -403,7 +406,7 @@ class AgentLoop:
         self,
         message: InboundMessage,
         *,
-        not_interactive: bool = False,
+        not_interactive: bool,
         inbox: SessionInbox | None = None,
     ):
         """运行 Agent 循环，在下一次模型调用前注入追加消息。"""

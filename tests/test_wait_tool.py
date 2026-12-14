@@ -65,6 +65,7 @@ async def invoke(executor, func, call_id="call", session="session", **args):
     events = [
         event async for event in loop.tool_call(
             response, [], 0, "user", session, "Alice", channel="test",
+            not_interactive=False,
         )
     ]
     [result] = [json.loads(event["context"]) for event in events if event["event"] == "tool_call_result"]
@@ -380,7 +381,10 @@ async def test_executor_only_yields_when_first_wait_expires(tmp_path):
         ToolCallRequest(id=query, name="lookup", arguments={"query": query, "yield_time_seconds": 1})
         for query in ("fast", "slow")
     ]
-    async for result in executor.execute(calls_to_run, tool_call_funcs={"lookup": wrapped}, user_id="user", session_id="session"):
+    async for result in executor.execute(
+        calls_to_run, tool_call_funcs={"lookup": wrapped}, allow_background=True,
+        not_interactive=False,
+    ):
         if result.call.id == "fast":
             assert result.succeeded and result.value == "fast"
         else:
@@ -396,6 +400,42 @@ async def test_executor_only_yields_when_first_wait_expires(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_batch_requires_explicit_background_opt_in_even_with_session(tmp_path):
+    async def lookup():
+        await asyncio.sleep(1.1)
+        return "done"
+
+    executor = ToolExecutor(tmp_path, 1000)
+    wrapped = wrap_tool(lookup, background=True)
+    call = ToolCallRequest(id="1", name="lookup", arguments={"yield_time_seconds": 1})
+    [result] = [item async for item in executor.execute(
+        [call], tool_call_funcs={"lookup": wrapped}, user_id="user", session_id="session",
+        not_interactive=False, allow_background=False,
+    )]
+    assert result.succeeded and result.value == "done"
+
+
+@pytest.mark.asyncio
+async def test_confirmed_function_can_yield_without_session_ids(tmp_path):
+    release = asyncio.Event()
+
+    async def lookup():
+        await release.wait()
+        return "done"
+
+    executor = ToolExecutor(tmp_path, 1000)
+    wrapped = wrap_tool(lookup, background=True)
+    call = ToolCallRequest(id="1", name="lookup", arguments={"yield_time_seconds": 1})
+    try:
+        async with asyncio.timeout(3):
+            result = await executor.execute_function(call, wrapped, call.arguments, channel="test")
+            assert isinstance(result.value, YieldRequest)
+    finally:
+        release.set()
+    assert (await result.value.task).value == "done"
+
+
+@pytest.mark.asyncio
 async def test_direct_execution_without_session_waits_for_original_result(tmp_path):
     async def lookup():
         await asyncio.sleep(0)
@@ -404,6 +444,7 @@ async def test_direct_execution_without_session_waits_for_original_result(tmp_pa
     result = await ToolExecutor(tmp_path, 1000).execute_one(
         ToolCallRequest(id="1", name="lookup", arguments={"yield_time_seconds": 1}),
         tool_call_funcs={"lookup": wrap_tool(lookup, background=True)},
+        not_interactive=False,
     )
     assert result.succeeded and result.value == "done"
 
@@ -418,6 +459,7 @@ async def test_executor_passes_through_yield_request_unchanged(tmp_path):
     result = await ToolExecutor(tmp_path, 1000).execute_one(
         ToolCallRequest(id="1", name="passthrough", arguments={}),
         tool_call_funcs={"passthrough": passthrough}, user_id="user", session_id="session",
+        not_interactive=False,
     )
     assert result.value is request
     assert await result.value.task == "found"
@@ -434,11 +476,15 @@ async def test_closing_another_batch_preserves_pending_handoff(tmp_path):
 
     first = executor.execute(
         [ToolCallRequest(id="1", name="slow", arguments={"yield_time_seconds": 1})],
-        tool_call_funcs={"slow": wrap_tool(slow, background=True)}, user_id="user", session_id="session",
+        tool_call_funcs={"slow": wrap_tool(slow, background=True)}, allow_background=True,
+        not_interactive=False,
     )
     try:
         pending = (await anext(first)).value
-        assert [item async for item in executor.execute([], tool_call_funcs={}, user_id="user", session_id="session")] == []
+        assert [item async for item in executor.execute(
+            [], tool_call_funcs={}, allow_background=True,
+            not_interactive=False,
+        )] == []
         task_id = await background.save_background_task("user", "session", pending.task)
     finally:
         await first.aclose()
@@ -464,6 +510,7 @@ async def test_initial_waits_run_concurrently(tmp_path):
         results = [
             json.loads(event["context"]) async for event in agent.tool_call(
                 response, [], 0, "user", "session", "Alice", channel="test",
+                not_interactive=False,
             ) if event["event"] == "tool_call_result"
         ]
     assert {r["tool_call_id"]: r["result"] for r in results} == {"a": "a", "b": "b"}
@@ -489,7 +536,8 @@ async def test_close_batch_cancels_work_before_handoff(tmp_path, yield_time_seco
             ToolCallRequest(id="1", name="fast", arguments={}),
             ToolCallRequest(id="2", name="slow", arguments={"yield_time_seconds": yield_time_seconds}),
         ],
-        tool_call_funcs={"fast": fast, "slow": wrap_tool(slow, background=True)}, user_id="user", session_id="session",
+        tool_call_funcs={"fast": fast, "slow": wrap_tool(slow, background=True)}, allow_background=True,
+        not_interactive=False,
     )
     async with asyncio.timeout(2):
         assert (await anext(executions)).value == "ready"
@@ -587,7 +635,10 @@ async def test_wait_requests_in_one_batch_run_concurrently(tmp_path, monkeypatch
     async with asyncio.timeout(2):
         results = [
             json.loads(event["context"])
-            async for event in agent.tool_call(response, [], 0, "user", "session", "Alice", channel="test")
+            async for event in agent.tool_call(
+                response, [], 0, "user", "session", "Alice", channel="test",
+                not_interactive=False,
+            )
             if event["event"] == "tool_call_result"
         ]
     assert {r["tool_call_id"]: r["result"] for r in results} == {i: i for i in ids}

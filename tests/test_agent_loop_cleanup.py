@@ -3,6 +3,7 @@
 import asyncio
 import json
 from copy import copy, deepcopy
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -156,7 +157,7 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
 
     agent.chat = chat
     async with asyncio.timeout(3):
-        async for event in agent.run(message, inbox=SessionInbox(message)):
+        async for event in agent.run(message, inbox=SessionInbox(message), not_interactive=False):
             if event["event"] == "execution_confirmation":
                 assert not calls
                 confirmations.append(event)
@@ -238,7 +239,10 @@ async def test_next_turn_collects_background_task_from_history(turn, stop, not_i
             assert json.loads(state.read_text())["status"] == "running"
             next_agent = copy(agent)
             next_agent.chat = follow_up
-            events = [event async for event in next_agent.run(message, inbox=SessionInbox(message))]
+            events = [event async for event in next_agent.run(
+                message, inbox=SessionInbox(message),
+                not_interactive=False,
+            )]
         [result] = [json.loads(event["context"]) for event in events if event["event"] == "tool_call_result"]
         assert result["success"] and result["result"] == "finished"
         assert calls == ["started"]
@@ -275,7 +279,7 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
         ),
         response(("content", "finished")),
     ]
-    events = agent.run(message)
+    events = agent.run(message, not_interactive=False)
     try:
         async with asyncio.timeout(4):
             assert (await anext(events))["event"] == "tool_call"
@@ -330,7 +334,7 @@ async def test_stopping_during_parallel_question_preserves_already_read_result(t
         )),
         tool_call_funcs={"ask_user_question": ensure_async(ask_user_question), "wait_tool": wait_tool},
     )
-    events = agent.run(message)
+    events = agent.run(message, not_interactive=False)
     try:
         async with asyncio.timeout(3):
             assert (await anext(events))["event"] == "tool_call"
@@ -368,7 +372,7 @@ async def test_context_reset_preserves_running_and_completed_tools(turn, command
     release.clear()
     running = await background.save_background_task(*key, asyncio.create_task(run()))
     message.content = [InputText(text=command)]
-    events = [event async for event in agent.run(message)]
+    events = [event async for event in agent.run(message, not_interactive=False)]
     assert events[0]["event"] == "command"
     release.set()
     assert await read(completed) == "finished"
@@ -386,7 +390,7 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
     monkeypatch.setattr(loop_module, "build_user_prompt", build_user_prompt)
     monkeypatch.setattr(execute, "CHAT_GUARD", SessionChatGuard())
     monkeypatch.setattr(execute, "CHAT_STREAMS", ChatStreams())
-    runner = SimpleNamespace(workspace=agent.workspace, run=agent.run)
+    runner = SimpleNamespace(workspace=agent.workspace, run=partial(agent.run, not_interactive=False))
     monkeypatch.setattr(AgentRunner, "create", AsyncMock(return_value=runner))
     app = FastAPI()
     app.state.openai_client = make_openai_sdk_client()
@@ -493,7 +497,7 @@ async def test_chat_inserts_each_queued_message_before_next_model_call(
     auth = SimpleNamespace(user_id=message.user_id, channel=message.channel)
     app.dependency_overrides[require_user_jwt] = lambda: auth
     monkeypatch.setattr(settings.path, "workspace_base_path", agent.workspace)
-    runner = AgentRunner(message.user_id, channel="test", config=settings)
+    runner = AgentRunner(message.user_id, channel="test", config=settings, not_interactive=False)
     agent.workspace = runner.workspace
     runner._agent_loop = agent
     create = AsyncMock(return_value=runner)
@@ -621,7 +625,7 @@ async def test_queued_messages_preserve_tool_context_and_json_output(turn, monke
         return response(("content", "final answer"))
 
     agent.chat = model_call
-    events = [event async for event in agent.run(message, inbox=inbox)]
+    events = [event async for event in agent.run(message, inbox=inbox, not_interactive=False)]
 
     assert calls == 4
     assert tool_contexts == [("Alice", message.session_metadata)] * 3
@@ -653,7 +657,7 @@ async def test_tool_chain_continues_until_no_tools_and_no_pending_messages(turn,
         return response(("content", f"answer {calls}"))
 
     agent.chat = model_call
-    events = [event async for event in agent.run(message, inbox=inbox)]
+    events = [event async for event in agent.run(message, inbox=inbox, not_interactive=False)]
 
     assert calls == 46
     assert (await saved_turn(agent, message))[-1] == {
@@ -700,7 +704,7 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
         ], tool_call_funcs={"lookup": lookup, "other": lookup, "sleep": lookup})
 
     agent.chat = model_call
-    _ = [event async for event in agent.run(message)]
+    _ = [event async for event in agent.run(message, not_interactive=False)]
     expected_messages = [
         {
             "role": "user",
@@ -759,7 +763,7 @@ async def test_anomaly_reminder_is_used_once_after_compression_and_excluded_from
         )), tool_call_funcs={"lookup": lookup})
 
     agent.chat = model_call
-    _ = [event async for event in agent.run(message)]
+    _ = [event async for event in agent.run(message, not_interactive=False)]
     reminder = {
         "role": "user",
         "content": ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
@@ -802,7 +806,7 @@ async def test_inbox_message_resets_repeated_tool_call_count(turn):
         )), tool_call_funcs={"lookup": lookup})
 
     agent.chat = model_call
-    _ = [event async for event in agent.run(message, inbox=inbox)]
+    _ = [event async for event in agent.run(message, inbox=inbox, not_interactive=False)]
     await saved_turn(agent, message)
     saved = agent.history.save.await_args.args[2]
     assert not any(str(msg["content"]).startswith("You have called ") for msg in saved)
@@ -862,7 +866,7 @@ async def test_errors_persist_user_input_once(turn, stage):
     else:
         agent.chat.side_effect = HTTPException(429, "limited")
     with pytest.raises(HTTPException if stage != "compression" else ValueError):
-        _ = [event async for event in agent.run(message)]
+        _ = [event async for event in agent.run(message, not_interactive=False)]
     saved = await saved_turn(agent, message)
     assert saved[0] == {"role": "user", "content": "hi"}
     agent.records.append.assert_not_awaited()
@@ -872,7 +876,7 @@ async def test_errors_persist_user_input_once(turn, stage):
 async def test_closing_at_fallback_yield_saves_the_assistant_message(turn):
     agent, message = turn
     agent.chat.return_value = response()
-    events = agent.run(message)
+    events = agent.run(message, not_interactive=False)
     fallback = await anext(events)
     assert fallback["event"] == "assistant"
     await events.aclose()
@@ -893,16 +897,16 @@ async def test_interruption_persists_existing_context(turn, exit_kind):
 
     agent.chat.return_value = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
     if exit_kind == "close":
-        events = agent.run(message)
+        events = agent.run(message, not_interactive=False)
         await anext(events)
         await events.aclose()
     elif exit_kind == "anyio":
         with anyio.CancelScope() as scope:
-            async for _event in agent.run(message):
+            async for _event in agent.run(message, not_interactive=False):
                 scope.cancel()
     else:
         async def consume():
-            return [event async for event in agent.run(message)]
+            return [event async for event in agent.run(message, not_interactive=False)]
 
         task = asyncio.create_task(consume())
         await asyncio.wait_for(reading.wait(), timeout=1)
@@ -948,7 +952,7 @@ async def test_closing_or_cancelling_interaction_clears_waiter_immediately(turn,
         tool_call_funcs={"ask": ask, "slow": slow},
     )
     key = (message.user_id, message.session_id)
-    events = agent.run(message)
+    events = agent.run(message, not_interactive=False)
     question_received = asyncio.Event()
     task = None
     other_key = (message.user_id, "018f0000-0000-7000-8000-000000000002")

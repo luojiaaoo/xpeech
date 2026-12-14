@@ -302,6 +302,7 @@ class TestToolExecutor:
                 [ToolCallRequest(id="1", name="shell", arguments={"command": "sleep 10", "timeout_ms": 500})],
                 tool_call_funcs={"shell": shell},
                 channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -330,7 +331,10 @@ class TestToolExecutor:
         call = ToolCallRequest(id="shell-status", name="shell", arguments={"command": "example"})
         result = (
             await executor.execute_function(call, shell, call.arguments, channel="web_client")
-            if confirmed else await executor.execute_one(call, tool_call_funcs={"shell": shell}, channel="web_client")
+            if confirmed else await executor.execute_one(
+                call, tool_call_funcs={"shell": shell}, channel="web_client",
+                not_interactive=False,
+            )
         )
 
         assert result.succeeded is succeeded
@@ -363,6 +367,7 @@ class TestToolExecutor:
             ).execute(
                 calls, tool_call_funcs={"echo": echo}, channel="web_client",
                 loop_count=3,
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -395,6 +400,7 @@ class TestToolExecutor:
         async with asyncio.timeout(1):
             async for result in executor.execute(
                 calls, tool_call_funcs={"slow_tool": slow_tool, "fast_tool": fast_tool}, channel="web_client",
+                not_interactive=False, allow_background=False,
             ):
                 results.append(result)
                 if result.call.id == "fast":
@@ -431,6 +437,7 @@ class TestToolExecutor:
                     ToolCallRequest(id="stuck", name="stuck_tool", arguments={}),
                     ToolCallRequest(id="fast", name="fast_tool", arguments={}),
                 ], tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool}, channel="web_client",
+                not_interactive=False, allow_background=False,
             ):
                 assert result.call.id == "fast"
                 result_received.set()
@@ -465,10 +472,14 @@ class TestToolExecutor:
         executor = ToolExecutor(
             workspace=tmp_path, max_result_chars=10_000,
         )
-        results = executor.execute([
-            ToolCallRequest(id="stuck", name="stuck_tool", arguments={}),
-            ToolCallRequest(id="fast", name="fast_tool", arguments={}),
-        ], tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool}, channel="web_client")
+        results = executor.execute(
+            [
+                ToolCallRequest(id="stuck", name="stuck_tool", arguments={}),
+                ToolCallRequest(id="fast", name="fast_tool", arguments={}),
+            ],
+            tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool}, channel="web_client",
+            not_interactive=False, allow_background=False,
+        )
         try:
             assert (await anext(results)).call.id == "fast"
         finally:
@@ -478,7 +489,10 @@ class TestToolExecutor:
     @pytest.mark.asyncio
     async def test_empty_tool_calls_end_iteration(self, tmp_path: Path):
         executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
-        assert [result async for result in executor.execute([], tool_call_funcs={}, channel="web_client")] == []
+        assert [result async for result in executor.execute(
+            [], tool_call_funcs={}, channel="web_client",
+            not_interactive=False, allow_background=False,
+        )] == []
 
     @pytest.mark.asyncio
     async def test_timed_out_tool_does_not_block_other_results(self, tmp_path: Path):
@@ -503,7 +517,10 @@ class TestToolExecutor:
                 workspace=tmp_path,
                 max_result_chars=10_000,
                 max_tool_timeout=0.02,
-            ).execute(calls, tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool}, channel="web_client")
+            ).execute(
+                calls, tool_call_funcs={"stuck_tool": stuck_tool, "fast_tool": fast_tool}, channel="web_client",
+                not_interactive=False, allow_background=False,
+            )
         ]
 
         assert cancelled.is_set()
@@ -528,6 +545,7 @@ class TestToolExecutor:
                 [ToolCallRequest(id="1", name="network_tool", arguments={})],
                 tool_call_funcs={"network_tool": network_tool},
                 channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -566,6 +584,7 @@ class TestToolExecutor:
             ).execute(
                 calls, tool_call_funcs={"echo": echo, "context": context_only, "plain": plain}, channel="web_client",
                 session_metadata=metadata,
+                not_interactive=False, allow_background=False,
             )
         ]
         assert all(result.succeeded for result in results)
@@ -596,6 +615,7 @@ class TestToolExecutor:
                 user_id="session-1",
                 sender_name="Alice",
                 channel="feishu",
+                not_interactive=False, allow_background=False,
             )
         ]
         assert result.value == "ok:session-1:Alice:feishu:test"
@@ -624,6 +644,7 @@ class TestToolExecutor:
                 ],
                 tool_call_funcs={"with_channel": with_channel, "without_channel": without_channel},
                 channel="feishu",
+                not_interactive=False, allow_background=False,
             )
         ]
         assert all(result.succeeded for result in results)
@@ -643,6 +664,7 @@ class TestToolExecutor:
         result = await executor.execute_one(
             ToolCallRequest(id="optional-channel", name="echo_channel", arguments={"text": "ok"}),
             tool_call_funcs={"echo_channel": echo_channel},
+            not_interactive=False,
             **kwargs,
         )
         assert result.succeeded
@@ -655,7 +677,7 @@ class TestToolExecutor:
         [result] = [
             result async for result in ToolExecutor(
                 workspace=tmp_path, max_result_chars=10_000
-            ).execute([call], tool_call_funcs={}, channel="web_client")
+            ).execute([call], tool_call_funcs={}, channel="web_client", not_interactive=False, allow_background=False)
         ]
 
         assert not result.succeeded
@@ -675,6 +697,7 @@ class TestToolExecutor:
                 workspace=tmp_path, max_result_chars=12
             ).execute(
                 [call], tool_call_funcs={"large_tool": large_result}, channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -700,6 +723,7 @@ class TestToolExecutor:
                 workspace=tmp_path, max_result_chars=12
             ).execute(
                 [call], tool_call_funcs={"read_file": read_file}, channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -726,6 +750,7 @@ class TestToolExecutor:
                 workspace=tmp_path, max_result_chars=8
             ).execute(
                 [call], tool_call_funcs={"multimodal": multimodal_result}, channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -745,6 +770,7 @@ class TestToolExecutor:
                 workspace=tmp_path, max_result_chars=16
             ).execute(
                 [call], tool_call_funcs={"failure": failing_tool}, channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 

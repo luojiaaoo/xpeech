@@ -161,6 +161,7 @@ def test_internal_builtin_skills_are_marked(skill_name: str):
 async def test_context_excludes_removed_ask_user_question_skill(tmp_path: Path):
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ))
 
     assert "<name>ask-user-question</name>" not in prompt

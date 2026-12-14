@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -270,7 +271,7 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
         channel=message.channel,
     )
     started_at = datetime.now(UTC)
-    events = [event async for event in agent_loop.run(message)]
+    events = [event async for event in agent_loop.run(message, not_interactive=False)]
     completed_at = datetime.now(UTC)
 
     tool_result_event = next(event for event in events if event["event"] == "tool_call_result")

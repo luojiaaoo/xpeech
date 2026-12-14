@@ -61,7 +61,7 @@ class ToolExecutor:
         tool_call: ToolCallRequest,
         *,
         tool_call_funcs: dict[str, ToolFunc],
-        not_interactive: bool = False,
+        not_interactive: bool,
         loop_count: int | None = None,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -100,10 +100,7 @@ class ToolExecutor:
         channel: str,
         session_id: str | None = None,
     ) -> ToolExecutionResult:
-        """执行指定的工具函数，共用参数注入、超时和错误处理。
-
-        用于用户确认后的执行。
-        """
+        """执行用户已确认的工具，由 AgentLoop 接管可能返回的 YieldRequest。"""
 
         async def invoke() -> Any:
             return await self._call_tool_function(
@@ -116,9 +113,7 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        execution = self.run_tool_call(tool_call, invoke, loop_count=loop_count)
-        if user_id is None or session_id is None:
-            return await execution
+        execution = self.run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=False)
         task, response = start_tool_call(tool_call, execution)
         try:
             return await response
@@ -160,7 +155,7 @@ class ToolExecutor:
         invoke: Callable[[], Awaitable[Any]],
         *,
         loop_count: int | None = None,
-        not_interactive: bool = False,
+        not_interactive: bool,
     ) -> ToolExecutionResult:
         """在超时保护内执行 invoke，并将异常转换为模型可读的结果。"""
         start_time = time.perf_counter()
@@ -246,9 +241,10 @@ class ToolExecutor:
         *,
         channel: str | None = None,
         tool_call_funcs: dict[str, ToolFunc],
-        not_interactive: bool = False,
+        not_interactive: bool,
+        allow_background: bool,
     ) -> AsyncGenerator[ToolExecutionResult, None]:
-        """并发执行工具调用，每完成一个就立即产出对应结果。"""
+        """并发执行工具调用。开启 allow_background 时，调用方负责接管 YieldRequest。"""
 
         # 生成器可能在 yield 处被关闭，不能跨 yield 持有 TaskGroup。
         # aclose() 注入的 GeneratorExit 会被 TaskGroup 包装成异常组。
@@ -266,7 +262,7 @@ class ToolExecutor:
                 channel=channel,
                 session_id=session_id,
             )
-            if user_id is not None and session_id is not None:
+            if allow_background:
                 task, response = start_tool_call(call, execution)
             else:
                 task = response = asyncio.create_task(execution)

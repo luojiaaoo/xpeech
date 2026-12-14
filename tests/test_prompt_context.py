@@ -42,7 +42,7 @@ async def test_context_breakdown_accumulates_blocks_and_leaves_messages_clean(tm
         content=[InputText(text="hello")], files=[], session_metadata={},
     )
 
-    events = [event async for event in agent.run(message)]
+    events = [event async for event in agent.run(message, not_interactive=False)]
     details = json.loads(events[-1]["context"])["上下文明细"]
     parts = {name: part for name, part in details.items() if name != "剩余空间"}
     assert {"用户上下文", "长期记忆", "技能", "对话消息"} <= parts.keys()
@@ -73,7 +73,7 @@ async def test_noninteractive_context_only_adds_mode_reminder(tmp_path, monkeypa
     monkeypatch.setattr(SkillsLoader, "build_skills_prompt", AsyncMock(return_value="skill catalog"))
     args = dict(user_id="test-user", channel="web_client", user_organization=None)
     original_counts, counts = {}, {}
-    interactive = await build_context_messages(tmp_path, **args, token_counts=original_counts)
+    interactive = await build_context_messages(tmp_path, **args, token_counts=original_counts, not_interactive=False)
     background = await build_context_messages(tmp_path, **args, token_counts=counts, not_interactive=True)
 
     assert all("非交互模式" not in item["content"] for item in interactive)
@@ -94,6 +94,7 @@ async def test_dynamic_contexts_are_separate_and_do_not_change_system_prompt(tmp
     token_counts = {}
     contexts = await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts=token_counts,
+        not_interactive=False,
     )
 
     assert len(contexts) == 9
@@ -124,6 +125,7 @@ async def test_dynamic_contexts_are_separate_and_do_not_change_system_prompt(tmp
     assert await build_system_prompt(channel="web_client") == system
     updated = await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     )
     assert "updated identity" in updated[0]["content"]
     assert "updated rules" in updated[2]["content"]
@@ -142,6 +144,7 @@ async def test_latest_history_lines_follow_long_term_memory(tmp_path, monkeypatc
 
     contexts = await build_context_messages(
         tmp_path, **context_args, token_counts=token_counts,
+        not_interactive=False,
     )
 
     identity, workspace, long_term, history, memos = contexts
@@ -156,6 +159,7 @@ async def test_latest_history_lines_follow_long_term_memory(tmp_path, monkeypatc
     await memory.append_history("任务完成 </system-reminder>")
     refreshed = await build_context_messages(
         tmp_path, **context_args, token_counts={},
+        not_interactive=False,
     )
     assert "> 任务完成 &lt;/system-reminder&gt;" in refreshed[3]["content"]
     assert lines[2] not in refreshed[3]["content"]
@@ -190,7 +194,7 @@ async def test_run_replaces_front_contexts_without_accumulating_versions(tmp_pat
         sender_name="Alice", channel="test", session_metadata={}, files=[],
         content=[InputText(text="first question")],
     )
-    _ = [event async for event in agent.run(message)]
+    _ = [event async for event in agent.run(message, not_interactive=False)]
     first_request = agent.provider.chat.await_args.kwargs["messages"]
 
     (tmp_path / "AGENTS.md").write_text("new rules", encoding="utf-8")
@@ -199,7 +203,7 @@ async def test_run_replaces_front_contexts_without_accumulating_versions(tmp_pat
     await MemoryStore(tmp_path).write_long_term("")
     monkeypatch.setattr(SkillsLoader, "build_skills_prompt", AsyncMock(return_value=""))
     message.content = [InputText(text="second question")]
-    _ = [event async for event in agent.run(message)]
+    _ = [event async for event in agent.run(message, not_interactive=False)]
     second_request = agent.provider.chat.await_args.kwargs["messages"]
 
     assert first_request[0] == second_request[0]

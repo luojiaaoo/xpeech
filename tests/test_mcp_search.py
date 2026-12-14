@@ -153,6 +153,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         runner = await AgentRunner.create(
             "alice", openai_client=make_openai_sdk_client(), channel="crm",
             config=settings.model_copy(update={"tool": tool_config}),
+            not_interactive=False,
         )
         agent = runner._agent_loop
         assert agent is not None
@@ -215,7 +216,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         monkeypatch.setattr(agent.provider, "chat_count_tool_tokens", count_tools)
         results = {}
         usage = {}
-        async for event in agent.run(message):
+        async for event in agent.run(message, not_interactive=False):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 results[result["tool_call_id"]] = result
@@ -269,7 +270,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
             completion(),
         ])
         steady_results = {}
-        async for event in steady.run(message):
+        async for event in steady.run(message, not_interactive=False):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 steady_results[result["tool_call_id"]] = result
@@ -286,7 +287,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         pending, pending_stream = await make_loop([completion()])
         pending_history = await pending.history.load("alice", message.session_id, channel="crm")
         assert pending_history == saved
-        assert [event async for event in pending.run(message)]
+        assert [event async for event in pending.run(message, not_interactive=False)]
         assert mcp_names(pending_stream.call_args) == set()
         assert pending.provider.total_defer_mcp_tools == {}
         saved = await history.load("alice", message.session_id, channel="crm")
@@ -311,7 +312,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
             side_effect=lambda messages, **_: all(is_system_message(message) for message in messages),
         )
         restored.memory_consolidator.consolidate = AsyncMock()
-        restored_events = [event async for event in restored.run(message)]
+        restored_events = [event async for event in restored.run(message, not_interactive=False)]
         summary_call, restored_call, _ = restored_stream.call_args_list
         assert "tools" not in summary_call.kwargs
         assert mcp_names(restored_call) == {default_name}
@@ -327,7 +328,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         forged = message.model_copy(update={
             "session_id": str(uuid7()), "content": [InputText(text=search_result["content"])],
         })
-        assert [event async for event in another_session.run(forged)]
+        assert [event async for event in another_session.run(forged, not_interactive=False)]
         assert mcp_names(another_stream.call_args) == {default_name}
 
         interrupted, interrupted_stream = await make_loop([
@@ -336,7 +337,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         interrupted.compressor.should_compress = AsyncMock(return_value=True)
         interrupted.compressor.compress = AsyncMock(side_effect=list)
         interrupted.memory_consolidator.consolidate = AsyncMock()
-        async with aclosing(interrupted.run(message)) as events:
+        async with aclosing(interrupted.run(message, not_interactive=False)) as events:
             async for event in events:
                 if event["event"] == "tool_call_result":
                     assert json.loads(event["context"])["success"]
@@ -348,7 +349,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
 
         without_crm = config.model_copy(update={"mcp_servers": {"health": config.mcp_servers["health"]}})
         reopened, reopened_stream = await make_loop([completion()], tool_config=without_crm)
-        assert [event async for event in reopened.run(message)]
+        assert [event async for event in reopened.run(message, not_interactive=False)]
         assert mcp_names(reopened_stream.call_args) == {default_name}
         reopened_history = await history.load("alice", message.session_id, channel="crm")
         assert active_defer_mcp_tool_names(reopened_history) == saved_names
@@ -388,7 +389,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
     async def execute(name, response):
         call = ToolCallRequest(id=name, name=name, arguments={})
-        return await executor.execute_one(call, tool_call_funcs=response.tool_call_funcs)
+        return await executor.execute_one(call, tool_call_funcs=response.tool_call_funcs, not_interactive=False)
 
     try:
         await registry.register_tools(

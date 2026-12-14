@@ -93,6 +93,7 @@ async def test_search_runs_through_provider_and_executor(tmp_path, monkeypatch, 
             [ToolCallRequest(id="search-1", name="arxiv_search", arguments={"query": " AI "})],
             tool_call_funcs={name: tool.func for name, tool in provider.default_tools.items()},
             channel="web_client",
+            not_interactive=False, allow_background=False,
         )
     ]
     assert results[0].succeeded

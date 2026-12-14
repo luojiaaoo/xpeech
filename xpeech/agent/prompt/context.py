@@ -79,7 +79,7 @@ async def build_context_messages(
     user_id: str,
     channel: str,
     user_organization: str | None,
-    not_interactive: bool = False,
+    not_interactive: bool,
     token_counts: dict[str, int],
 ) -> list[dict[str, Any]]:
     """组装动态上下文时同步统计各块占用；空内容不产生消息或统计项。"""

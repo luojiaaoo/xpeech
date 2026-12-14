@@ -1082,7 +1082,8 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 `ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，包装函数开始计算本次调用的首次等待时间。
 工具在窗口内完成时直接返回原结果。超过窗口时，`YieldRequest` 将同一个任务交给 `AgentLoop`，
 由 `wrappers/background.py` 写入运行状态并返回任务 ID。确认后执行的工具也使用相同的等待机制。
-同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时。记忆整理等未提供用户及会话 ID 的调用直接等待原函数完成。
+同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时。
+`ToolExecutor.execute` 必须显式传入 `not_interactive` 和 `allow_background`。`AgentLoop` 传入当前交互模式和 `allow_background=True`，记忆整理传入 `not_interactive=True` 和 `allow_background=False`，等待工具执行完成。`execute_function` 专用于用户确认后的执行，始终允许工具转入后台。只有注册了 `background=True` 的工具才能提前返回。用户和会话 ID 用于定位后台结果。
 `wait_tool` 返回 `WaitRequest`，主循环在独立协程中使用当前 `user_id` 和 `session_id` 调用 `wait_for_task` 查询状态文件。
 模型只需提供任务 ID 和可选的等待时间。首次登记成功和后续等待时任务尚未完成，均由主循环调用 `running_receipt(task_id)` 生成 JSON 文本，并在执行结果中设置 `background_task_id`。
 

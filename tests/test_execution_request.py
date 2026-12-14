@@ -44,7 +44,7 @@ def provider():
     )
 
 
-def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1, not_interactive=False):
+def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1, not_interactive):
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.tool_executor = ToolExecutor(
         workspace=tmp_path,
@@ -90,7 +90,10 @@ async def test_placeholder_returns_marker_without_running_original_function(tmp_
         async for result in ToolExecutor(
             workspace=tmp_path,
             max_result_chars=10_000,
-        ).execute([call], tool_call_funcs={"shell": current_provider.default_tools["shell"].func}, channel="web_client")
+        ).execute(
+            [call], tool_call_funcs={"shell": current_provider.default_tools["shell"].func}, channel="web_client",
+            not_interactive=False, allow_background=False,
+        )
     ]
     assert result.succeeded
     assert result.value == EXECUTION_REQUEST
@@ -118,7 +121,7 @@ async def test_power_commands_are_rejected_without_prompting(tmp_path, monkeypat
         id="1", name="shell", arguments={"command": command, "execution_description": "测试硬拦截"}
     )
     events = []
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False):
         events.append(event)
         if event["event"] == "execution_confirmation":
             await answer("confirm")
@@ -150,7 +153,7 @@ async def test_shell_checks_once_before_confirmed_execution(tmp_path, monkeypatc
         id="1", name="shell", arguments={"command": "rm -rf ./build", "execution_description": "删除构建目录"}
     )
     events = []
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False):
         events.append(event)
         if event["event"] == "execution_confirmation":
             execute.assert_not_awaited()
@@ -309,7 +312,10 @@ async def test_confirmation_check_failure_never_prompts_or_executes(tmp_path, be
     call = ToolCallRequest(id="1", name="ping", arguments={
         "execution_description": "测试", "request_user_confirmation": model_requests_confirmation,
     })
-    events = [event async for event in stream_for(tmp_path, current_provider, [call], [], tool_timeout=0.05)]
+    events = [event async for event in stream_for(
+        tmp_path, current_provider, [call], [], tool_timeout=0.05,
+        not_interactive=False,
+    )]
     assert [event["event"] for event in events] == ["tool_call", "tool_call_result"]
     result = json.loads(events[-1]["context"])["result"]
     if behavior == "error":
@@ -334,7 +340,7 @@ async def test_callback_requires_enum_and_never_executes_legacy_values(tmp_path,
         ping, requires_confirmation=ExecutionConfirmationParam(callback=lambda _: invalid_result),
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试决策类型"})
-    events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
+    events = [event async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False)]
     assert [event["event"] for event in events] == ["tool_call", "tool_call_result"]
     assert json.loads(events[-1]["context"])["result"] == (
         "TypeError: requires_confirmation.callback must return an ExecutionDecision"
@@ -371,7 +377,7 @@ async def test_execution_confirmation_requires_an_exact_plain_text_reply(tmp_pat
     )
     history = []
     events = []
-    async for event in stream_for(tmp_path, current_provider, [call], history):
+    async for event in stream_for(tmp_path, current_provider, [call], history, not_interactive=False):
         events.append(event)
         if event["event"] == "execution_confirmation":
             assert executions == []
@@ -453,7 +459,7 @@ async def test_invalid_request_never_prompts_or_executes(tmp_path, arguments, co
         shell, requires_confirmation=ExecutionConfirmationParam(callback=check if conditional else None),
     ))
     call = ToolCallRequest(id="1", name="shell", arguments=arguments)
-    events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
+    events = [event async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False)]
     assert [event["event"] for event in events] == ["tool_call", "tool_call_result"]
     assert "ValidationError" in json.loads(events[-1]["context"])["result"]
 
@@ -470,7 +476,7 @@ async def test_timeout_does_not_execute(tmp_path, monkeypatch):
     current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试连通性"})
     history = []
-    events = [event async for event in stream_for(tmp_path, current_provider, [call], history)]
+    events = [event async for event in stream_for(tmp_path, current_provider, [call], history, not_interactive=False)]
     confirmation_event = next(event for event in events if event["event"] == "execution_confirmation")
     assert json.loads(confirmation_event["context"])["timeout_seconds"] == 1
     assert "超时" in json.loads(events[-1]["context"])["result"]
@@ -494,7 +500,7 @@ async def test_multiple_requests_are_confirmed_individually(tmp_path):
     ]
     questions = []
     results = []
-    async for event in stream_for(tmp_path, current_provider, calls, []):
+    async for event in stream_for(tmp_path, current_provider, calls, [], not_interactive=False):
         if event["event"] == "execution_confirmation":
             questions.append(event)
             assert executions == []
@@ -524,7 +530,7 @@ async def test_confirmed_execution_runs_while_next_confirmation_is_pending(tmp_p
     calls = [
         ToolCallRequest(id=str(i), name="ping", arguments={"execution_description": f"测试 {i}"}) for i in range(2)
     ]
-    stream = stream_for(tmp_path, current_provider, calls, [], tool_timeout=5)
+    stream = stream_for(tmp_path, current_provider, calls, [], tool_timeout=5, not_interactive=False)
     try:
         async with asyncio.timeout(2):
             assert (await anext(stream))["event"] == "tool_call"
@@ -559,7 +565,7 @@ async def test_cancelling_while_waiting_cleans_up_without_execution(tmp_path):
     question_received = asyncio.Event()
 
     async def consume():
-        async for event in stream_for(tmp_path, current_provider, [call], []):
+        async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False):
             if event["event"] == "execution_confirmation":
                 question_received.set()
 
@@ -580,7 +586,7 @@ async def test_confirmation_wait_does_not_consume_execution_timeout(tmp_path):
     current_provider = provider()
     current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试"})
-    async for event in stream_for(tmp_path, current_provider, [call], [], tool_timeout=0.01):
+    async for event in stream_for(tmp_path, current_provider, [call], [], tool_timeout=0.01, not_interactive=False):
         if event["event"] == "execution_confirmation":
             await asyncio.sleep(0.03)
             await answer("confirm")
@@ -612,7 +618,10 @@ async def test_direct_execution_preserves_error_timeout_and_result_handling(
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试"})
     history = []
-    async for event in stream_for(tmp_path, current_provider, [call], history, tool_timeout=0.05):
+    async for event in stream_for(
+        tmp_path, current_provider, [call], history, tool_timeout=0.05,
+        not_interactive=False,
+    ):
         if event["event"] == "execution_confirmation":
             await answer("confirm")
         elif event["event"] == "tool_call_result":
@@ -645,7 +654,7 @@ async def test_confirmed_execution_injects_runtime_context(tmp_path):
         id="1", name="shell", arguments={"command": "echo hello", "execution_description": "输出 hello"}
     )
     result = None
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False):
         if event["event"] == "execution_confirmation":
             await answer("confirm")
         elif event["event"] == "tool_call_result":
@@ -676,7 +685,7 @@ async def test_confirmation_notice_preserves_multimodal_output(tmp_path, needs_c
     ))
     call = ToolCallRequest(id="render", name="render", arguments={"execution_description": "测试返回内容"})
     history = []
-    async for event in stream_for(tmp_path, current_provider, [call], history):
+    async for event in stream_for(tmp_path, current_provider, [call], history, not_interactive=False):
         if event["event"] == "execution_confirmation":
             assert executions == []
             await answer("confirm")
@@ -824,7 +833,7 @@ async def test_ask_user_question_passes_structured_form_to_channels_and_returns_
     )
     history = []
     question_shown = result_received = False
-    async for event in stream_for(tmp_path, current_provider, [call], history):
+    async for event in stream_for(tmp_path, current_provider, [call], history, not_interactive=False):
         if event["event"] == "question":
             question_shown = True
             form = QuestionForm.model_validate_json(event["context"])
@@ -881,7 +890,7 @@ async def test_confirmed_execution_rejects_nested_requests_except_yield(tmp_path
     current_provider = provider()
     current_provider.register_function_tool(wrap_tool(run, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="run", arguments={"execution_description": "测试确认"})
-    stream = stream_for(tmp_path, current_provider, [call], [])
+    stream = stream_for(tmp_path, current_provider, [call], [], not_interactive=False)
     assert (await anext(stream))["event"] == "tool_call"
     assert (await anext(stream))["event"] == "execution_confirmation"
     await answer("confirm")
@@ -910,7 +919,7 @@ async def test_confirmed_execution_rejects_wait_request_when_registration_fails(
     call = ToolCallRequest(id="1", name="run", arguments={
         "execution_description": "测试确认", "yield_time_seconds": 1,
     })
-    stream = stream_for(tmp_path, current_provider, [call], [], tool_timeout=5)
+    stream = stream_for(tmp_path, current_provider, [call], [], tool_timeout=5, not_interactive=False)
     assert (await anext(stream))["event"] == "tool_call"
     assert (await anext(stream))["event"] == "execution_confirmation"
     await answer("confirm")
@@ -924,7 +933,7 @@ async def test_ask_user_question_timeout_is_failed_and_cleans_up_waiter(tmp_path
     current_provider = provider()
     current_provider.register_function_tool(ask_user_question)
     call = ToolCallRequest(id="ask-timeout", name="ask_user_question", arguments={"questions": [CHOICE_QUESTION]})
-    events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
+    events = [event async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False)]
     payload = json.loads(events[-1]["context"])
     assert events[-1]["event"] == "tool_call_result"
     assert payload["tool_call_id"] == "ask-timeout"
@@ -965,7 +974,7 @@ async def test_custom_confirmation_copy_is_not_passed_to_original_tool(tmp_path,
         "command": "echo hello", "execution_description": "输出 hello",
         "execution_title": "测试命令",
     })
-    async for event in stream_for(tmp_path, current_provider, [call], []):
+    async for event in stream_for(tmp_path, current_provider, [call], [], not_interactive=False):
         if event["event"] == "execution_confirmation":
             question = json.loads(event["context"])
             assert question["title"] == "测试命令"

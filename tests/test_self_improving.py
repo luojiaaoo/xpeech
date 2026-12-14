@@ -30,6 +30,7 @@ async def test_memos_survive_initialization_and_memory_save(tmp_path):
     await create_workspace_templates(tmp_path)
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ))
 
     assert f"## Long-term Memory\n{rule}\nproject facts" in prompt
@@ -57,9 +58,11 @@ async def test_only_current_users_tree_is_injected(tmp_path):
 
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         first, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ))
     other_prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         second, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ))
 
     assert TREE in prompt
@@ -103,6 +106,7 @@ async def test_unreadable_directory_does_not_break_long_term_memory(tmp_path, mo
     monkeypatch.setattr(memory_module, "build_memo_tree", unreadable)
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ))
 
     assert "important-fact" in prompt
@@ -123,6 +127,7 @@ async def test_symlink_memo_root_is_ignored(tmp_path):
 
     prompt = "\n\n".join(message["content"] for message in await build_context_messages(
         workspace, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ))
 
     assert "another-user.md" not in prompt

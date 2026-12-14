@@ -22,7 +22,7 @@ class AgentRunner:
         user_id: str,
         *,
         config: Settings,
-        not_interactive: bool = False,
+        not_interactive: bool,
         channel: str,
     ) -> None:
         self.user_id = user_id
@@ -40,7 +40,7 @@ class AgentRunner:
         *,
         openai_client: AsyncOpenAI,
         config: Settings = settings,
-        not_interactive: bool = False,
+        not_interactive: bool,
         channel: str,
     ) -> Self:
         """Create a fully initialized runner for one user."""

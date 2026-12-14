@@ -146,6 +146,7 @@ async def test_skills_and_always_prompt_filter_by_organization(monkeypatch, mock
     assert "filter" not in skills["engineering"].metadata.kwargs
     contexts = await build_context_messages(
         tmp_path, user_id="test-user", channel="web_client", user_organization="公司/研发/平台", token_counts={},
+        not_interactive=False,
     )
     context = "\n\n".join(item["content"] for item in contexts)
     assert "# Instructions for engineering" in context

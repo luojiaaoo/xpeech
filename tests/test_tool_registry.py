@@ -321,6 +321,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
             ToolCallRequest(id="skill", name="read_skill", arguments=arguments),
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            not_interactive=False,
         )
 
     result = await read_skill(name="custom")
@@ -341,14 +342,14 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     ):
         reference = await executor.execute_one(ToolCallRequest(
             id="reference", name="read_file", arguments={"path": str(path)},
-        ), tool_call_funcs=provider.function_tools, channel="web_client")
+        ), tool_call_funcs=provider.function_tools, channel="web_client", not_interactive=False)
         assert reference.succeeded
         assert instructions in reference.value
 
     write = await executor.execute_one(ToolCallRequest(
         id="write-reference", name="write_file",
         arguments={"path": str(parent_dir / "child-folder" / "SKILL.md"), "content": "changed"},
-    ), tool_call_funcs=provider.function_tools, channel="web_client")
+    ), tool_call_funcs=provider.function_tools, channel="web_client", not_interactive=False)
     assert not write.succeeded
     assert "Built-in skills are read-only" in write.value
 
@@ -539,6 +540,7 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
                 )
             ], tool_call_funcs=provider.function_tools, channel="web_client",
             not_interactive=not_interactive,
+            allow_background=False,
         )
     ]
     process.communicate.assert_awaited_once_with(command.encode())
@@ -663,6 +665,7 @@ async def test_registers_supported_default_and_mcp_tools(
             not_interactive=not_interactive,
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            allow_background=False,
         )
     ]
     if not_interactive:
@@ -700,6 +703,7 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
         ToolCallRequest(id="fragment-1", name="fragment", arguments={"text": "这段文本不会被回显"}),
         tool_call_funcs=provider.function_tools,
         channel="web_client",
+        not_interactive=False,
     )
     assert result.succeeded
     assert result.value == ""
@@ -789,6 +793,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
                     ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={"yield_time_seconds": "remote"}),
                     ToolCallRequest(id="3", name="mcp__beta__echo", arguments={"text": "world", "style": None}),
                 ], tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()}, channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -913,6 +918,7 @@ async def test_mcp_confirmation_selection_at_registration(
                     not_interactive=not_interactive,
                     tool_call_funcs={tool_name: tools[tool_name].func},
                     channel="web_client",
+                    allow_background=False,
                 )
             ]
             if needs_confirmation:
@@ -1119,6 +1125,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             [ToolCallRequest(id="status", name="query_unloaded_mcp_servers", arguments={})],
             tool_call_funcs=providers[0].function_tools,
             channel="web_client",
+            not_interactive=False, allow_background=False,
         )]
         assert result.succeeded
         connecting_status = "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
@@ -1299,6 +1306,7 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
         result = await executor.execute_one(
             ToolCallRequest(id="late", name="mcp__demo__echo", arguments={}),
             tool_call_funcs=first.tool_call_funcs,
+            not_interactive=False,
         )
         assert not result.succeeded
         assert "Tool is not registered for this request" in result.value

@@ -116,6 +116,7 @@ async def test_mcp_failures_reach_executor_as_failed_results(tmp_path, monkeypat
             ToolCallRequest(id="mcp-error", name="call_mcp", arguments={}),
             tool_call_funcs={"call_mcp": call_mcp},
             channel="web_client",
+            not_interactive=False,
         )
         assert result.succeeded is False
         assert result.call.id == "mcp-error"

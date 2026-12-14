@@ -644,7 +644,10 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
 
     async def events(*_args, **_kwargs):
         response = SimpleNamespace(tool_calls=calls, content="", tool_call_funcs={"shell": shell})
-        async for event in agent.tool_call(response, [], 0, "alice", "session", "Alice", channel="test"):
+        async for event in agent.tool_call(
+            response, [], 0, "alice", "session", "Alice", channel="test",
+            not_interactive=False,
+        ):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 results[result["tool_call_id"]] = result["success"]

@@ -45,6 +45,7 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(
 
     contexts = await build_context_messages(
         tmp_path, user_id="test-user", channel="crm", user_organization=None, token_counts={},
+        not_interactive=False,
     )
     identity = contexts[0]
     system = await build_system_prompt(channel="crm")
@@ -60,6 +61,7 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(
 
     fallback_identity = (await build_context_messages(
         tmp_path, user_id="test-user", channel="erp", user_organization=None, token_counts={},
+        not_interactive=False,
     ))[0]["content"]
     assert (global_identity or "You are xpeech") in fallback_identity
     assert "CRM identity" not in fallback_identity
@@ -270,6 +272,7 @@ async def test_always_skill_filter_restricts_builtin_skills_only(monkeypatch, mo
     assert "filter" not in skill.metadata.kwargs
     contexts = await build_context_messages(
         tmp_path, user_id="test-user", channel="crm", user_organization=None, token_counts={},
+        not_interactive=False,
     )
     assert "# CRM instructions" in "\n\n".join(item["content"] for item in contexts)
 
@@ -391,6 +394,7 @@ async def test_user_id_skill_filter_in_list_and_context(monkeypatch, mock_builti
     messages = await build_context_messages(
         tmp_path, user_id=user_id, channel="web_client", user_organization=None,
         token_counts={},
+        not_interactive=False,
     )
     context = "\n".join(message["content"] for message in messages)
     assert ("# Dedicated instructions" in context) is visible
