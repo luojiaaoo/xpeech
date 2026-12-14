@@ -39,7 +39,7 @@ from xpeech.agent.tools.wrappers import (
 from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
-from xpeech.utils.answer import QuestionForm
+from xpeech.utils.answer import QuestionForm, build_execution_confirmation
 from xpeech.utils.file_io import LockedFile
 
 
@@ -284,7 +284,9 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 @pytest.mark.parametrize("action", [
     PostProcessRequest(),
     WaitRequest(WaitToolArgs(task_id="a" * 32)),
-    ExecutionRequest(),
+    ExecutionRequest(build_execution_confirmation(
+        ToolCallRequest(id="nested", name="run", arguments={"execution_description": "嵌套确认"})
+    )),
     SendFileRequest(source="report.pdf"),
     QuestionRequest(QuestionForm(questions=[{
         "question": "继续吗？", "header": "确认",

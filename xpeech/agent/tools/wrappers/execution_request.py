@@ -16,10 +16,7 @@ from ....utils.answer import (
     REQUEST_USER_CONFIRMATION,
 )
 from ....utils.helper import ensure_async
-from ..postprocess import ExecutionRequest
 
-# 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
-EXECUTION_REQUEST = ExecutionRequest()
 _DESCRIPTION = "说明本次执行具体要做什么以及目的。"
 _TITLE = "根据本次操作生成简短的确认卡片标题。"
 _REQUEST_USER_CONFIRMATION_DESCRIPTION = "根据工具说明中的判断规则决定是否需要用户确认；需要时为 true，否则为 false，默认 false。"

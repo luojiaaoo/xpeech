@@ -31,7 +31,7 @@ from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_for_task
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
-from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
+from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm, build_execution_confirmation
 from xpeech.utils.helper import ensure_async
 
 QUESTION_FORM = QuestionForm.model_validate({"questions": [{
@@ -257,8 +257,8 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
     key = message.user_id, message.session_id
     prompted, finish = asyncio.Event(), asyncio.Event()
 
-    async def ask():
-        return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
+    async def ask(*, tool_call):
+        return ExecutionRequest(build_execution_confirmation(tool_call)) if confirmation else ask_user_question(QUESTION_FORM)
 
     async def export():
         await prompted.wait()
@@ -401,8 +401,8 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
     provider_started, show_question, question_received = (asyncio.Event() for _ in range(3))
     contexts, executions, emitted = [], [], []
 
-    async def ask():
-        return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
+    async def ask(*, tool_call):
+        return ExecutionRequest(build_execution_confirmation(tool_call)) if confirmation else ask_user_question(QUESTION_FORM)
 
     async def execute_confirmed():
         executions.append("executed")
@@ -939,9 +939,9 @@ async def test_closing_or_cancelling_interaction_clears_waiter_immediately(turn,
         executions.append("executed")
         return "done"
 
-    async def ask():
+    async def ask(*, tool_call):
         await sibling_started.wait()
-        return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
+        return ExecutionRequest(build_execution_confirmation(tool_call)) if confirmation else ask_user_question(QUESTION_FORM)
 
     ask.execution_function = execute
     agent.chat.return_value = response(

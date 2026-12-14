@@ -17,7 +17,7 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils.answer import USER_TIMEOUT, build_execution_confirmation
+from ..utils import answer as answer_utils
 from ..utils.database import get_async_database_engine
 from ..utils.helper import token_counter
 from .commands import CHAT_COMMANDS
@@ -237,10 +237,8 @@ class AgentLoop:
             tool_call = execution.call
             async with interaction_lock:
                 if isinstance(request, ExecutionRequest):
-                    confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
-                    event = {"event": "execution_confirmation", "context": confirmation.model_dump_json()}
+                    event = {"event": "execution_confirmation", "context": request.confirmation.model_dump_json()}
                 elif isinstance(request, QuestionRequest):
-                    confirmation = None
                     event = {"event": "question", "context": request.question.model_dump_json()}
                 else:
                     raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={tool_call.name})")
@@ -252,7 +250,7 @@ class AgentLoop:
                 start = time.perf_counter()
                 try:
                     events.put_nowait(event)
-                    await asyncio.wait_for(pending.event.wait(), timeout=USER_TIMEOUT)
+                    await asyncio.wait_for(pending.event.wait(), timeout=answer_utils.USER_TIMEOUT)
                     answer = pending.answer
                 except TimeoutError:
                     logger.warning("User response timed out tool={}", tool_call.name)
@@ -262,7 +260,7 @@ class AgentLoop:
                 elapsed = time.perf_counter() - start
 
             # 普通提问直接把答复作为工具结果。只有用户确认执行时，才返回等待秒数供后续累加。
-            if confirmation is None:
+            if isinstance(request, QuestionRequest):
                 return replace(
                     execution, value=answer if answer is not None else "User timeout answering the question",
                     succeeded=answer is not None, duration_seconds=elapsed,
@@ -280,7 +278,7 @@ class AgentLoop:
             executed = await self.tool_executor.execute_function(
                 tool_call,
                 response.tool_call_funcs[tool_call.name].execution_function,
-                confirmation.arguments,
+                request.confirmation.arguments,
                 loop_count=loop_count,
                 session_metadata=session_metadata,
                 user_id=user_id,
@@ -375,15 +373,16 @@ class AgentLoop:
             while workers:
                 item = await events.get()
                 if isinstance(item, asyncio.Task):
+                    # collect 任务本身，代表已结束
                     workers.remove(item)
-                    # 任务已经结束，直接取结果，让协程中的异常在主循环中抛出。
                     item.result()
                     continue
                 if isinstance(item, dict):
+                    # 交互卡片 —— 确认、询问
                     yield item
                     continue
 
-                # 由事件流按完成顺序统一写历史，交互等待不会暂停其他结果的发送。
+                # 不卡住的工具结果
                 execution, confirmed = item
                 tool_call = execution.call
                 result = execution.value

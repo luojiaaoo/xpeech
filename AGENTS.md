@@ -963,8 +963,9 @@ Web 历史消息从追问的工具结果恢复已选选项和补充文字。
 
 内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
 `register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
-每次调用都返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后通过 `build_execution_confirmation` 构造并发出 `execution_confirmation` 事件，
-用户确认后才调用保存的真实函数；执行器无需处理特殊异常或额外结果字段。
+包装函数根据执行器注入的 `tool_call` 构建本次调用的 `ExecutionConfirmation`，通过 `ExecutionRequest.confirmation` 返回。
+`loop.py` 直接发送请求携带的表单。执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
+用户确认后才使用表单中的 `arguments` 调用原函数。
 执行确认通过同一 `/answer` 接口提交决策。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
 

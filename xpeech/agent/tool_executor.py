@@ -77,7 +77,7 @@ class ToolExecutor:
                 raise ValueError(f"Tool is not registered for this request: {tool_call.name}")
             return await self._call_tool_function(
                 tool_call_func,
-                tool_call.arguments,
+                tool_call,
                 session_metadata=session_metadata,
                 user_id=user_id,
                 sender_name=sender_name,
@@ -105,7 +105,7 @@ class ToolExecutor:
         async def invoke() -> Any:
             return await self._call_tool_function(
                 execution_function,
-                arguments,
+                tool_call.model_copy(update={"arguments": arguments}),
                 session_metadata=session_metadata,
                 user_id=user_id,
                 sender_name=sender_name,
@@ -124,7 +124,7 @@ class ToolExecutor:
     async def _call_tool_function(
         self,
         tool_call_func: Callable[..., Awaitable[Any]],
-        arguments: dict[str, Any],
+        tool_call: ToolCallRequest,
         *,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -145,9 +145,11 @@ class ToolExecutor:
             kwargs["channel"] = channel
         if model_info.has_session_id:
             kwargs["session_id"] = session_id
+        if model_info.has_tool_call:
+            kwargs["tool_call"] = tool_call
         if not model_info.has_pydantic_param:
             return await tool_call_func(**kwargs)
-        return await tool_call_func(model_info.model_cls(**arguments), **kwargs)
+        return await tool_call_func(model_info.model_cls(**tool_call.arguments), **kwargs)
 
     async def run_tool_call(
         self,

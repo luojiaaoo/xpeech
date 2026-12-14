@@ -17,10 +17,9 @@ from xpeech.agent.tools import mcp_client, registry, wrappers
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.file_message import build_file_message_tools
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
-from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest
+from xpeech.agent.tools.postprocess import ExecutionRequest, PostProcessRequest, SendFileRequest
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
-from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -89,7 +88,11 @@ async def test_register_tool_combines_background_and_confirmation():
     model = get_tool_model_cls(wrapped).model_cls
     assert set(model.model_fields) == {"yield_time_seconds", "execution_description", "execution_title"}
     args = model(execution_description="查询", yield_time_seconds=1)
-    assert await wrapped(args) is EXECUTION_REQUEST
+    call = ToolCallRequest(id="lookup-1", name="lookup", arguments=args.model_dump(exclude_unset=True))
+    request = await wrapped(args, tool_call=call)
+    assert isinstance(request, ExecutionRequest)
+    assert request.confirmation.arguments == {"yield_time_seconds": 1}
+    assert request.confirmation.tool_call_id == call.id
     execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
     assert set(execution_model.model_fields) == {"yield_time_seconds"}
     assert await wrapped.execution_function(execution_model(yield_time_seconds=args.yield_time_seconds)) == "lookup"
@@ -557,7 +560,7 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         elif not_interactive:
             assert not result.succeeded and "拒绝执行" in result.value
         else:
-            assert result.succeeded and result.value == EXECUTION_REQUEST
+            assert result.succeeded and isinstance(result.value, ExecutionRequest)
 
 
 @pytest.mark.asyncio
@@ -673,7 +676,7 @@ async def test_registers_supported_default_and_mcp_tools(
         assert "拒绝执行" in result.value
     else:
         assert result.succeeded
-        assert result.value == EXECUTION_REQUEST
+        assert isinstance(result.value, ExecutionRequest)
     assert provider.mcp_tools == mcp_tools
     [(registration_args, registration_kwargs)] = registration_calls
     assert registration_args == ("session-1", "demo", config.mcp_servers["demo"])
@@ -927,7 +930,7 @@ async def test_mcp_confirmation_selection_at_registration(
                     assert "拒绝执行" in result.value
                 else:
                     assert result.succeeded
-                    assert result.value == EXECUTION_REQUEST
+                    assert isinstance(result.value, ExecutionRequest)
                 assert len(calls) == previous_calls
                 assert "execution_description" in parameters["required"]
             else:
@@ -1013,7 +1016,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
             if not_interactive:
                 assert not result.succeeded and "拒绝执行" in result.value
             else:
-                assert result.succeeded and result.value == EXECUTION_REQUEST
+                assert result.succeeded and isinstance(result.value, ExecutionRequest)
         else:
             assert result.succeeded and result.value == "echo result"
             session.call_tool.assert_awaited_once_with("echo", arguments={"text": "hello", "extra": 1})

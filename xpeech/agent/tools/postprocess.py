@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from ...provider.schema import ToolCallRequest
-from ...utils.answer import QuestionForm
+from ...utils.answer import ExecutionConfirmation, QuestionForm
 
 if TYPE_CHECKING:
     from .wait_tool import WaitToolArgs
@@ -52,7 +52,9 @@ class WaitRequest(NonInteractivePostProcessRequest):
 
 @dataclass(frozen=True)
 class ExecutionRequest(InteractivePostProcessRequest):
-    """请求用户确认后执行工具原函数（requires_confirmation 流程）。"""
+    """展示本次调用的确认表单，用户同意后按表单中的参数执行。"""
+
+    confirmation: ExecutionConfirmation
 
 
 @dataclass(frozen=True)

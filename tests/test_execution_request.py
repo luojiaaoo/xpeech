@@ -18,15 +18,16 @@ from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import create_mcp_registration
-from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, WaitRequest
+from xpeech.agent.tools.postprocess import ExecutionRequest, PostProcessRequest, SendFileRequest, WaitRequest
 from xpeech.agent.tools.wait_tool import WaitToolArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
-from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST, execution_request_schema
+from xpeech.agent.tools.wrappers.execution_request import execution_request_schema
 from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 from xpeech.subapp.channel.feishu.cards import build_feishu_interaction_card
-from xpeech.utils.answer import QuestionForm
+from xpeech.utils import answer as answer_utils
+from xpeech.utils.answer import QuestionForm, build_execution_confirmation
 from xpeech.utils.security import dcg as dcg_module
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox.schema import CommandResult
@@ -75,7 +76,7 @@ async def answer(value):
 
 
 @pytest.mark.asyncio
-async def test_placeholder_returns_marker_without_running_original_function(tmp_path):
+async def test_execution_request_carries_confirmation_without_running_original_function(tmp_path):
     async def shell(args: CommandArgs):
         """Execute a command."""
         pytest.fail("placeholder executed the actual command")
@@ -96,7 +97,15 @@ async def test_placeholder_returns_marker_without_running_original_function(tmp_
         )
     ]
     assert result.succeeded
-    assert result.value == EXECUTION_REQUEST
+    assert isinstance(result.value, ExecutionRequest)
+    assert result.value.confirmation.model_dump() == {
+        "title": "执行确认",
+        "description": "输出 hello",
+        "tool_call_id": call.id,
+        "tool_name": call.name,
+        "arguments": {"command": "echo hello"},
+        "timeout_seconds": 300,
+    }
 
 
 @pytest.mark.asyncio
@@ -466,7 +475,7 @@ async def test_invalid_request_never_prompts_or_executes(tmp_path, arguments, co
 
 @pytest.mark.asyncio
 async def test_timeout_does_not_execute(tmp_path, monkeypatch):
-    monkeypatch.setattr(loop_module, "USER_TIMEOUT", 0.01)
+    monkeypatch.setattr(answer_utils, "USER_TIMEOUT", 0.01)
 
     async def ping():
         """Ping."""
@@ -508,6 +517,8 @@ async def test_multiple_requests_are_confirmed_individually(tmp_path):
         elif event["event"] == "tool_call_result":
             results.append(json.loads(event["context"]))
     assert len(questions) == 2
+    forms = [json.loads(event["context"]) for event in questions]
+    assert {form["tool_call_id"]: form["description"] for form in forms} == {"0": "测试 0", "1": "测试 1"}
     assert executions == ["ping"]
     assert "取消" in results[0]["result"]
     assert results[1]["result"].startswith("【用户确认后执行】")
@@ -878,7 +889,9 @@ CHOICE_QUESTION = {
 @pytest.mark.parametrize("request_value", [
     PostProcessRequest(),
     WaitRequest(WaitToolArgs(task_id="a" * 32)),
-    EXECUTION_REQUEST,
+    ExecutionRequest(build_execution_confirmation(
+        ToolCallRequest(id="nested", name="run", arguments={"execution_description": "嵌套确认"})
+    )),
     SendFileRequest(source="report.pdf"),
     ask_user_question(QuestionForm(questions=[CHOICE_QUESTION])),
 ])
@@ -929,7 +942,7 @@ async def test_confirmed_execution_rejects_wait_request_when_registration_fails(
 
 @pytest.mark.asyncio
 async def test_ask_user_question_timeout_is_failed_and_cleans_up_waiter(tmp_path, monkeypatch):
-    monkeypatch.setattr(loop_module, "USER_TIMEOUT", 0.01)
+    monkeypatch.setattr(answer_utils, "USER_TIMEOUT", 0.01)
     current_provider = provider()
     current_provider.register_function_tool(ask_user_question)
     call = ToolCallRequest(id="ask-timeout", name="ask_user_question", arguments={"questions": [CHOICE_QUESTION]})

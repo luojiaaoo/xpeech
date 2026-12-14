@@ -62,9 +62,7 @@ class ExecutionConfirmation(_StrictModel):
     timeout_seconds: int = Field(gt=0)
 
 
-def build_execution_confirmation(
-    tool_call: ToolCallRequest, *, timeout_seconds: float = USER_TIMEOUT,
-) -> ExecutionConfirmation:
+def build_execution_confirmation(tool_call: ToolCallRequest) -> ExecutionConfirmation:
     """从工具调用提取确认文案和原工具参数。"""
     arguments = tool_call.arguments
     return ExecutionConfirmation(
@@ -73,5 +71,5 @@ def build_execution_confirmation(
         tool_call_id=tool_call.id,
         tool_name=tool_call.name,
         arguments={key: value for key, value in arguments.items() if key not in EXECUTION_PARAMETERS},
-        timeout_seconds=ceil(timeout_seconds),
+        timeout_seconds=ceil(USER_TIMEOUT),
     )

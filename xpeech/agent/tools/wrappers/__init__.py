@@ -3,14 +3,15 @@
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel, create_model
+from pydantic import create_model
 
-from ....utils.answer import EXECUTION_PARAMETERS
+from ....provider.schema import ToolCallRequest
+from ....utils.answer import EXECUTION_PARAMETERS, build_execution_confirmation
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls, validate_tool_parameters
+from ..postprocess import ExecutionRequest
 from .background import validate_background_return, yield_after, yield_tool_fields
 from .execution_request import (
-    EXECUTION_REQUEST,
     ExecutionConfirmationParam,
     ExecutionDecision,
     execution_request_description,
@@ -47,28 +48,22 @@ def wrap_tool(
         if background else info.model_cls
     )
 
-    def make_wrapper(model: type[BaseModel], confirmation: ExecutionConfirmationParam | None = None) -> Callable:
-        excluded = set(EXECUTION_PARAMETERS) if confirmation is not None else set()
+    excluded = set(EXECUTION_PARAMETERS) if requires_confirmation is not None else set()
+    if background:
+        excluded.add("yield_time_seconds")
+
+    async def run(args: execution_model) -> Any:
+        values = args.model_dump(exclude=excluded, exclude_unset=True)
+        original = (info.model_cls(**values),) if info.has_pydantic_param else ()
         if background:
-            excluded.add("yield_time_seconds")
+            # 参数校验和确认通过后才开始计时，原工具继续在当前任务中执行。
+            yield_after(args.yield_time_seconds)
+        return await execute(*original)
 
-        async def wrapped(args) -> Any:
-            if confirmation is not None and await confirmation.should_confirm(args):
-                return EXECUTION_REQUEST
-            values = args.model_dump(exclude=excluded, exclude_unset=True)
-            original = (info.model_cls(**values),) if info.has_pydantic_param else ()
-            if background:
-                # 参数校验和确认通过后才开始计时，原工具继续在当前任务中执行。
-                yield_after(args.yield_time_seconds)
-            return await execute(*original)
-
-        wrapped.__name__ = function.__name__
-        wrapped.__doc__ = function.__doc__
-        wrapped.__annotations__ = {"args": model, "return": Any}
-        return wrapped
-
+    run.__name__ = function.__name__
+    run.__doc__ = function.__doc__
     if requires_confirmation is None:
-        return make_wrapper(execution_model)
+        return run
 
     request_model = create_model(
         f"{function.__name__}ExecutionArgs",
@@ -76,9 +71,15 @@ def wrap_tool(
         **background_fields,
         **execution_request_fields(requires_confirmation),
     )
-    wrapped = make_wrapper(request_model, requires_confirmation)
+
+    async def wrapped(args: request_model, *, tool_call: ToolCallRequest) -> Any:
+        if await requires_confirmation.should_confirm(args):
+            return ExecutionRequest(confirmation=build_execution_confirmation(tool_call))
+        return await run(args)
+
+    wrapped.__name__ = function.__name__
     wrapped.__doc__ = execution_request_description(function.__doc__ or function.__name__, requires_confirmation)
-    wrapped.execution_function = make_wrapper(execution_model) if background else execute
+    wrapped.execution_function = run if background else execute
     return wrapped
 
 
