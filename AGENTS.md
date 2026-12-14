@@ -964,7 +964,8 @@ Web 历史消息从追问的工具结果恢复已选选项和补充文字。
 内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
 `register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
 包装函数根据执行器注入的 `tool_call` 构建本次调用的 `ExecutionConfirmation`，通过 `ExecutionRequest.confirmation` 返回。
-`loop.py` 直接发送请求携带的表单。执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
+`tool_batch.py` 中的 `ToolCallBatch` 直接使用请求携带的表单生成交互事件，交由 `AgentLoop.tool_call` 转发。
+执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
 用户确认后才使用表单中的 `arguments` 调用原函数。
 执行确认通过同一 `/answer` 接口提交决策。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
@@ -1078,6 +1079,8 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 ### 耗时工具与 wait_tool
 
 `xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
+每次模型响应中的工具调用由一个 `ToolCallBatch` 并发处理，负责等待用户答复、后台任务交接和取消清理。
+`tool_messages.py` 中的 `ToolMessages` 负责写入上下文和本轮归档，并生成 `tool_call`、`send_file` 和 `tool_call_result` 事件。
 `InteractivePostProcessRequest` 包括 `ExecutionRequest`（执行确认）和 `QuestionRequest`（追问）。同一会话一次只等待一个答复，收到答复或超时后才展示下一项。确认后的工具执行不占用答复位置。
 `NonInteractivePostProcessRequest` 包括 `SendFileRequest`（发送文件）、`YieldRequest`（登记仍在运行的任务）和 `WaitRequest`（查询后台任务）。等待答复期间，这些请求和普通工具结果仍按完成顺序处理、写入历史并推送。
 `ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，包装函数开始计算本次调用的首次等待时间。

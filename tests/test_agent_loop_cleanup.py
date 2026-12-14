@@ -323,7 +323,7 @@ async def test_stopping_during_parallel_question_preserves_already_read_result(t
         read.set()
         return output
 
-    monkeypatch.setattr(loop_module, "wait_for_task", observe_wait)
+    monkeypatch.setattr("xpeech.agent.tool_batch.wait_for_task", observe_wait)
     task_id = await background.save_background_task(*key, asyncio.create_task(original()))
     agent.chat.return_value = response(
         ("tool_calls", ToolCallChunk(

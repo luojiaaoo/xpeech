@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import pytest
 from pydantic import BaseModel, ConfigDict, Field
 
-from xpeech.agent import loop as loop_module
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.server.context import user_id_var
 from xpeech.agent.server.routes.chat import submit_answer
@@ -924,7 +923,7 @@ async def test_confirmed_execution_rejects_wait_request_when_registration_fails(
         await release.wait()
         return WaitRequest(WaitToolArgs(task_id="a" * 32))
 
-    monkeypatch.setattr(loop_module, "save_background_task", failed_save)
+    monkeypatch.setattr("xpeech.agent.tool_batch.save_background_task", failed_save)
     current_provider = provider()
     current_provider.register_function_tool(wrap_tool(
         run, background=True, requires_confirmation=ExecutionConfirmationParam(),

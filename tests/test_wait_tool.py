@@ -627,7 +627,7 @@ async def test_wait_requests_in_one_batch_run_concurrently(tmp_path, monkeypatch
         await both_started.wait()
         return args.task_id
 
-    monkeypatch.setattr("xpeech.agent.loop.wait_for_task", query)
+    monkeypatch.setattr("xpeech.agent.tool_batch.wait_for_task", query)
     agent = AgentLoop.__new__(AgentLoop)
     agent.tool_executor = ToolExecutor(tmp_path, 1000)
     response = SimpleNamespace(

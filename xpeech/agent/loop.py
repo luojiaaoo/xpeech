@@ -1,11 +1,6 @@
-import asyncio
-import json
 import time
-from collections.abc import Coroutine
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from copy import deepcopy
-from dataclasses import dataclass, replace
-from datetime import datetime
 from itertools import count
 from pathlib import Path
 from typing import Any, ClassVar
@@ -17,12 +12,11 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils import answer as answer_utils
 from ..utils.database import get_async_database_engine
 from ..utils.helper import token_counter
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
-from .helper import strip_internal_message_metadata
+from .helper import append_turn_message, strip_internal_message_metadata
 from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
 from .model_anomaly import ModelAnomalyGuard
@@ -38,39 +32,9 @@ from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
+from .tool_batch import PendingAnswer, ToolCallBatch
 from .tool_executor import ToolExecutor
-from .tools.postprocess import (
-    ExecutionRequest,
-    InteractivePostProcessRequest,
-    NonInteractivePostProcessRequest,
-    PostProcessRequest,
-    QuestionRequest,
-    SendFileRequest,
-    ToolExecutionResult,
-    WaitRequest,
-    YieldRequest,
-)
-from .tools.wait_tool import RunningTask, running_receipt, wait_for_task
-from .tools.wrappers.background import cancel_tool_calls, save_background_task
-
-
-def _append_turn_message(
-    messages_yaml: list[dict[str, Any]],
-    turn_messages: list[dict[str, Any]] | None,
-    message: dict[str, Any],
-) -> None:
-    """同步追加上下文和本轮独立归档，归档不受后续上下文压缩影响。"""
-    messages_yaml.append(message)
-    if turn_messages is not None:
-        turn_messages.append(deepcopy(message))
-
-
-@dataclass
-class PendingAnswer:
-    """保存等待用户回应时使用的事件和答复。"""
-
-    event: asyncio.Event
-    answer: str = ""
+from .tool_messages import ToolMessages
 
 
 class AgentLoop:
@@ -122,7 +86,7 @@ class AgentLoop:
     async def tool_call(
         self,
         response: LLMResponse,
-        messages_yaml: list,
+        messages_yaml: list[dict[str, Any]],
         loop_count: int,
         user_id: str,
         session_id: str,
@@ -132,306 +96,33 @@ class AgentLoop:
         turn_messages: list[dict[str, Any]] | None = None,
         *,
         not_interactive: bool,
-    ):
-        """执行模型发起的工具调用，并逐步产生工具相关事件。"""
-        logger.info(
-            "Processing tool calls loop_count={} count={}",
-            loop_count,
-            len(response.tool_calls),
+    ) -> AsyncGenerator[dict[str, str], None]:
+        """记录本批调用，按完成顺序推送交互事件和工具结果。"""
+        calls = response.tool_calls
+        logger.info("Processing tool calls loop_count={} count={}", loop_count, len(calls))
+        messages = ToolMessages(messages_yaml, turn_messages)
+        yield messages.start(response.content, calls)
+
+        batch = ToolCallBatch(
+            executor=self.tool_executor,
+            tool_call_funcs=response.tool_call_funcs,
+            pending_answers=self.PENDING_ANSWERS,
+            loop_count=loop_count,
+            user_id=user_id,
+            session_id=session_id,
+            sender_name=sender_name,
+            channel=channel,
+            session_metadata=session_metadata,
+            not_interactive=not_interactive,
         )
-
-        # 还原工具调用格式
-        tool_call_dicts = [
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
-            }
-            for tc in response.tool_calls
-        ]
-
-        # 创建助手消息
-        msg: dict[str, Any] = {"role": "assistant", "content": response.content or ""}
-        if tool_call_dicts:
-            msg["tool_calls"] = tool_call_dicts
-        _append_turn_message(messages_yaml, turn_messages, msg)
-
-        # 先记录，再输出；暂停在 yield 时，finally 仍能保存这条消息。
-        yield {
-            "event": "tool_call",
-            "context": json.dumps([
-                {"tool_call_id": i.id, "name": i.name, "arguments": i.arguments}
-                for i in response.tool_calls
-            ]),
-        }
-
-        # 执行工具调用
-        with_metas = []
-
-        def prepend_text(content: Any, text: str) -> Any:
-            if isinstance(content, str):
-                return f"{text}\n\n{content}"
-            if isinstance(content, list):
-                return [{"type": "text", "text": text}, *content]
-            return content
-
-        def append_tool_result_messages_yaml(
-            tool_call: ToolCallRequest, result_: Any, *, started_at: datetime,
-            duration_seconds: float,
-        ):
-            """将一次工具调用结果转换为对话历史消息。"""
-            timing = f"【工具调用】发起时间：{started_at:%H:%M:%S}；耗时：{duration_seconds:.2f} 秒"
-            result_ = prepend_text(result_, timing)
-            # 创建工具调用结果消息
-            if isinstance(result_, str):
-                _append_turn_message(
-                    messages_yaml, turn_messages,
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": result_,
-                    }
-                )
-            elif isinstance(result_, list):
-                # 把带_meta属性的字典过滤出来
-                others = []
-                for i in result_:
-                    if isinstance(i, dict) and "_meta" in i:
-                        # 提取_meta属性，组装成消息
-                        _meta = i.pop("_meta")
-                        with_metas.extend([{"type": "text", "text": _meta}, i])
-                    else:
-                        others.append(i)
-                _append_turn_message(
-                    messages_yaml, turn_messages,
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": others,
-                    }
-                )
-
-        # 从下方的 schedule(collect()) 开始读：collect 收集同批工具的返回值，
-        # 普通结果和文件发送请求直接入队，需要交互或后台处理的交给独立协程。
-        # 这样即使工具 A 在等用户答复，主循环也能先发出工具 B 的结果。
-
-        # /answer 按 (user_id, session_id) 查找唯一的待答请求，同批提问和确认必须排队。
-        interaction_lock = asyncio.Lock()
-        # 主循环按入队顺序处理三种消息：
-        # dict 是要发给用户的提问或确认，元组是 (工具结果, 是否经用户确认后执行)，
-        # Task 表示一个收集或处理结果的协程已经结束。
-        events = asyncio.Queue[dict[str, str] | tuple[ToolExecutionResult, bool] | asyncio.Task[None]]()
-        workers: set[asyncio.Task[None]] = set()
-        # 暂存执行器已移交、但处理协程还没来得及接手的工具任务。
-        unclaimed: set[asyncio.Task[ToolExecutionResult]] = set()
-
-        def schedule(coro: Coroutine[Any, Any, None]) -> None:
-            worker = asyncio.create_task(coro)
-            workers.add(worker)
-            # 完成通知排在该协程的结果之后。主循环收到通知才移除 worker，
-            # 避免最后一个协程结束时，队列里还有结果没发出去。
-            worker.add_done_callback(events.put_nowait)
-
-        async def interact(execution: ToolExecutionResult) -> tuple[ToolExecutionResult, float | None]:
-            request = execution.value
-            tool_call = execution.call
-            async with interaction_lock:
-                if isinstance(request, ExecutionRequest):
-                    event = {"event": "execution_confirmation", "context": request.confirmation.model_dump_json()}
-                elif isinstance(request, QuestionRequest):
-                    event = {"event": "question", "context": request.question.model_dump_json()}
-                else:
-                    raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={tool_call.name})")
-
-                session_key = (user_id, session_id)
-                pending = PendingAnswer(event=asyncio.Event())
-                # 先登记再发送，确保用户立即回复时，/answer 也能找到并唤醒这里的等待者。
-                self.PENDING_ANSWERS[session_key] = pending
-                start = time.perf_counter()
-                try:
-                    events.put_nowait(event)
-                    await asyncio.wait_for(pending.event.wait(), timeout=answer_utils.USER_TIMEOUT)
-                    answer = pending.answer
-                except TimeoutError:
-                    logger.warning("User response timed out tool={}", tool_call.name)
-                    answer = None
-                finally:
-                    self.PENDING_ANSWERS.pop(session_key, None)
-                elapsed = time.perf_counter() - start
-
-            # 普通提问直接把答复作为工具结果。只有用户确认执行时，才返回等待秒数供后续累加。
-            if isinstance(request, QuestionRequest):
-                return replace(
-                    execution, value=answer if answer is not None else "User timeout answering the question",
-                    succeeded=answer is not None, duration_seconds=elapsed,
-                ), None
-            if answer != "confirm":
-                if answer is None:
-                    error = "用户确认超时，工具未执行。"
-                elif answer == "cancel":
-                    error = "用户取消执行，工具未执行。"
-                else:
-                    error = "执行确认回复格式异常，工具未执行。"
-                return replace(execution, value=error, succeeded=False, duration_seconds=elapsed), None
-
-            # 此时已释放交互锁，执行工具期间可以继续询问下一个问题。
-            executed = await self.tool_executor.execute_function(
-                tool_call,
-                response.tool_call_funcs[tool_call.name].execution_function,
-                request.confirmation.arguments,
-                loop_count=loop_count,
-                session_metadata=session_metadata,
-                user_id=user_id,
-                sender_name=sender_name,
-                channel=channel,
-                session_id=session_id,
-            )
-            if isinstance(executed.value, PostProcessRequest) and not isinstance(executed.value, YieldRequest):
-                raise TypeError(f"确认执行后不允许返回 {type(executed.value).__name__} (tool={tool_call.name})")
-            return executed, elapsed
-
-        async def process_background(execution: ToolExecutionResult) -> ToolExecutionResult:
-            if isinstance(execution.value, YieldRequest):
-                # 首次等待已结束，原工具仍在运行。登记成功后由后台保存最终结果。
-                task = execution.value.task
-                unclaimed.discard(task)
-                try:
-                    background_task_id = await save_background_task(user_id, session_id, task)
-                except OSError:
-                    # 登记失败时只等待这次调用，不阻塞同批其他结果。
-                    logger.exception("Cannot create background task file, waiting for tool to finish")
-                    return await task
-            elif isinstance(execution.value, WaitRequest):
-                # wait_tool 只查询已有任务。等待结束时若仍在运行，沿用原任务 ID。
-                args = execution.value.args
-                execution = await self.tool_executor.run_tool_call(
-                    execution.call,
-                    lambda: wait_for_task(args, user_id=user_id, session_id=session_id),
-                    not_interactive=not_interactive,
-                    loop_count=loop_count,
-                )
-                if not isinstance(execution.value, RunningTask):
-                    return execution
-                background_task_id = args.task_id
-            else:
-                raise TypeError(f"未处理的工具请求类型: {type(execution.value).__name__} (tool={execution.call.name})")
-
-            return replace(execution, value=running_receipt(background_task_id), background_task_id=background_task_id)
-
-        async def process_interactive(execution: ToolExecutionResult) -> None:
-            started_at = execution.started_at
-            execution, confirmation_seconds = await interact(execution)
-            # 确认后执行的工具也可能转入后台。登记失败时要检查原工具的最终返回值。
-            if isinstance(execution.value, YieldRequest):
-                execution = await process_background(execution)
-                if isinstance(execution.value, PostProcessRequest):
-                    raise TypeError(f"确认执行后不允许返回 {type(execution.value).__name__} (tool={execution.call.name})")
-            if confirmation_seconds is not None:
-                execution = replace(
-                    execution, started_at=started_at, duration_seconds=confirmation_seconds + execution.duration_seconds,
-                )
-            events.put_nowait((execution, confirmation_seconds is not None))
-
-        async def process_noninteractive(execution: ToolExecutionResult) -> None:
-            execution = await process_background(execution)
-            events.put_nowait((execution, False))
-
-        async def collect() -> None:
-            async with aclosing(self.tool_executor.execute(
-                response.tool_calls,
-                tool_call_funcs=response.tool_call_funcs,
-                allow_background=True,
-                not_interactive=not_interactive,
-                loop_count=loop_count,
-                session_metadata=session_metadata,
-                user_id=user_id,
-                sender_name=sender_name,
-                channel=channel,
-                session_id=session_id,
-            )) as executions:
-                async for execution in executions:
-                    request = execution.value
-                    if not isinstance(request, PostProcessRequest):
-                        events.put_nowait((execution, False))
-                        continue
-
-                    if isinstance(request, InteractivePostProcessRequest):
-                        schedule(process_interactive(execution))
-                    elif isinstance(request, NonInteractivePostProcessRequest):
-                        # 发送文件只需主循环写历史并推送事件，无需启动协程。
-                        if isinstance(request, SendFileRequest):
-                            events.put_nowait((execution, False))
-                            continue
-                        if isinstance(request, YieldRequest):
-                            unclaimed.add(request.task)
-                        schedule(process_noninteractive(execution))
-                    else:
-                        raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={execution.call.name})")
-
-        schedule(collect())
-        try:
-            while workers:
-                item = await events.get()
-                if isinstance(item, asyncio.Task):
-                    # collect 任务本身，代表已结束
-                    workers.remove(item)
-                    item.result()
-                    continue
+        async with aclosing(batch.stream(calls)) as items:
+            async for item in items:
                 if isinstance(item, dict):
-                    # 交互卡片 —— 确认、询问
                     yield item
-                    continue
-
-                # 不卡住的工具结果
-                execution, confirmed = item
-                tool_call = execution.call
-                result = execution.value
-                file_source = None
-                background_task_id = execution.background_task_id
-                if isinstance(result, SendFileRequest):
-                    file_source = result.source
-                    logger.info("Sending file {}", file_source)
-                    result = f"文件已发送：{file_source}"
-                elif isinstance(result, PostProcessRequest):
-                    raise TypeError(f"未处理的工具请求类型: {type(result).__name__} (tool={tool_call.name})")
-
-                history_result = result
-                if confirmed:
-                    history_result = prepend_text(result, "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。")
-                append_tool_result_messages_yaml(
-                    tool_call, history_result, started_at=execution.started_at, duration_seconds=execution.duration_seconds,
-                )
-                if file_source is not None:
-                    yield {"event": "send_file", "context": file_source}
-
-                tool_call_result = {
-                    "tool_call_id": tool_call.id,
-                    "name": tool_call.name,
-                    "result": result if background_task_id else history_result,
-                    "duration_seconds": execution.duration_seconds,
-                    "success": execution.succeeded,
-                }
-                if background_task_id:
-                    tool_call_result["background_task_id"] = background_task_id
-                yield {"event": "tool_call_result", "context": json.dumps(tool_call_result)}
-        finally:
-            # 事件流提前关闭时，取消收集和处理协程，再清理尚未接手的工具任务。
-            # 已成功登记的后台任务继续运行，结果可通过 wait_tool 查询。
-            for worker in workers:
-                worker.cancel()
-            with anyio.CancelScope(shield=True):
-                await asyncio.gather(*workers, return_exceptions=True)
-                await cancel_tool_calls(*unclaimed)
-
-        # 如果包含_meta属性，则把这类消息转成user消息
-        if with_metas:
-            _append_turn_message(
-                messages_yaml, turn_messages,
-                {
-                    "role": "user",
-                    "content": with_metas,
-                }
-            )
+                else:
+                    for event in messages.result(item):
+                        yield event
+        messages.finish()
 
     # ----------------- agent loop run -----------------
 
@@ -492,7 +183,7 @@ class AgentLoop:
         messages_yaml = set_system_prompt(history_messages, system_prompt, context_messages)
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
-        _append_turn_message(
+        append_turn_message(
             messages_yaml, turn_messages,
             await build_user_prompt(message=message, workspace=self.workspace),
         )
@@ -538,7 +229,7 @@ class AgentLoop:
                         "Provider chat failed loop_count={}",
                         loop_count,
                     )
-                    _append_turn_message(
+                    append_turn_message(
                         messages_yaml, turn_messages,
                         {
                             "role": "user",
@@ -590,12 +281,12 @@ class AgentLoop:
                 if pending:
                     # 如果没有工具调用，则记录助手消息。
                     if not has_tool_calls and final_content is not None:
-                        _append_turn_message(
+                        append_turn_message(
                             messages_yaml, turn_messages, {"role": "assistant", "content": final_content},
                         )
                     # 记录待处理消息。
                     for incoming in pending:
-                        _append_turn_message(
+                        append_turn_message(
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )
@@ -609,7 +300,7 @@ class AgentLoop:
                 logger.warning("Agent loop finished without final content")
 
             # 先记录助手消息，再发送异常兜底内容。
-            _append_turn_message(messages_yaml, turn_messages, {"role": "assistant", "content": final_content})
+            append_turn_message(messages_yaml, turn_messages, {"role": "assistant", "content": final_content})
 
             if final_content_error:
                 yield {"event": "assistant", "context": final_content}
@@ -622,7 +313,7 @@ class AgentLoop:
                     inbox.close()
                     # 停止或异常时保留已接收但还没有处理的消息。
                     for incoming in inbox.drain():
-                        _append_turn_message(
+                        append_turn_message(
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )

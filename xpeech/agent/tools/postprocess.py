@@ -22,6 +22,7 @@ class ToolExecutionResult:
     duration_seconds: float
     started_at: datetime
     background_task_id: str | None = None
+    confirmed: bool = False
 
 
 class PostProcessRequest:

@@ -158,3 +158,39 @@ async def test_cancelling_tool_events_cancels_pending_tools(tmp_path):
             await consumer
 
     assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_shared_multimodal_result_preserves_metadata_across_calls(tmp_path):
+    text = {"type": "text", "text": "preview"}
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ=="}}
+    shared = [text, {**image, "_meta": "report.png"}]
+
+    async def render():
+        return shared
+
+    agent = AgentLoop.__new__(AgentLoop)
+    agent.tool_executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
+    response = SimpleNamespace(
+        tool_calls=[ToolCallRequest(id=str(i), name="render", arguments={}) for i in range(2)],
+        content="",
+        tool_call_funcs={"render": render},
+    )
+    history, turn = [], []
+    events = [
+        event async for event in agent.tool_call(
+            response, history, 0, "user", "session", "Alice", channel="test",
+            turn_messages=turn, not_interactive=False,
+        )
+    ]
+
+    assert shared[1]["_meta"] == "report.png"
+    assert [event["event"] for event in events] == ["tool_call", "tool_call_result", "tool_call_result"]
+    for event in events[1:]:
+        assert json.loads(event["context"])["result"] == [text, image]
+    assert [message["role"] for message in history] == ["assistant", "tool", "tool", "user"]
+    for message in history[1:3]:
+        assert message["content"][1:] == [text]
+    assert history[-1]["content"] == [{"type": "text", "text": "report.png"}, image] * 2
+    assert turn == history
+    assert turn[-1]["content"] is not history[-1]["content"]
