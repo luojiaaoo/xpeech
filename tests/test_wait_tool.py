@@ -135,42 +135,110 @@ async def test_session_tasks_isolate_users_and_close_on_shutdown():
     assert not background.SESSION_TOOL_TASKS
 
 
-@pytest.mark.asyncio
-async def test_results_expire_independently_in_active_session(tmp_path, monkeypatch):
-    monkeypatch.setattr("xpeech.agent.tools.wait_tool.RESULT_TTL_SECONDS", 0.01)
-    key = ("alice", "session")
-    release = asyncio.Event()
-    executor = ToolExecutor(tmp_path, 1000)
-
-    async def fast():
-        return "uncollected"
-
-    async def lookup():
+def register_background_task(pool, release):
+    async def run():
         await release.wait()
-        return "done"
+        return SimpleNamespace(succeeded=True, value="done")
 
+    task = asyncio.create_task(run())
+    task_id = json.loads(pool.register(task))["task_id"]
+    return task_id, task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("completed_index", "evicted_index"), [(1, 1), (55, 55), (56, 0)])
+async def test_session_capacity_prefers_completed_tasks_and_protects_latest_eight(tasks, completed_index, evicted_index):
+    running = asyncio.Event()
+    finished = asyncio.Event()
+    entries = [
+        register_background_task(tasks, finished if index in (completed_index, completed_index + 1, 63) else running)
+        for index in range(64)
+    ]
+    finished.set()
+    await entries[completed_index][1]
+    assert all(tasks.is_registered(task) for _, task in entries)
+
+    register_background_task(tasks, running)
+    with pytest.raises(ToolTaskError, match="evicted"):
+        await tasks.wait(entries[evicted_index][0], 0)
+    await asyncio.sleep(0)
+    assert entries[0][1].cancelled() == (evicted_index == 0)
+    assert await tasks.wait(entries[63][0], 0) == "done"
+    assert all(tasks.is_registered(task) for i, (_, task) in enumerate(entries) if i not in (evicted_index, 63))
+
+
+@pytest.mark.asyncio
+async def test_poll_refreshes_recency_across_turns():
+    key = ("alice", "session")
+    running = asyncio.Event()
     pool = background.acquire_tool_tasks(*key)
     try:
-        first = await invoke(executor, pool, wrap_tool(fast, background=True), yield_time_ms=0)
-        second = await invoke(executor, pool, wrap_tool(lookup, background=True), yield_time_ms=0)
-        completed_id = json.loads(first.value)["task_id"]
-        running_id = json.loads(second.value)["task_id"]
+        entries = [register_background_task(pool, running) for _ in range(64)]
         background.release_tool_tasks(*key)
         assert background.acquire_tool_tasks(*key) is pool
-        await asyncio.sleep(0.03)
-        with pytest.raises(ToolTaskError, match="expired"):
-            await pool.wait(completed_id, 0)
-        assert json.loads(await pool.wait(running_id, 0))["status"] == "running"
-        assert background.SESSION_TOOL_TASKS[key] is pool
-        background.release_tool_tasks(*key)
-        release.set()
-        async with asyncio.timeout(1):
-            while key in background.SESSION_TOOL_TASKS:
-                await asyncio.sleep(0.01)
-        with pytest.raises(ToolTaskError, match="expired"):
-            await pool.wait(running_id, 0)
+        first_id, first = entries[0]
+        assert json.loads(await pool.wait(first_id, 0))["status"] == "running"
+        register_background_task(pool, running)
+        with pytest.raises(ToolTaskError, match="evicted"):
+            await pool.wait(entries[1][0], 0)
+        running.set()
+        assert await pool.wait(first_id, 1000) == "done"
+        assert not first.cancelled()
+        assert entries[1][1].cancelled()
     finally:
         await background.close_session_tool_tasks(*key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_wait", [False, True])
+async def test_capacity_skips_tasks_with_active_waiters(tasks, cancel_wait):
+    running = asyncio.Event()
+    first_id, first = register_background_task(tasks, running)
+    waiters = [asyncio.create_task(tasks.wait(first_id, 30_000)) for _ in range(2)]
+    await asyncio.sleep(0)
+    waiters[0].cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiters[0]
+    if cancel_wait:
+        waiters[1].cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiters[1]
+
+    entries = [register_background_task(tasks, running) for _ in range(64)]
+    running.set()
+    await asyncio.gather(first, entries[0][1], return_exceptions=True)
+    assert first.cancelled() == cancel_wait
+    assert entries[0][1].cancelled() == (not cancel_wait)
+    if not cancel_wait:
+        assert await waiters[1] == "done"
+
+
+@pytest.mark.asyncio
+async def test_capacity_lets_waiter_collect_finished_task_before_cancelling_other_work(tasks):
+    finished = asyncio.Event()
+    running = asyncio.Event()
+    task_id, first = register_background_task(tasks, finished)
+    waiter = asyncio.create_task(tasks.wait(task_id, 30_000))
+    await asyncio.sleep(0)
+    entries = [register_background_task(tasks, running) for _ in range(63)]
+    finished.set()
+    await asyncio.sleep(0)
+    assert first.done() and not waiter.done()
+    register_background_task(tasks, running)
+    assert await waiter == "done"
+    assert all(not task.done() for _, task in entries)
+
+
+@pytest.mark.asyncio
+async def test_capacity_is_soft_when_all_candidates_are_in_use(tasks):
+    running = asyncio.Event()
+    entries = [register_background_task(tasks, running) for _ in range(64)]
+    waiters = [asyncio.create_task(tasks.wait(task_id, 30_000)) for task_id, _ in entries]
+    await asyncio.sleep(0)
+    new_id, _ = register_background_task(tasks, running)
+    running.set()
+    assert await asyncio.gather(*waiters) == ["done"] * 64
+    assert await tasks.wait(new_id, 1000) == "done"
 
 
 @pytest.mark.asyncio

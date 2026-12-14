@@ -26,7 +26,7 @@ def acquire_tool_tasks(user_id: str, session_id: str) -> ToolTasks:
 
 
 def release_tool_tasks(user_id: str, session_id: str) -> None:
-    """轮次结束后，全部任务被领取或过期时释放空池。"""
+    """轮次结束后，所有结果已领取且取消清理完成时释放空池。"""
     key = (user_id, session_id)
     pool = SESSION_TOOL_TASKS.get(key)
     if pool is None:
