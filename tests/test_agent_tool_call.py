@@ -7,19 +7,16 @@ import pytest
 
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools.postprocess import (
-    InteractivePostProcessRequest,
-    NonInteractivePostProcessRequest,
-    PostProcessRequest,
-    SendFileRequest,
-)
+from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest
 from xpeech.provider.schema import ToolCallRequest
 
 
+class UnknownRequest(PostProcessRequest):
+    pass
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("request_type", [
-    PostProcessRequest, InteractivePostProcessRequest, NonInteractivePostProcessRequest,
-])
+@pytest.mark.parametrize("request_type", [PostProcessRequest, UnknownRequest])
 async def test_unhandled_postprocess_requests_raise_before_recording_result(tmp_path, request_type):
     async def unknown_tool():
         return request_type()

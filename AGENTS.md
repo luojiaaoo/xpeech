@@ -1081,8 +1081,8 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 `xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
 每次模型响应中的工具调用由一个 `ToolCallBatch` 并发处理，负责等待用户答复、后台任务交接和取消清理。
 `tool_messages.py` 中的 `ToolMessages` 负责写入上下文和本轮归档，并生成 `tool_call`、`send_file` 和 `tool_call_result` 事件。
-`InteractivePostProcessRequest` 包括 `ExecutionRequest`（执行确认）和 `QuestionRequest`（追问）。同一会话一次只等待一个答复，收到答复或超时后才展示下一项。确认后的工具执行不占用答复位置。
-`NonInteractivePostProcessRequest` 包括 `SendFileRequest`（发送文件）、`YieldRequest`（登记仍在运行的任务）和 `WaitRequest`（查询后台任务）。等待答复期间，这些请求和普通工具结果仍按完成顺序处理、写入历史并推送。
+五种请求都直接继承 `PostProcessRequest`。`ToolCallBatch` 为 `ExecutionRequest`（执行确认）、`QuestionRequest`（追问）、`YieldRequest`（登记后台任务）和 `WaitRequest`（查询后台任务）分别调度协程。`SendFileRequest`（发送文件）和普通工具结果直接交给 `ToolMessages`。
+只有执行确认和追问需要等待用户答复。同一会话一次只等待一个答复，收到答复或超时后才展示下一项。确认后的工具执行不占用答复位置。等待答复期间，其他工具结果仍按完成顺序写入历史并推送。
 `ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，包装函数开始计算本次调用的首次等待时间。
 工具在窗口内完成时直接返回原结果。超过窗口时，`YieldRequest` 将同一个任务交给 `AgentLoop`，
 由 `wrappers/background.py` 写入运行状态并返回任务 ID。确认后执行的工具也使用相同的等待机制。

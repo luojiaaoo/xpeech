@@ -100,7 +100,9 @@ class AgentLoop:
         """记录本批调用，按完成顺序推送交互事件和工具结果。"""
         calls = response.tool_calls
         logger.info("Processing tool calls loop_count={} count={}", loop_count, len(calls))
+        # 初始化 messages_yaml / turn_messages
         messages = ToolMessages(messages_yaml, turn_messages)
+        # tools 调用事件
         yield messages.start(response.content, calls)
 
         batch = ToolCallBatch(

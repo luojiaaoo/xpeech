@@ -17,7 +17,6 @@ from .tools.postprocess import (
     ExecutionRequest,
     PostProcessRequest,
     QuestionRequest,
-    SendFileRequest,
     ToolExecutionResult,
     WaitRequest,
     YieldRequest,
@@ -98,12 +97,12 @@ class ToolCallBatch:
         async with aclosing(executions):
             async for execution in executions:
                 request = execution.value
-                if not isinstance(request, PostProcessRequest) or isinstance(request, SendFileRequest):
+                if isinstance(request, (QuestionRequest, ExecutionRequest, YieldRequest, WaitRequest)):
+                    if isinstance(request, YieldRequest):
+                        self._unclaimed.add(request.task)
+                    self._schedule(self._process(execution))
+                else:
                     self._events.put_nowait(execution)
-                    continue
-                if isinstance(request, YieldRequest):
-                    self._unclaimed.add(request.task)
-                self._schedule(self._process(execution))
 
     async def _process(self, execution: ToolExecutionResult) -> None:
         """独立等待每个请求，避免阻塞同批其他工具的结果。"""

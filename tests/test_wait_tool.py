@@ -12,7 +12,6 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import (
     ExecutionRequest,
-    NonInteractivePostProcessRequest,
     PostProcessRequest,
     QuestionRequest,
     SendFileRequest,
@@ -75,7 +74,7 @@ async def invoke(executor, func, call_id="call", session="session", **args):
 @pytest.mark.asyncio
 async def test_provider_preserves_postprocess_requests(tmp_path, make_openai_sdk_client):
     assert issubclass(YieldRequest, PostProcessRequest)
-    assert issubclass(WaitRequest, NonInteractivePostProcessRequest)
+    assert issubclass(WaitRequest, PostProcessRequest)
     assert not issubclass(WaitToolArgs, PostProcessRequest)
 
     release = asyncio.Event()
