@@ -3,7 +3,7 @@
 import asyncio
 from copy import deepcopy
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from ..wait_tool import MAX_YIELD_MS, ToolTasks, YieldTime
 
@@ -50,9 +50,7 @@ async def close_all_tool_tasks() -> None:
     await asyncio.gather(*(close_session_tool_tasks(*key) for key in SESSION_TOOL_TASKS))
 
 
-def yield_tool_fields(model: type[BaseModel]) -> dict:
-    if "yield_time_ms" in model.model_fields:
-        raise ValueError("Tool already defines yield_time_ms")
+def yield_tool_fields() -> dict:
     return {"yield_time_ms": (YieldTime, Field(default=DEFAULT_YIELD_MS, description=_YIELD_DESCRIPTION))}
 
 
@@ -61,7 +59,10 @@ def yield_tool_schema(schema: dict) -> dict:
     schema = deepcopy(schema)
     function = schema["function"]
     parameters = function["parameters"]
-    parameters.setdefault("properties", {})["yield_time_ms"] = {
+    properties = parameters.setdefault("properties", {})
+    if "yield_time_ms" in properties:
+        raise ValueError(f"Tool '{function['name']}' already defines reserved parameter: yield_time_ms")
+    properties["yield_time_ms"] = {
         "type": "integer", "minimum": 0, "maximum": MAX_YIELD_MS, "description": _YIELD_DESCRIPTION,
     }
     if function.get("strict"):

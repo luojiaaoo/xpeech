@@ -71,10 +71,7 @@ def execution_request_description(description: str, confirmation: ExecutionConfi
     return "\n\n".join(parts).strip()
 
 
-def execution_request_fields(model: type[BaseModel], confirmation: ExecutionConfirmationParam) -> dict:
-    for parameter in EXECUTION_PARAMETERS:
-        if parameter in model.model_fields:
-            raise ValueError(f"Tool already defines reserved parameter: {parameter}")
+def execution_request_fields(confirmation: ExecutionConfirmationParam) -> dict:
     fields = {
         EXECUTION_DESCRIPTION: (str, Field(description=_DESCRIPTION, min_length=1, pattern=r"\S")),
         EXECUTION_TITLE: (str, Field(default=DEFAULT_EXECUTION_TITLE, description=_TITLE, min_length=1, pattern=r"\S")),
@@ -96,7 +93,7 @@ def execution_request_schema(
     properties = parameters.setdefault("properties", {})
     for name in EXECUTION_PARAMETERS:
         if name in properties:
-            raise ValueError(f"Tool already defines reserved parameter: {name}")
+            raise ValueError(f"Tool '{function['name']}' already defines reserved parameter: {name}")
     properties[EXECUTION_DESCRIPTION] = {
         "type": "string",
         "description": _DESCRIPTION,

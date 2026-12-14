@@ -1110,7 +1110,10 @@ Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工�
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
 启用后，模型可在每次调用时通过 `yield_time_ms` 指定等待时长，省略时默认等待 10 秒。
 `register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
-MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。远端已声明同名参数时，保留业务含义并跳过等待包装。
+MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。
+包装时检查原函数的 `tool_tasks` 参数、业务字段名和顶层输入别名。已有 `tool_tasks`、开启后台等待时已有 `yield_time_ms`、
+开启确认时已有 `execution_description`、`execution_title` 或 `request_user_confirmation`，均在注册时抛出
+`ValueError`，指出工具名和冲突参数。内置工具与 MCP 工具使用相同规则。
 
 ### 工具安全
 
