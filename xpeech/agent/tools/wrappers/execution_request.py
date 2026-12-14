@@ -1,4 +1,4 @@
-"""按需请求执行确认的工具包装器。"""
+"""定义执行确认规则、工具参数及 MCP schema。"""
 
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from pydantic import Field, create_model
+from pydantic import BaseModel, Field
 
 from ....utils.answer import (
     DEFAULT_EXECUTION_TITLE,
@@ -16,7 +16,6 @@ from ....utils.answer import (
     REQUEST_USER_CONFIRMATION,
 )
 from ....utils.helper import ensure_async
-from ..helper import get_tool_model_cls
 from ..postprocess import ExecutionRequest
 
 # 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
@@ -41,8 +40,23 @@ class ExecutionConfirmationParam:
     callback: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None
     prompt: str | None = None
 
+    async def should_confirm(self, args: BaseModel) -> bool:
+        """传给回调的 JSON 仅包含调用时提供的字段。"""
+        if self.callback is None:
+            decision = ExecutionDecision.CONFIRM if self.prompt is None else ExecutionDecision.ALLOW
+        else:
+            callback = ensure_async(self.callback)
+            decision = await callback(args.model_dump_json(exclude_unset=True))
+        if not isinstance(decision, ExecutionDecision):
+            raise TypeError("requires_confirmation.callback must return an ExecutionDecision")
+        if decision is ExecutionDecision.DENY:
+            raise PermissionError("发现高危命令，直接拒绝执行。")
+        return decision is ExecutionDecision.CONFIRM or (
+            self.prompt is not None and getattr(args, REQUEST_USER_CONFIRMATION)
+        )
 
-def _tool_description(description: str, confirmation: ExecutionConfirmationParam) -> str:
+
+def execution_request_description(description: str, confirmation: ExecutionConfirmationParam) -> str:
     """内置工具和 MCP 工具共用相同的确认说明。"""
     parts = [description, _DESCRIPTION]
     if confirmation.prompt is not None:
@@ -57,63 +71,19 @@ def _tool_description(description: str, confirmation: ExecutionConfirmationParam
     return "\n\n".join(parts).strip()
 
 
-def build_execution_request_tool(
-    function: Callable,
-    requires_confirmation: ExecutionConfirmationParam | None = None,
-) -> Callable:
-    """创建同名工具，默认返回标记，交由 Agent 询问用户后执行。
-
-    requires_confirmation.callback 接收包含执行说明、确认文案和原工具参数的 JSON 字符串
-    （仅包含调用时提供的字段），支持同步或异步函数，必须返回 ExecutionDecision。
-    requires_confirmation.prompt 注入模型判断提示词，并增加 request_user_confirmation: bool = False 参数。
-    回调返回 CONFIRM 或模型要求确认时询问用户；回调返回 DENY 时始终拒绝，不询问用户。
-    回调异常或返回其他类型时按工具错误处理，不执行原函数。两种规则均未提供时每次询问。
-    """
-    confirmation = requires_confirmation or ExecutionConfirmationParam()
-    model_info = get_tool_model_cls(function)
-    for name in EXECUTION_PARAMETERS:
-        if name in model_info.model_cls.model_fields:
-            raise ValueError(f"Tool already defines reserved parameter: {name}")
-    extra_fields = {}
+def execution_request_fields(model: type[BaseModel], confirmation: ExecutionConfirmationParam) -> dict:
+    for parameter in EXECUTION_PARAMETERS:
+        if parameter in model.model_fields:
+            raise ValueError(f"Tool already defines reserved parameter: {parameter}")
+    fields = {
+        EXECUTION_DESCRIPTION: (str, Field(description=_DESCRIPTION, min_length=1, pattern=r"\S")),
+        EXECUTION_TITLE: (str, Field(default=DEFAULT_EXECUTION_TITLE, description=_TITLE, min_length=1, pattern=r"\S")),
+    }
     if confirmation.prompt is not None:
-        extra_fields[REQUEST_USER_CONFIRMATION] = (
+        fields[REQUEST_USER_CONFIRMATION] = (
             bool, Field(default=False, description=_REQUEST_USER_CONFIRMATION_DESCRIPTION),
         )
-    model_cls = create_model(
-        f"{function.__name__}ExecutionArgs",
-        __base__=model_info.model_cls,
-        execution_description=(str, Field(description=_DESCRIPTION, min_length=1, pattern=r"\S")),
-        execution_title=(str, Field(default=DEFAULT_EXECUTION_TITLE, description=_TITLE, min_length=1, pattern=r"\S")),
-        **extra_fields,
-    )
-
-    execution_function = ensure_async(function)
-    check_confirmation = ensure_async(confirmation.callback) if confirmation.callback is not None else None
-
-    async def execution_request(args, *, tool_tasks=None) -> Any:
-        if check_confirmation is None:
-            decision = ExecutionDecision.CONFIRM if confirmation.prompt is None else ExecutionDecision.ALLOW
-        else:
-            decision = await check_confirmation(args.model_dump_json(exclude_unset=True))
-        if not isinstance(decision, ExecutionDecision):
-            raise TypeError("requires_confirmation.callback must return an ExecutionDecision")
-        if decision is ExecutionDecision.DENY:
-            raise PermissionError("发现高危命令，直接拒绝执行。")
-        if decision is ExecutionDecision.CONFIRM or (
-            confirmation.prompt is not None and args.request_user_confirmation
-        ):
-            return EXECUTION_REQUEST
-        arguments = args.model_dump(exclude=EXECUTION_PARAMETERS, exclude_unset=True)
-        original_args = (model_info.model_cls(**arguments),) if model_info.has_pydantic_param else ()
-        if model_info.has_tool_tasks:
-            return await execution_function(*original_args, tool_tasks=tool_tasks)
-        return await execution_function(*original_args)
-
-    execution_request.__name__ = function.__name__
-    execution_request.__annotations__ = {"args": model_cls, "return": Any}
-    execution_request.__doc__ = _tool_description(function.__doc__ or function.__name__, confirmation)
-    execution_request.execution_function = execution_function
-    return execution_request
+    return fields
 
 
 def execution_request_schema(
@@ -142,7 +112,7 @@ def execution_request_schema(
     }
     parameters.setdefault("required", []).append(EXECUTION_DESCRIPTION)
     confirmation = requires_confirmation or ExecutionConfirmationParam()
-    function["description"] = _tool_description(function.get("description") or "", confirmation)
+    function["description"] = execution_request_description(function.get("description") or "", confirmation)
     if confirmation.prompt is not None:
         properties[REQUEST_USER_CONFIRMATION] = {
             "type": "boolean",

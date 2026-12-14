@@ -12,7 +12,7 @@ from xpeech.agent.loop import AgentLoop
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
-from xpeech.agent.tools.wrappers.execution_request import ExecutionConfirmationParam, ExecutionDecision, build_execution_request_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
 from xpeech.provider.schema import ToolCallRequest
 from xpeech.subapp.channel.feishu import conversation as conversation_module
 from xpeech.subapp.channel.feishu import delivery, tools
@@ -565,9 +565,9 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
 
     sandbox = SimpleNamespace(idle_timeout=60, run=run)
     monkeypatch.setattr(shell_module.sandbox, "SandboxExecutor", lambda *_args, **_kwargs: sandbox)
-    shell = build_execution_request_tool(
+    shell = wrap_tool(
         shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-        ExecutionConfirmationParam(callback=lambda _: ExecutionDecision.ALLOW),
+        requires_confirmation=ExecutionConfirmationParam(callback=lambda _: ExecutionDecision.ALLOW),
     )
     calls = [
         ToolCallRequest(id=call_id, name="shell", arguments={

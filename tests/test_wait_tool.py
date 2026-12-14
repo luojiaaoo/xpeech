@@ -12,8 +12,7 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, YieldRequest
 from xpeech.agent.tools.wait_tool import ToolTasks, WaitToolArgs, wait_tool
-from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
-from xpeech.agent.tools.wrappers.background import build_yield_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool, wrap_tool
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 
@@ -106,7 +105,7 @@ async def test_same_task_id_in_two_turns_is_isolated(tmp_path, tasks, monkeypatc
     async def lookup(args: Args):
         return args.query
 
-    wrapped = build_yield_tool(lookup)
+    wrapped = wrap_tool(lookup, background=True)
     try:
         first, second = await asyncio.gather(
             invoke(executor, tasks, wrapped, query="first", yield_time_ms=0),
@@ -131,7 +130,7 @@ async def test_wait_timeout_preserves_task_and_original_output(tmp_path, tasks, 
         await release.wait()
         return "x" * 100
 
-    first = await invoke(ToolExecutor(tmp_path, 500), tasks, build_yield_tool(original), yield_time_ms=0)
+    first = await invoke(ToolExecutor(tmp_path, 500), tasks, wrap_tool(original, background=True), yield_time_ms=0)
     task_id = json.loads(first.value)["task_id"]
     wait = provider.default_tools["wait_tool"].func
     timed_out = await invoke(executor, tasks, wait, task_id=task_id, yield_time_ms=1000)
@@ -157,7 +156,7 @@ async def test_executor_only_yields_when_first_wait_expires(tmp_path, tasks):
             await release.wait()
         return args.query
 
-    wrapped = build_yield_tool(lookup)
+    wrapped = wrap_tool(lookup, background=True)
 
     calls_to_run = [
         ToolCallRequest(id=query, name="lookup", arguments={"query": query, "yield_time_ms": ms})
@@ -185,7 +184,7 @@ async def test_direct_execution_without_task_table_waits_for_original_result(tmp
 
     result = await ToolExecutor(tmp_path, 1000).execute_one(
         ToolCallRequest(id="1", name="lookup", arguments={"yield_time_ms": 0}),
-        tool_call_funcs={"lookup": build_yield_tool(lookup)},
+        tool_call_funcs={"lookup": wrap_tool(lookup, background=True)},
     )
     assert result.succeeded and result.value == "done"
 
@@ -216,7 +215,7 @@ async def test_closing_another_batch_preserves_pending_handoff(tmp_path, tasks):
 
     first = executor.execute(
         [ToolCallRequest(id="1", name="slow", arguments={"yield_time_ms": 0})],
-        tool_call_funcs={"slow": build_yield_tool(slow)}, tool_tasks=tasks,
+        tool_call_funcs={"slow": wrap_tool(slow, background=True)}, tool_tasks=tasks,
     )
     try:
         pending = (await anext(first)).value
@@ -239,7 +238,7 @@ async def test_initial_waits_run_concurrently(tmp_path, tasks):
         return args.query
 
     response = SimpleNamespace(
-        content="", tool_call_funcs={"lookup": build_yield_tool(lookup)},
+        content="", tool_call_funcs={"lookup": wrap_tool(lookup, background=True)},
         tool_calls=[ToolCallRequest(id=q, name="lookup", arguments={"query": q}) for q in ("a", "b")],
     )
     async with asyncio.timeout(2):
@@ -271,7 +270,7 @@ async def test_close_batch_cancels_work_before_handoff(tmp_path, tasks, yield_ti
             ToolCallRequest(id="1", name="fast", arguments={}),
             ToolCallRequest(id="2", name="slow", arguments={"yield_time_ms": yield_time_ms}),
         ],
-        tool_call_funcs={"fast": fast, "slow": build_yield_tool(slow)}, tool_tasks=tasks,
+        tool_call_funcs={"fast": fast, "slow": wrap_tool(slow, background=True)}, tool_tasks=tasks,
     )
     async with asyncio.timeout(2):
         assert (await anext(executions)).value == "ready"
@@ -291,7 +290,7 @@ async def test_yield_dispatches_file_request_on_collection(tmp_path, tasks, defe
             await release.wait()
         return SendFileRequest(source="report.pdf")
 
-    first = await invoke(executor, tasks, build_yield_tool(export), yield_time_ms=0 if deferred else 1000)
+    first = await invoke(executor, tasks, wrap_tool(export, background=True), yield_time_ms=0 if deferred else 1000)
     if deferred:
         assert [event["event"] for event in first.events] == ["tool_call", "tool_call_result"]
         release.set()
@@ -316,7 +315,7 @@ async def test_initial_yield_repeated_wait_and_single_collection(tmp_path, tasks
         await release.wait()
         return "found"
 
-    lookup = build_yield_tool(lookup)
+    lookup = wrap_tool(lookup, background=True)
     schema = as_tool(lookup)["function"]["parameters"]
     assert schema["properties"]["yield_time_ms"]["type"] == "integer"
     first = await asyncio.wait_for(invoke(executor, tasks, lookup, query="a", yield_time_ms=5), 1)
@@ -348,7 +347,7 @@ async def test_wrapped_tool_without_task_pool_returns_directly():
         """Find matches."""
         return args.query
 
-    wrapped = build_yield_tool(lookup)
+    wrapped = wrap_tool(lookup, background=True)
     model = get_tool_model_cls(wrapped).model_cls
     immediate = await wrapped(model(query="a", yield_time_ms=0))
     default = await wrapped(model(query="b"))
@@ -366,7 +365,7 @@ async def test_invalid_yield_does_not_start_work(tmp_path, tasks, invalid):
         calls.append(1)
         return "ok"
 
-    result = await invoke(ToolExecutor(tmp_path, 1000), tasks, build_yield_tool(tool), yield_time_ms=invalid)
+    result = await invoke(ToolExecutor(tmp_path, 1000), tasks, wrap_tool(tool, background=True), yield_time_ms=invalid)
     assert not result.succeeded and "yield_time_ms" in result.value
     assert not calls
 
@@ -384,7 +383,7 @@ async def test_wait_preserves_timeout_errors_and_original_output(tmp_path, tasks
             await asyncio.Event().wait()
         return image if outcome == "image" else "x" * 1200
 
-    first = await invoke(executor, tasks, build_yield_tool(original), yield_time_ms=0)
+    first = await invoke(executor, tasks, wrap_tool(original, background=True), yield_time_ms=0)
     task_id = json.loads(first.value)["task_id"]
     final = await asyncio.wait_for(invoke(executor, tasks, wait_tool, call_id="wait", task_id=task_id), 2)
     assert final.call.id == "wait"

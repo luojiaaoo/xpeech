@@ -27,8 +27,7 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.postprocess import ExecutionRequest
 from xpeech.agent.tools.wait_tool import wait_tool
-from xpeech.agent.tools.wrappers.background import build_yield_tool
-from xpeech.agent.tools.wrappers.execution_request import build_execution_request_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
@@ -94,10 +93,10 @@ async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, requ
         pytest.fail("unconfirmed tool must not start")
 
     if request_kind == "confirmation":
-        tool = build_execution_request_tool(build_yield_tool(restricted))
+        tool = wrap_tool(restricted, background=True, requires_confirmation=ExecutionConfirmationParam())
         arguments = {"execution_description": "测试", "yield_time_ms": 0}
     else:
-        tool = build_yield_tool(ask_user_question) if request_kind == "background_question" else ask_user_question
+        tool = wrap_tool(ask_user_question, background=True) if request_kind == "background_question" else ask_user_question
         arguments = QUESTION_FORM.model_dump()
     agent.chat.side_effect = [
         response(("tool_calls", ToolCallChunk(
@@ -116,16 +115,29 @@ async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, requ
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("decision", ["confirm", "cancel"])
-async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, decision):
+@pytest.mark.parametrize(("rule_decision", "user_answer"), [
+    (ExecutionDecision.ALLOW, None),
+    (ExecutionDecision.DENY, None),
+    (ExecutionDecision.CONFIRM, "confirm"),
+    (ExecutionDecision.CONFIRM, "cancel"),
+])
+async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_decision, user_answer):
     agent, message = turn
     release = asyncio.Event()
-    calls, contexts, results = [], [], []
+    checks, calls, contexts, results, confirmations = [], [], [], [], []
+    should_run = rule_decision is ExecutionDecision.ALLOW or user_answer == "confirm"
+
+    async def check(payload):
+        await asyncio.sleep(0)
+        checks.append(json.loads(payload))
+        return rule_decision
 
     async def slow():
         calls.append("started")
         await release.wait()
         return "original output"
+
+    tool = wrap_tool(slow, background=True, requires_confirmation=ExecutionConfirmationParam(callback=check))
 
     async def chat(**kwargs):
         contexts.append(deepcopy(kwargs["messages"]))
@@ -133,8 +145,8 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, decisi
             return response(("tool_calls", ToolCallChunk(
                 index=0, id="start", name="slow",
                 arguments=json.dumps({"execution_description": "test", "yield_time_ms": 0}),
-            )), tool_call_funcs={"slow": build_execution_request_tool(build_yield_tool(slow))})
-        if decision == "confirm" and len(contexts) == 2:
+            )), tool_call_funcs={"slow": tool})
+        if should_run and len(contexts) == 2:
             release.set()
             task_id = json.loads(contexts[-1][-1]["content"].split("\n\n")[-1])["task_id"]
             return response(("tool_calls", ToolCallChunk(
@@ -147,16 +159,19 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, decisi
         async for event in agent.run(message, inbox=SessionInbox(message)):
             if event["event"] == "execution_confirmation":
                 assert not calls
+                confirmations.append(event)
                 pending = agent.PENDING_ANSWERS[message.user_id, message.session_id]
-                pending.answer = decision
+                pending.answer = user_answer
                 pending.event.set()
             if event["event"] == "tool_call_result":
                 results.append(json.loads(event["context"]))
 
     saved = await saved_turn(agent, message)
     assert not any("<task-notification>" in str(m) for m in saved)
+    assert checks == [{"execution_description": "test", "yield_time_ms": 0}]
+    assert len(confirmations) == (1 if user_answer is not None else 0)
     tool_ids = [m["tool_call_id"] for m in saved if m["role"] == "tool"]
-    if decision == "confirm":
+    if should_run:
         assert calls == ["started"] and tool_ids == ["start", "collect"]
         assert results[-1]["tool_call_id"] == "collect" and results[-1]["result"] == "original output"
         assert contexts[-1][-1]["content"].endswith("original output")
@@ -181,7 +196,7 @@ async def test_uncollected_tool_stops_with_turn(turn, stop):
         if kwargs["messages"][-1]["role"] != "tool":
             return response(("tool_calls", ToolCallChunk(
                 index=0, id="start", name="slow", arguments='{"yield_time_ms":0}',
-            )), tool_call_funcs={"slow": build_yield_tool(slow)})
+            )), tool_call_funcs={"slow": wrap_tool(slow, background=True)})
         await started.wait()
         model_resumed.set()
         if stop:

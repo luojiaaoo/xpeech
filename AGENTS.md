@@ -1078,7 +1078,7 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 
 `xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
 子类包括 `ExecutionRequest`（执行确认）、`QuestionRequest`（追问）、`SendFileRequest`（发送文件）和 `YieldRequest`（登记仍在运行的任务）。
-`ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，`wrappers/background.py` 通知任务池开始计算首次等待时间。
+`ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，`wrap_tool` 创建的包装函数通知任务池开始计算首次等待时间。
 工具在窗口内完成时直接返回原结果，否则 `YieldRequest` 将同一个任务交给 `AgentLoop` 登记并返回任务 ID。确认后执行的工具也使用相同的等待机制。
 同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时，`wait_tool` 直接领取原任务的执行结果。记忆整理等没有任务池的调用直接等待原函数完成。
 `xpeech/agent/tools/wait_tool.py` 定义查询工具和任务池。每次 `AgentLoop.run()` 创建独立的任务池。执行器根据 `has_tool_tasks` 向 `wait_tool` 注入本轮的 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
@@ -1097,7 +1097,7 @@ Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工�
 
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
 启用后，模型可在每次调用时通过 `yield_time_ms` 指定等待时长，省略时默认等待 10 秒。
-同时传入 `requires_confirmation` 时，注册函数自动将确认逻辑放在外层。
+`register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。远端已声明同名参数时，保留业务含义并跳过等待包装。
 
 ### 工具安全

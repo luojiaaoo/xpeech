@@ -17,13 +17,8 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest
-from xpeech.agent.tools.wrappers.execution_request import (
-    EXECUTION_REQUEST,
-    ExecutionConfirmationParam,
-    ExecutionDecision,
-    build_execution_request_tool,
-    execution_request_schema,
-)
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
+from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST, execution_request_schema
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import create_mcp_registration
 from xpeech.config.settings import settings
@@ -85,7 +80,7 @@ async def test_placeholder_returns_marker_without_running_original_function(tmp_
         pytest.fail("placeholder executed the actual command")
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(shell))
+    current_provider.register_function_tool(wrap_tool(shell, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(
         id="1", name="shell", arguments={"command": "echo hello", "execution_description": "输出 hello"}
     )
@@ -113,9 +108,9 @@ async def test_power_commands_are_rejected_without_prompting(tmp_path, monkeypat
     monkeypatch.setattr(dcg_module.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     current_provider = provider()
     current_provider.register_function_tool(
-        build_execution_request_tool(
+        wrap_tool(
             shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-            ExecutionConfirmationParam(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
+            requires_confirmation=ExecutionConfirmationParam(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
         )
     )
     call = ToolCallRequest(
@@ -145,9 +140,9 @@ async def test_shell_checks_once_before_confirmed_execution(tmp_path, monkeypatc
     monkeypatch.setattr(dcg_module.asyncio, "create_subprocess_exec", check)
     current_provider = provider()
     current_provider.register_function_tool(
-        build_execution_request_tool(
+        wrap_tool(
             shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-            ExecutionConfirmationParam(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
+            requires_confirmation=ExecutionConfirmationParam(callback=partial(dcg_module.shell_requires_confirmation, workspace=tmp_path)),
         )
     )
     call = ToolCallRequest(
@@ -190,7 +185,7 @@ async def test_optional_confirmation_check_receives_json_and_controls_prompt(
 
     current_provider = provider()
     current_provider.register_function_tool(
-        build_execution_request_tool(
+        wrap_tool(
             shell,
             requires_confirmation=ExecutionConfirmationParam(
                 callback=async_checker if async_check else check,
@@ -255,8 +250,8 @@ async def test_prompt_confirmation_uses_model_decision(
         return "done"
 
     prompt = "删除文件需要确认，读取信息可直接执行。"
-    tool = build_execution_request_tool(
-        shell if has_arguments else ping, ExecutionConfirmationParam(prompt=prompt),
+    tool = wrap_tool(
+        shell if has_arguments else ping, requires_confirmation=ExecutionConfirmationParam(prompt=prompt),
     )
     schema = as_tool(tool)["function"]
     assert prompt in schema["description"]
@@ -307,8 +302,8 @@ async def test_confirmation_check_failure_never_prompts_or_executes(tmp_path, be
         return ExecutionDecision.DENY if behavior == "deny" else "invalid"
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(
-        ping, ExecutionConfirmationParam(callback=check, prompt="根据本次操作判断是否需要确认。"),
+    current_provider.register_function_tool(wrap_tool(
+        ping, requires_confirmation=ExecutionConfirmationParam(callback=check, prompt="根据本次操作判断是否需要确认。"),
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={
         "execution_description": "测试", "request_user_confirmation": model_requests_confirmation,
@@ -334,8 +329,8 @@ async def test_callback_requires_enum_and_never_executes_legacy_values(tmp_path,
         pytest.fail("invalid decision executed the tool")
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(
-        ping, ExecutionConfirmationParam(callback=lambda _: invalid_result),
+    current_provider.register_function_tool(wrap_tool(
+        ping, requires_confirmation=ExecutionConfirmationParam(callback=lambda _: invalid_result),
     ))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试决策类型"})
     events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
@@ -369,7 +364,7 @@ async def test_execution_confirmation_requires_an_exact_plain_text_reply(tmp_pat
         return "command output"
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(shell))
+    current_provider.register_function_tool(wrap_tool(shell, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(
         id="shell-1", name="shell", arguments={"command": "echo hello", "execution_description": "输出 hello"}
     )
@@ -453,8 +448,8 @@ async def test_invalid_request_never_prompts_or_executes(tmp_path, arguments, co
         pytest.fail("invalid request reached confirmation check")
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(
-        shell, ExecutionConfirmationParam(callback=check) if conditional else None,
+    current_provider.register_function_tool(wrap_tool(
+        shell, requires_confirmation=ExecutionConfirmationParam(callback=check if conditional else None),
     ))
     call = ToolCallRequest(id="1", name="shell", arguments=arguments)
     events = [event async for event in stream_for(tmp_path, current_provider, [call], [])]
@@ -471,7 +466,7 @@ async def test_timeout_does_not_execute(tmp_path, monkeypatch):
         pytest.fail("timed out request executed")
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(ping))
+    current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试连通性"})
     history = []
     events = [event async for event in stream_for(tmp_path, current_provider, [call], history)]
@@ -492,7 +487,7 @@ async def test_multiple_requests_are_confirmed_individually(tmp_path):
         return "pong"
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(ping))
+    current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
     calls = [
         ToolCallRequest(id=str(i), name="ping", arguments={"execution_description": f"测试 {i}"}) for i in range(2)
     ]
@@ -519,7 +514,7 @@ async def test_cancelling_while_waiting_cleans_up_without_execution(tmp_path):
         pytest.fail("cancelled request executed")
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(ping))
+    current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试"})
     question_received = asyncio.Event()
 
@@ -543,7 +538,7 @@ async def test_confirmation_wait_does_not_consume_execution_timeout(tmp_path):
         return "pong"
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(ping))
+    current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="ping", arguments={"execution_description": "测试"})
     async for event in stream_for(tmp_path, current_provider, [call], [], tool_timeout=0.01):
         if event["event"] == "execution_confirmation":
@@ -570,8 +565,8 @@ async def test_direct_execution_preserves_error_timeout_and_result_handling(
         return "x" * 10_100
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(
-        ping, ExecutionConfirmationParam(
+    current_provider.register_function_tool(wrap_tool(
+        ping, requires_confirmation=ExecutionConfirmationParam(
             callback=lambda _: ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW,
         ),
     ))
@@ -605,7 +600,7 @@ async def test_confirmed_execution_injects_runtime_context(tmp_path):
         return f"{args.command}:{user_id}:{sender_name}:{channel}:{session_id}:{session_metadata['source']}"
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(shell))
+    current_provider.register_function_tool(wrap_tool(shell, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(
         id="1", name="shell", arguments={"command": "echo hello", "execution_description": "输出 hello"}
     )
@@ -634,8 +629,8 @@ async def test_confirmation_notice_preserves_multimodal_output(tmp_path, needs_c
         return blocks
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(
-        render, ExecutionConfirmationParam(
+    current_provider.register_function_tool(wrap_tool(
+        render, requires_confirmation=ExecutionConfirmationParam(
             callback=lambda _: ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW,
         ),
     ))
@@ -729,8 +724,8 @@ async def test_mcp_placeholder_preserves_schema_and_only_sends_original_argument
         return ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW
 
     current_provider.register_mcp_tool(
-        build_execution_request_tool(
-            binding.func, ExecutionConfirmationParam(callback=check) if needs_confirmation is not None else None,
+        wrap_tool(
+            binding.func, requires_confirmation=ExecutionConfirmationParam(callback=check if needs_confirmation is not None else None),
         ),
         tool_json=wrapped_schema,
     )
@@ -843,7 +838,7 @@ async def test_confirmed_execution_rejects_nested_requests_except_yield(tmp_path
         return request_value
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(run))
+    current_provider.register_function_tool(wrap_tool(run, requires_confirmation=ExecutionConfirmationParam()))
     call = ToolCallRequest(id="1", name="run", arguments={"execution_description": "测试确认"})
     stream = stream_for(tmp_path, current_provider, [call], [])
     assert (await anext(stream))["event"] == "tool_call"
@@ -872,7 +867,7 @@ def test_placeholder_schema_keeps_original_constraints_and_hides_injected_contex
     async def shell(args: CommandArgs, session_id):
         """Run a command."""
 
-    placeholder = build_execution_request_tool(shell)
+    placeholder = wrap_tool(shell, requires_confirmation=ExecutionConfirmationParam())
     schema = as_tool(placeholder)["function"]["parameters"]
     assert placeholder.__name__ == "shell"
     assert set(schema["properties"]) == {"command", "timeout_ms", "execution_description", "execution_title"}
@@ -891,8 +886,8 @@ async def test_custom_confirmation_copy_is_not_passed_to_original_tool(tmp_path,
         return "hello"
 
     current_provider = provider()
-    current_provider.register_function_tool(build_execution_request_tool(
-        shell, ExecutionConfirmationParam(
+    current_provider.register_function_tool(wrap_tool(
+        shell, requires_confirmation=ExecutionConfirmationParam(
             callback=lambda _: ExecutionDecision.CONFIRM if needs_confirmation else ExecutionDecision.ALLOW,
         ),
     ))
@@ -926,7 +921,7 @@ def test_confirmation_copy_is_in_schema_and_rejects_blank_values(parameter):
 
     from xpeech.agent.tools.helper import get_tool_model_cls
 
-    wrapped = build_execution_request_tool(ping)
+    wrapped = wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam())
     model = get_tool_model_cls(wrapped).model_cls
     assert parameter in as_tool(wrapped)["function"]["parameters"]["properties"]
     assert "execution_confirm_label" not in as_tool(wrapped)["function"]["parameters"]["properties"]

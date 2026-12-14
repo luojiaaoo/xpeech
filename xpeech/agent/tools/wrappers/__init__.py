@@ -3,15 +3,78 @@
 from collections.abc import Callable
 from typing import Any
 
-from .background import build_yield_tool, yield_tool_schema
+from pydantic import BaseModel, create_model
+
+from ....utils.answer import EXECUTION_PARAMETERS
+from ....utils.helper import ensure_async
+from ..helper import get_tool_model_cls
+from ..wait_tool import ToolTasks
+from .background import yield_tool_fields, yield_tool_schema
 from .execution_request import (
+    EXECUTION_REQUEST,
     ExecutionConfirmationParam,
     ExecutionDecision,
-    build_execution_request_tool,
+    execution_request_description,
+    execution_request_fields,
     execution_request_schema,
 )
 
-__all__ = ["ExecutionConfirmationParam", "ExecutionDecision", "register_tool"]
+__all__ = ["ExecutionConfirmationParam", "ExecutionDecision", "register_tool", "wrap_tool"]
+
+
+def wrap_tool(
+    function: Callable,
+    *,
+    background: bool = False,
+    requires_confirmation: ExecutionConfirmationParam | None = None,
+) -> Callable:
+    """按需扩展工具参数，在同一次调用中完成确认检查和后台等待。"""
+    if not background and requires_confirmation is None:
+        return function
+
+    info = get_tool_model_cls(function)
+    execute = ensure_async(function)
+    background_fields = yield_tool_fields(info.model_cls) if background else {}
+    execution_model = (
+        create_model(f"{function.__name__}YieldArgs", __base__=info.model_cls, **background_fields)
+        if background else info.model_cls
+    )
+
+    def make_wrapper(model: type[BaseModel], confirmation: ExecutionConfirmationParam | None = None) -> Callable:
+        excluded = set(EXECUTION_PARAMETERS) if confirmation is not None else set()
+        if background:
+            excluded.add("yield_time_ms")
+
+        async def wrapped(args, *, tool_tasks: ToolTasks | None = None) -> Any:
+            if confirmation is not None and await confirmation.should_confirm(args):
+                return EXECUTION_REQUEST
+            values = args.model_dump(exclude=excluded, exclude_unset=True)
+            original = (info.model_cls(**values),) if info.has_pydantic_param else ()
+            # 记忆整理等直接调用没有本轮任务池，始终等待原函数完成。
+            if background and tool_tasks is not None:
+                tool_tasks.yield_after(args.yield_time_ms)
+            if info.has_tool_tasks:
+                return await execute(*original, tool_tasks=tool_tasks)
+            return await execute(*original)
+
+        wrapped.__name__ = function.__name__
+        wrapped.__doc__ = function.__doc__
+        wrapped.__annotations__ = {"args": model, "return": Any}
+        return wrapped
+
+    if requires_confirmation is None:
+        return make_wrapper(execution_model)
+
+    request_model = create_model(
+        f"{function.__name__}ExecutionArgs",
+        __base__=info.model_cls,
+        **background_fields,
+        **execution_request_fields(info.model_cls, requires_confirmation),
+    )
+    wrapped = make_wrapper(request_model, requires_confirmation)
+    wrapped.__doc__ = execution_request_description(function.__doc__ or function.__name__, requires_confirmation)
+    wrapped.execution_function = make_wrapper(execution_model) if background else execute
+    return wrapped
 
 
 def register_tool(
@@ -28,26 +91,19 @@ def register_tool(
     传入空的 ExecutionConfirmationParam() 表示每次调用都需要用户确认。
     提供 mcp_schema 时同步扩展远端工具定义，保留原始名称和延迟加载设置。
     """
-    tool = function
     if background and mcp_schema is not None:
         # 远端已声明的 yield_time_ms 属于业务参数，不能被等待包装器截获。
         parameters = mcp_schema["function"].get("parameters")
         background = parameters is not None and "yield_time_ms" not in parameters.get("properties", {})
 
-    if background:
-        tool = build_yield_tool(tool)
-        if mcp_schema is not None:
-            tool.mcp_original_name = function.mcp_original_name
-            mcp_schema = yield_tool_schema(mcp_schema)
-
-    # 确认始终在最外层，获准后才能创建后台任务。
-    if requires_confirmation is not None:
-        tool = build_execution_request_tool(tool, requires_confirmation)
-        if mcp_schema is not None:
-            tool.mcp_original_name = function.mcp_original_name
-            mcp_schema = execution_request_schema(mcp_schema, requires_confirmation=requires_confirmation)
-
+    tool = wrap_tool(function, background=background, requires_confirmation=requires_confirmation)
     if mcp_schema is None:
         provider.register_function_tool(tool)
     else:
+        if tool is not function:
+            tool.mcp_original_name = function.mcp_original_name
+        if background:
+            mcp_schema = yield_tool_schema(mcp_schema)
+        if requires_confirmation is not None:
+            mcp_schema = execution_request_schema(mcp_schema, requires_confirmation=requires_confirmation)
         provider.register_mcp_tool(tool, tool_json=mcp_schema, defer_loading=defer_loading)

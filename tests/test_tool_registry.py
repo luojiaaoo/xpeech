@@ -83,9 +83,11 @@ async def test_register_tool_combines_background_and_confirmation():
     wrapped = provider.function_tools["lookup"]
     assert "每次调用都需要用户确认，非交互模式下不可用" in as_tool(wrapped)["function"]["description"]
     model = get_tool_model_cls(wrapped).model_cls
+    assert set(model.model_fields) == {"yield_time_ms", "execution_description", "execution_title"}
     args = model(execution_description="查询", yield_time_ms=0)
     assert await wrapped(args) is EXECUTION_REQUEST
     execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
+    assert set(execution_model.model_fields) == {"yield_time_ms"}
     assert await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms)) == "lookup"
 
 
