@@ -13,6 +13,7 @@ from ...provider.schema import ToolCallRequest
 from .postprocess import ToolExecutionResult, YieldRequest
 
 MAX_YIELD_MS = 300_000
+RESULT_TTL_SECONDS = 3600
 YieldTime = Annotated[int, Field(strict=True, ge=0, le=MAX_YIELD_MS)]
 
 
@@ -33,29 +34,14 @@ class ToolTasks:
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task[ToolExecutionResult]] = {}
         self._waiting: dict[asyncio.Task, tuple[ToolCallRequest, asyncio.Future[ToolExecutionResult]]] = {}
-        self._expiry: asyncio.TimerHandle | None = None
+        self._expiry_handles: dict[str, asyncio.TimerHandle] = {}
+        self._on_empty: Callable[["ToolTasks"], None] | None = None
 
-    def cancel_expiry(self) -> None:
-        if self._expiry is not None:
-            self._expiry.cancel()
-            self._expiry = None
-
-    def expire_when_idle(self, seconds: float, discard: Callable[[], None]) -> None:
-        """立即释放空池，运行中的工具仍遵守各自的执行超时。"""
-        self.cancel_expiry()
-        if not self._tasks:
-            discard()
-            return
-
-        def expire() -> None:
-            self._expiry = None
-            if any(not task.done() for task in self._tasks.values()):
-                self.expire_when_idle(seconds, discard)
-            else:
-                self._tasks.clear()
-                discard()
-
-        self._expiry = asyncio.get_running_loop().call_later(seconds, expire)
+    def set_on_empty(self, callback: Callable[["ToolTasks"], None] | None) -> None:
+        """轮次结束后才允许移除空池，活跃轮次仍可能登记新任务。"""
+        self._on_empty = callback
+        if not self._tasks and callback is not None:
+            callback(self)
 
     def watch(
         self, call: ToolCallRequest, task: asyncio.Task[ToolExecutionResult],
@@ -105,7 +91,24 @@ class ToolTasks:
     def register(self, task: asyncio.Task[ToolExecutionResult]) -> str:
         task_id = uuid4().hex
         self._tasks[task_id] = task
+
+        def completed(done: asyncio.Task[ToolExecutionResult]) -> None:
+            # 回调调度前结果可能已被领取，或会话已关闭。
+            if self._tasks.get(task_id) is done:
+                self._expiry_handles[task_id] = done.get_loop().call_later(
+                    RESULT_TTL_SECONDS, self._discard, task_id,
+                )
+
+        task.add_done_callback(completed)
         return self._running(task_id)
+
+    def _discard(self, task_id: str) -> None:
+        del self._tasks[task_id]
+        handle = self._expiry_handles.pop(task_id, None)
+        if handle is not None:
+            handle.cancel()
+        if not self._tasks and self._on_empty is not None:
+            self._on_empty(self)
 
     @staticmethod
     def _running(task_id: str) -> str:
@@ -124,7 +127,7 @@ class ToolTasks:
         if not task.done():
             return self._running(task_id)
         # 从检查到领取之间不挂起，并行等待也只能领取一次。
-        del self._tasks[task_id]
+        self._discard(task_id)
         if task.cancelled():
             raise ToolTaskError("Tool task was cancelled.")
         result = task.result()
@@ -133,7 +136,10 @@ class ToolTasks:
         return result.value
 
     async def close(self) -> None:
-        self.cancel_expiry()
+        self._on_empty = None
+        for handle in self._expiry_handles.values():
+            handle.cancel()
+        self._expiry_handles.clear()
         tasks = list(self._tasks.values())
         self._tasks.clear()
         for task in tasks:
@@ -147,7 +153,7 @@ async def wait_tool(args: WaitToolArgs, *, tool_tasks: ToolTasks | None) -> Any:
     """Collect a prior task's result once, or return running with the same task_id. Never restarts the tool.
 
     Prefer a long wait when no independent work remains. Wait again if still running. Independent tasks can be waited on in parallel.
-    Tasks can be collected in later turns of the same session.
+    Tasks can be collected in later turns of the same session. Uncollected results expire one hour after completion.
     """
     if tool_tasks is None:
         raise ValueError("No active tool tasks for this session")

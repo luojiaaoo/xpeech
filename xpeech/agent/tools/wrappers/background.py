@@ -8,7 +8,6 @@ from pydantic import BaseModel, Field
 from ..wait_tool import MAX_YIELD_MS, ToolTasks, YieldTime
 
 DEFAULT_YIELD_MS = 10_000
-SESSION_IDLE_SECONDS = 3600
 SESSION_TOOL_TASKS: dict[tuple[str, str], ToolTasks] = {}
 _YIELD_DESCRIPTION = (
     f"Wait this many milliseconds before returning a running task_id (default {DEFAULT_YIELD_MS}, 0 yields immediately). "
@@ -17,27 +16,27 @@ _YIELD_DESCRIPTION = (
 
 
 def acquire_tool_tasks(user_id: str, session_id: str) -> ToolTasks:
-    """按用户和会话复用任务池，并重置空闲计时。"""
+    """按用户和会话复用任务池，轮次内保留空池。"""
     key = (user_id, session_id)
     if key not in SESSION_TOOL_TASKS:
         SESSION_TOOL_TASKS[key] = ToolTasks()
     pool = SESSION_TOOL_TASKS[key]
-    pool.cancel_expiry()
+    pool.set_on_empty(None)
     return pool
 
 
 def release_tool_tasks(user_id: str, session_id: str) -> None:
-    """轮次结束后释放空池，空闲回收只清理已完成的任务。"""
+    """轮次结束后，全部任务被领取或过期时释放空池。"""
     key = (user_id, session_id)
     pool = SESSION_TOOL_TASKS.get(key)
     if pool is None:
         return
 
-    def discard() -> None:
-        if SESSION_TOOL_TASKS.get(key) is pool:
+    def discard(empty_pool: ToolTasks) -> None:
+        if SESSION_TOOL_TASKS.get(key) is empty_pool:
             del SESSION_TOOL_TASKS[key]
 
-    pool.expire_when_idle(SESSION_IDLE_SECONDS, discard)
+    pool.set_on_empty(discard)
 
 
 async def close_session_tool_tasks(user_id: str, session_id: str) -> None:

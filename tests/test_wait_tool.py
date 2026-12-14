@@ -11,7 +11,7 @@ from xpeech.agent.model_anomaly import ModelAnomalyGuard
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, YieldRequest
-from xpeech.agent.tools.wait_tool import ToolTasks, WaitToolArgs, wait_tool
+from xpeech.agent.tools.wait_tool import ToolTaskError, ToolTasks, WaitToolArgs, wait_tool
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, register_tool, wrap_tool
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -136,10 +136,14 @@ async def test_session_tasks_isolate_users_and_close_on_shutdown():
 
 
 @pytest.mark.asyncio
-async def test_session_idle_expiry_preserves_running_and_resumed_tasks(tmp_path, monkeypatch):
-    monkeypatch.setattr(background, "SESSION_IDLE_SECONDS", 0.01)
+async def test_results_expire_independently_in_active_session(tmp_path, monkeypatch):
+    monkeypatch.setattr("xpeech.agent.tools.wait_tool.RESULT_TTL_SECONDS", 0.01)
     key = ("alice", "session")
     release = asyncio.Event()
+    executor = ToolExecutor(tmp_path, 1000)
+
+    async def fast():
+        return "uncollected"
 
     async def lookup():
         await release.wait()
@@ -147,19 +151,24 @@ async def test_session_idle_expiry_preserves_running_and_resumed_tasks(tmp_path,
 
     pool = background.acquire_tool_tasks(*key)
     try:
-        first = await invoke(ToolExecutor(tmp_path, 1000), pool, wrap_tool(lookup, background=True), yield_time_ms=0)
-        task_id = json.loads(first.value)["task_id"]
+        first = await invoke(executor, pool, wrap_tool(fast, background=True), yield_time_ms=0)
+        second = await invoke(executor, pool, wrap_tool(lookup, background=True), yield_time_ms=0)
+        completed_id = json.loads(first.value)["task_id"]
+        running_id = json.loads(second.value)["task_id"]
         background.release_tool_tasks(*key)
-        await asyncio.sleep(0.03)
         assert background.acquire_tool_tasks(*key) is pool
-        assert json.loads(await pool.wait(task_id, 0))["status"] == "running"
-        release.set()
         await asyncio.sleep(0.03)
+        with pytest.raises(ToolTaskError, match="expired"):
+            await pool.wait(completed_id, 0)
+        assert json.loads(await pool.wait(running_id, 0))["status"] == "running"
         assert background.SESSION_TOOL_TASKS[key] is pool
         background.release_tool_tasks(*key)
+        release.set()
         async with asyncio.timeout(1):
             while key in background.SESSION_TOOL_TASKS:
                 await asyncio.sleep(0.01)
+        with pytest.raises(ToolTaskError, match="expired"):
+            await pool.wait(running_id, 0)
     finally:
         await background.close_session_tool_tasks(*key)
 
