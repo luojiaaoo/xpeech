@@ -11,20 +11,24 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
+from ...config.settings import settings
 from ...provider.schema import ToolCallRequest
 from .postprocess import ToolExecutionResult, YieldRequest
 
-MIN_YIELD_SECONDS = 1
-MAX_YIELD_SECONDS = 300
 MAX_SESSION_TASKS = 64
 PROTECTED_RECENT_TASKS = 8
-YieldTime = Annotated[int, Field(strict=True, ge=MIN_YIELD_SECONDS, le=MAX_YIELD_SECONDS)]
+# 等待参数只接受整秒。全局超时不足一秒时，执行器仍按实际配置提前终止调用。
+YieldTime = Annotated[int, Field(strict=True, ge=1, le=max(1, int(settings.tool.max_tool_timeout)))]
+
+
+def yield_default(seconds: int) -> int:
+    return max(1, min(seconds, int(settings.tool.max_tool_timeout)))
 
 
 class WaitToolArgs(BaseModel):
     task_id: str = Field(min_length=1, description="Task ID returned by a tool in this session")
     yield_time_seconds: YieldTime = Field(
-        default=30, description="Wait up to this many seconds for completion (default 30). Return sooner if ready.",
+        default=yield_default(30), description="Wait up to this many seconds for completion. Return sooner if ready.",
     )
 
 

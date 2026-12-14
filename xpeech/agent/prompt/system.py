@@ -42,7 +42,7 @@ def _get_guidelines(channel: str) -> str:
                 - Deliver existing archives in their original format, such as a Linux source release in `.tar.gz` or `.tar.xz`, unless the user asks to convert it.
 
                 ## Waiting for tools
-                - Where offered, `yield_time_seconds` sets how many whole seconds to wait for a result (1–300). Use a short wait when you can proceed with other work, a longer wait when you need the result next. It never extends execution time.
+                - Where offered, `yield_time_seconds` sets how many whole seconds to wait for a result. Use a short wait when you can proceed with other work, a longer wait when you need the result next. It never extends execution time.
                 - A response with status `running` is a receipt, not completion. Continue independent work, then call `wait_tool` with that task_id. If still running, wait again. Prefer long waits over polling. Never repeat the original action to get its result.
                 - Collect results needed for your answer with `wait_tool`. Results are never injected automatically. You can use the same task_id in a later turn of this session. In non-interactive mode, each request starts a new session, so collect results before finishing.
 

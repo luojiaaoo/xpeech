@@ -9,6 +9,7 @@ from uuid import uuid4
 import anyio
 from loguru import logger
 
+from ..config.settings import settings
 from ..exceptions import PathProtectionError
 from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
@@ -32,7 +33,7 @@ class ToolExecutor:
         self,
         workspace: Path,
         max_result_chars: int,
-        max_tool_timeout: float = 300.0,
+        max_tool_timeout: float = settings.tool.max_tool_timeout,
     ) -> None:
         if max_result_chars < 1:
             raise ValueError("max_result_chars must be positive")

@@ -3,11 +3,12 @@
 import asyncio
 from copy import deepcopy
 
-from pydantic import Field
+from pydantic import Field, TypeAdapter
 
-from ..wait_tool import MAX_YIELD_SECONDS, MIN_YIELD_SECONDS, ToolTasks, YieldTime
+from ..wait_tool import ToolTasks, YieldTime, yield_default
 
-DEFAULT_YIELD_SECONDS = 10
+DEFAULT_YIELD_SECONDS = yield_default(10)
+_YIELD_SCHEMA = TypeAdapter(YieldTime).json_schema()
 SESSION_TOOL_TASKS: dict[tuple[str, str], ToolTasks] = {}
 _YIELD_DESCRIPTION = (
     f"Wait up to this many seconds (default {DEFAULT_YIELD_SECONDS}). Return a task_id if still running. "
@@ -62,9 +63,7 @@ def yield_tool_schema(schema: dict) -> dict:
     properties = parameters.setdefault("properties", {})
     if "yield_time_seconds" in properties:
         raise ValueError(f"Tool '{function['name']}' already defines reserved parameter: yield_time_seconds")
-    properties["yield_time_seconds"] = {
-        "type": "integer", "minimum": MIN_YIELD_SECONDS, "maximum": MAX_YIELD_SECONDS, "description": _YIELD_DESCRIPTION,
-    }
+    properties["yield_time_seconds"] = {**_YIELD_SCHEMA, "description": _YIELD_DESCRIPTION}
     if function.get("strict"):
         parameters.setdefault("required", []).append("yield_time_seconds")
     return schema

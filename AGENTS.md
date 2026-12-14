@@ -1086,7 +1086,7 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 注入当前会话的 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
 
 Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工具支持 `yield_time_seconds`。
-它控制本次最多等待的秒数，初次调用默认 10 秒。初次调用和 `wait_tool` 均只接受 1 到 300 之间的整数（含两端）。
+它控制本次最多等待的秒数，初次调用默认 10 秒。初次调用和 `wait_tool` 均只接受正整数，上限取 `[tool].max_tool_timeout` 的整秒数（至少 1 秒），默认等待时间也受此上限约束。
 需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`。
 等待时间不改变 Shell 的 `timeout_ms`、MCP 的 `tool_timeout` 或全局执行上限。
 

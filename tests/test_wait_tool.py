@@ -13,6 +13,7 @@ from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, YieldRequest
 from xpeech.agent.tools.wait_tool import ToolTaskError, ToolTasks, WaitToolArgs, wait_tool
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, register_tool, wrap_tool
+from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 
@@ -64,10 +65,11 @@ async def test_provider_preserves_postprocess_requests(tmp_path, tasks, make_ope
     assert set(lookup_parameters["properties"]) == {"query", "yield_time_seconds"}
     parameters = provider.default_tools["wait_tool"].tool_json["function"]["parameters"]
     assert set(parameters["properties"]) == {"task_id", "yield_time_seconds"}
+    maximum = max(1, int(settings.tool.max_tool_timeout))
     for schema in (lookup_parameters, parameters):
         field = schema["properties"]["yield_time_seconds"]
-        assert (field["minimum"], field["maximum"]) == (1, 300)
-    assert WaitToolArgs(task_id="test").yield_time_seconds == 30
+        assert (field["minimum"], field["maximum"]) == (1, maximum)
+    assert WaitToolArgs(task_id="test").yield_time_seconds == min(30, maximum)
     executor = ToolExecutor(tmp_path, 1000)
     first = await invoke(executor, tasks, provider.default_tools["lookup"].func, query="found", yield_time_seconds=1)
     assert first.succeeded
@@ -486,12 +488,12 @@ async def test_wrapped_tool_without_task_pool_returns_directly():
     immediate = await wrapped(model(query="a", yield_time_seconds=1))
     default = await wrapped(model(query="b"))
     assert immediate == "a"
-    assert model(query="b").yield_time_seconds == 10
+    assert model(query="b").yield_time_seconds == min(10, max(1, int(settings.tool.max_tool_timeout)))
     assert default == "b"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalid", [-1, 0, True, 0.5, 1.5, 301, "1"])
+@pytest.mark.parametrize("invalid", [-1, 0, True, 0.5, 1.5, max(1, int(settings.tool.max_tool_timeout)) + 1, "1"])
 async def test_invalid_yield_does_not_start_work(tmp_path, tasks, invalid):
     calls = []
 

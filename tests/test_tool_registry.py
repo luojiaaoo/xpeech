@@ -667,7 +667,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
         for name in ("mcp__alpha__echo", "mcp__beta__echo"):
             params = json.loads(json.dumps(mcp_tools[name].tool_json["function"]["parameters"]))
             field = params["properties"].pop("yield_time_seconds")
-            assert (field["minimum"], field["maximum"]) == (1, 300)
+            assert (field["minimum"], field["maximum"]) == (1, max(1, int(settings.tool.max_tool_timeout)))
             assert params == echo_schema
         results = [
             result
