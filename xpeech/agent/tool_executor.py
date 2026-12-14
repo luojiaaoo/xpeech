@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import anyio
 from loguru import logger
 
 from ..config.settings import settings
@@ -15,8 +14,9 @@ from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import format_exception2llm, format_now
 from .tools.helper import get_tool_model_cls
-from .tools.postprocess import ToolExecutionResult, check_noninteractive_result
-from .tools.wait_tool import ToolTaskError, ToolTasks
+from .tools.postprocess import ToolExecutionResult, YieldRequest, check_noninteractive_result
+from .tools.wait_tool import ToolTaskError
+from .tools.wrappers.background import cancel_tool_calls, start_tool_call
 
 TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
@@ -62,7 +62,6 @@ class ToolExecutor:
         *,
         tool_call_funcs: dict[str, ToolFunc],
         not_interactive: bool = False,
-        tool_tasks: ToolTasks | None = None,
         loop_count: int | None = None,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -84,7 +83,6 @@ class ToolExecutor:
                 sender_name=sender_name,
                 channel=channel,
                 session_id=session_id,
-                tool_tasks=tool_tasks,
             )
 
         return await self._run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=not_interactive)
@@ -100,7 +98,6 @@ class ToolExecutor:
         user_id: str | None = None,
         sender_name: str | None = None,
         channel: str,
-        tool_tasks: ToolTasks | None = None,
         session_id: str | None = None,
     ) -> ToolExecutionResult:
         """执行指定的工具函数，共用参数注入、超时和错误处理。
@@ -117,19 +114,16 @@ class ToolExecutor:
                 sender_name=sender_name,
                 channel=channel,
                 session_id=session_id,
-                tool_tasks=tool_tasks,
             )
 
         execution = self._run_tool_call(tool_call, invoke, loop_count=loop_count)
-        if tool_tasks is None:
+        if user_id is None or session_id is None:
             return await execution
-        task = asyncio.create_task(execution)
+        task, response = start_tool_call(tool_call, execution)
         try:
-            return await tool_tasks.watch(tool_call, task)
+            return await response
         except asyncio.CancelledError:
-            task.cancel()
-            with anyio.CancelScope(shield=True):
-                await asyncio.gather(task, return_exceptions=True)
+            await cancel_tool_calls(task)
             raise
 
     async def _call_tool_function(
@@ -142,7 +136,6 @@ class ToolExecutor:
         sender_name: str | None = None,
         channel: str | None,
         session_id: str | None = None,
-        tool_tasks: ToolTasks | None = None,
     ) -> Any:
         """按工具声明组装运行时上下文并调用工具函数。"""
         model_info = get_tool_model_cls(tool_call_func)
@@ -157,8 +150,6 @@ class ToolExecutor:
             kwargs["channel"] = channel
         if model_info.has_session_id:
             kwargs["session_id"] = session_id
-        if model_info.has_tool_tasks:
-            kwargs["tool_tasks"] = tool_tasks
         if not model_info.has_pydantic_param:
             return await tool_call_func(**kwargs)
         return await tool_call_func(model_info.model_cls(**arguments), **kwargs)
@@ -256,41 +247,37 @@ class ToolExecutor:
         channel: str | None = None,
         tool_call_funcs: dict[str, ToolFunc],
         not_interactive: bool = False,
-        tool_tasks: ToolTasks | None = None,
     ) -> AsyncIterator[ToolExecutionResult]:
         """并发执行工具调用，每完成一个就立即产出对应结果。"""
 
         # 生成器可能暂停在 yield 等待用户回答，不能跨 yield 持有 TaskGroup。
         # aclose() 注入的 GeneratorExit 会被 TaskGroup 包装成异常组。
-        tasks = [
-            asyncio.create_task(
-                self.execute_one(
-                    tool_call,
-                    tool_call_funcs=tool_call_funcs,
-                    not_interactive=not_interactive,
-                    tool_tasks=tool_tasks,
-                    loop_count=loop_count,
-                    session_metadata=session_metadata,
-                    user_id=user_id,
-                    sender_name=sender_name,
-                    channel=channel,
-                    session_id=session_id,
-                )
+        tasks = set()
+        responses = []
+        for call in tool_calls:
+            execution = self.execute_one(
+                call,
+                tool_call_funcs=tool_call_funcs,
+                not_interactive=not_interactive,
+                loop_count=loop_count,
+                session_metadata=session_metadata,
+                user_id=user_id,
+                sender_name=sender_name,
+                channel=channel,
+                session_id=session_id,
             )
-            for tool_call in tool_calls
-        ]
-        results = tasks if tool_tasks is None else [
-            tool_tasks.watch(call, task) for call, task in zip(tool_calls, tasks, strict=True)
-        ]
+            if user_id is not None and session_id is not None:
+                task, response = start_tool_call(call, execution)
+            else:
+                task = response = asyncio.create_task(execution)
+            tasks.add(task)
+            responses.append(response)
         try:
-            for completed in asyncio.as_completed(results):
-                yield await completed
+            for completed in asyncio.as_completed(responses):
+                result = await completed
+                if isinstance(result.value, YieldRequest):
+                    # 此后由接收 YieldRequest 的主循环负责交接或取消。
+                    tasks.discard(result.value.task)
+                yield result
         finally:
-            # 已登记的任务由会话任务池接管，批次结束时只清理其余调用。
-            if tool_tasks is not None:
-                tasks = [task for task in tasks if not tool_tasks.is_registered(task)]
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            with anyio.CancelScope(shield=True):
-                await asyncio.gather(*tasks, return_exceptions=True)
+            await cancel_tool_calls(*tasks)

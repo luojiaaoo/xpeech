@@ -8,8 +8,7 @@ from pydantic import AliasChoices, AliasPath, BaseModel, create_model
 from ....utils.answer import EXECUTION_PARAMETERS
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls
-from ..wait_tool import ToolTasks
-from .background import yield_tool_fields, yield_tool_schema
+from .background import yield_after, yield_tool_fields
 from .execution_request import (
     EXECUTION_REQUEST,
     ExecutionConfirmationParam,
@@ -47,15 +46,11 @@ def wrap_tool(
 
     info = get_tool_model_cls(function)
     background_fields = yield_tool_fields() if background else {}
-    reserved = {"tool_tasks", *background_fields}
+    reserved = set(background_fields)
     if requires_confirmation is not None:
         reserved.update(EXECUTION_PARAMETERS)
 
-    # wrapped 自己接收 tool_tasks，包装后原函数无法再接收同名运行时参数。
-    existing = _input_names(info.model_cls)
-    if info.has_tool_tasks:
-        existing.add("tool_tasks")
-    conflicts = reserved & existing
+    conflicts = reserved & _input_names(info.model_cls)
     if conflicts:
         raise ValueError(f"Tool '{function.__name__}' already defines reserved parameter: {', '.join(sorted(conflicts))}")
 
@@ -70,15 +65,14 @@ def wrap_tool(
         if background:
             excluded.add("yield_time_seconds")
 
-        async def wrapped(args, *, tool_tasks: ToolTasks | None = None) -> Any:
+        async def wrapped(args) -> Any:
             if confirmation is not None and await confirmation.should_confirm(args):
                 return EXECUTION_REQUEST
             values = args.model_dump(exclude=excluded, exclude_unset=True)
             original = (info.model_cls(**values),) if info.has_pydantic_param else ()
-            if background and tool_tasks is not None:
+            if background:
                 # 参数校验和确认通过后才开始计时，原工具继续在当前任务中执行。
-                tool_tasks.yield_after(args.yield_time_seconds)
-            # 记忆整理等调用未传入任务池，直接等待执行任务完成。
+                yield_after(args.yield_time_seconds)
             return await execute(*original)
 
         wrapped.__name__ = function.__name__
@@ -113,23 +107,16 @@ def register_tool(
     """默认直接注册。background=True 时，模型可在每次调用时通过 yield_time_seconds 指定等待时间。
 
     传入空的 ExecutionConfirmationParam() 表示每次调用都需要用户确认。
-    提供 mcp_schema 时同步扩展远端工具定义，保留原始名称和延迟加载设置。
+    MCP 工具仅扩展确认参数，保留远端工具定义中的等待参数。
     """
-    if mcp_schema is not None:
-        parameters = mcp_schema["function"].get("parameters")
-        background = background and parameters is not None
-        properties = (parameters or {}).get("properties", {})
-        if (background or requires_confirmation is not None) and "tool_tasks" in properties:
-            raise ValueError(f"Tool '{function.__name__}' already defines reserved parameter: tool_tasks")
-
-    tool = wrap_tool(function, background=background, requires_confirmation=requires_confirmation)
     if mcp_schema is None:
+        tool = wrap_tool(function, background=background, requires_confirmation=requires_confirmation)
         provider.register_function_tool(tool)
-    else:
-        if background:
-            mcp_schema = yield_tool_schema(mcp_schema)
-        if requires_confirmation is not None:
-            mcp_schema = execution_request_schema(mcp_schema, requires_confirmation=requires_confirmation)
-        if tool is not function:
-            tool.mcp_original_name = function.mcp_original_name
-        provider.register_mcp_tool(tool, tool_json=mcp_schema, defer_loading=defer_loading)
+        return
+
+    if requires_confirmation is not None:
+        mcp_schema = execution_request_schema(mcp_schema, requires_confirmation=requires_confirmation)
+        original_name = function.mcp_original_name
+        function = wrap_tool(function, requires_confirmation=requires_confirmation)
+        function.mcp_original_name = original_name
+    provider.register_mcp_tool(function, tool_json=mcp_schema, defer_loading=defer_loading)

@@ -3,7 +3,7 @@ import json
 import time
 from contextlib import aclosing
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import count
 from pathlib import Path
@@ -43,10 +43,10 @@ from .tools.postprocess import (
     PostProcessRequest,
     QuestionRequest,
     SendFileRequest,
+    ToolExecutionResult,
     YieldRequest,
 )
-from .tools.wait_tool import ToolTasks
-from .tools.wrappers.background import acquire_tool_tasks, release_tool_tasks
+from .tools.wrappers.background import save_background_task
 
 
 def _append_turn_message(
@@ -125,7 +125,6 @@ class AgentLoop:
         channel: str,
         session_metadata: dict[str, str] | None = None,
         turn_messages: list[dict[str, Any]] | None = None,
-        tool_tasks: ToolTasks | None = None,
         not_interactive: bool = False,
     ):
         """执行模型发起的工具调用，并逐步产生工具相关事件。"""
@@ -162,6 +161,18 @@ class AgentLoop:
 
         # 执行工具调用
         with_metas = []
+
+        async def handle_yield(execution: ToolExecutionResult, *, confirmed: bool = False) -> ToolExecutionResult:
+            if not isinstance(execution.value, YieldRequest):
+                return execution
+            task = execution.value.task
+            try:
+                receipt = await save_background_task(user_id, session_id, task, confirmed=confirmed)
+            except OSError:
+                # 未能创建状态文件时保留原调用，避免返回无法查询的任务 ID。
+                logger.exception("Cannot create background task file, waiting for tool to finish")
+                return await task
+            return replace(execution, value=receipt)
 
         def prepend_text(content: Any, text: str) -> Any:
             if isinstance(content, str):
@@ -209,7 +220,6 @@ class AgentLoop:
         async with aclosing(self.tool_executor.execute(
             response.tool_calls,
             tool_call_funcs=response.tool_call_funcs,
-            tool_tasks=tool_tasks,
             not_interactive=not_interactive,
             loop_count=loop_count,
             session_metadata=session_metadata,
@@ -219,6 +229,7 @@ class AgentLoop:
             session_id=session_id,
         )) as executions:
             async for execution in executions:
+                execution = await handle_yield(execution)
                 tool_call = execution.call
                 result = execution.value
                 success = execution.succeeded
@@ -226,9 +237,7 @@ class AgentLoop:
 
                 file_source = None
                 if success and isinstance(result, PostProcessRequest):
-                    if isinstance(result, YieldRequest) and tool_tasks is not None:
-                        result = tool_tasks.register(result.task)
-                    elif isinstance(result, ExecutionRequest):
+                    if isinstance(result, ExecutionRequest):
                         execution_function = response.tool_call_funcs[tool_call.name].execution_function
                         confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
                         # 等待用户确认本次执行。
@@ -258,7 +267,6 @@ class AgentLoop:
                                 tool_call,
                                 execution_function,
                                 confirmation.arguments,
-                                tool_tasks=tool_tasks,
                                 loop_count=loop_count,
                                 session_metadata=session_metadata,
                                 user_id=user_id,
@@ -266,11 +274,9 @@ class AgentLoop:
                                 channel=channel,
                                 session_id=session_id,
                             )
+                            execution_result = await handle_yield(execution_result, confirmed=True)
                             result = execution_result.value
-                            # 确认后的耗时工具仍可转入后台，不再分发其他请求。
-                            if isinstance(result, YieldRequest) and tool_tasks is not None:
-                                result = tool_tasks.register(result.task)
-                            elif isinstance(result, PostProcessRequest):
+                            if isinstance(result, PostProcessRequest):
                                 raise TypeError(f"确认执行后不允许返回 {type(result).__name__} (tool={tool_call.name})")
                             result = prepend_text(result, "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。")
                             duration_seconds += execution_result.duration_seconds
@@ -402,7 +408,6 @@ class AgentLoop:
             await build_user_prompt(message=message, workspace=self.workspace),
         )
 
-        tool_tasks = acquire_tool_tasks(message.user_id, message.session_id)
         try:
             if inbox is not None:
                 inbox.start()
@@ -477,7 +482,6 @@ class AgentLoop:
                         session_metadata=message.session_metadata,
                         channel=message.channel,
                         turn_messages=turn_messages,
-                        tool_tasks=tool_tasks,
                         not_interactive=not_interactive,
                     )) as tool_events:
                         async for i in tool_events:
@@ -527,8 +531,6 @@ class AgentLoop:
             with anyio.CancelScope(shield=True):
                 if inbox is not None:
                     inbox.close()
-                release_tool_tasks(message.user_id, message.session_id)
-                if inbox is not None:
                     # 停止或异常时保留已接收但还没有处理的消息。
                     for incoming in inbox.drain():
                         _append_turn_message(

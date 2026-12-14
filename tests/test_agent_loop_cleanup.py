@@ -26,13 +26,12 @@ from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.postprocess import ExecutionRequest
-from xpeech.agent.tools.wait_tool import wait_tool
+from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_tool
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
 from xpeech.utils.helper import ensure_async
-
 
 QUESTION_FORM = QuestionForm.model_validate({"questions": [{
     "question": "是否继续？",
@@ -51,6 +50,7 @@ def response(*chunks, tool_call_funcs=None):
 
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings.path, "background_tool_result_path", tmp_path / "background-results")
     monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "test-request")
     monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "sys"}))
@@ -231,32 +231,86 @@ async def test_next_turn_collects_background_task_from_history(turn, stop, not_i
             else:
                 await owner
             agent.history.save.assert_awaited_once()
-            assert key in background.SESSION_TOOL_TASKS
+            [state] = result_dir(*key).glob("*.json")
+            assert json.loads(state.read_text())["status"] == "running"
             next_agent = copy(agent)
             next_agent.chat = follow_up
             events = [event async for event in next_agent.run(message, inbox=SessionInbox(message))]
         [result] = [json.loads(event["context"]) for event in events if event["event"] == "tool_call_result"]
         assert result["success"] and result["result"] == "finished"
         assert calls == ["started"]
-        assert key not in background.SESSION_TOOL_TASKS
     finally:
-        await background.close_session_tool_tasks(*key)
+        release.set()
+
+
+@pytest.mark.asyncio
+async def test_stopping_during_parallel_question_preserves_already_read_result(turn):
+    agent, message = turn
+    key = message.user_id, message.session_id
+    release, read = asyncio.Event(), asyncio.Event()
+
+    async def original():
+        await release.wait()
+        return SimpleNamespace(succeeded=True, value="saved output")
+
+    async def observe_wait(args: WaitToolArgs, *, user_id, session_id):
+        output = await wait_tool(args, user_id=user_id, session_id=session_id)
+        read.set()
+        return output
+
+    task_id = json.loads(await background.save_background_task(*key, asyncio.create_task(original())))["task_id"]
+    agent.chat.return_value = response(
+        ("tool_calls", ToolCallChunk(
+            index=0, id="ask", name="ask_user_question", arguments=QUESTION_FORM.model_dump_json(),
+        )),
+        ("tool_calls", ToolCallChunk(
+            index=1, id="wait", name="wait_tool", arguments=json.dumps({"task_id": task_id}),
+        )),
+        tool_call_funcs={"ask_user_question": ensure_async(ask_user_question), "wait_tool": observe_wait},
+    )
+    events = agent.run(message)
+    try:
+        async with asyncio.timeout(3):
+            assert (await anext(events))["event"] == "tool_call"
+            assert (await anext(events))["event"] == "question"
+            release.set()
+            await read.wait()
+            await events.aclose()
+        assert not any(m.get("tool_call_id") == "wait" for m in await saved_turn(agent, message))
+        assert await wait_tool(
+            WaitToolArgs(task_id=task_id), user_id=message.user_id, session_id=message.session_id,
+        ) == "saved output"
+    finally:
+        await events.aclose()
+        release.set()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command", ["/clear", "/new"])
-async def test_context_reset_cancels_session_tools(turn, command):
+async def test_context_reset_preserves_running_and_completed_tools(turn, command):
     agent, message = turn
     agent.memory_consolidator = SimpleNamespace(consolidate=AsyncMock(return_value=SimpleNamespace(message="ok")))
     key = (message.user_id, message.session_id)
-    task = asyncio.create_task(asyncio.Event().wait())
-    background.acquire_tool_tasks(*key).register(task)
-    background.release_tool_tasks(*key)
+    release = asyncio.Event()
+
+    async def run():
+        await release.wait()
+        return SimpleNamespace(succeeded=True, value="finished")
+
+    async def read(task_id):
+        return await wait_tool(WaitToolArgs(task_id=task_id, yield_time_seconds=1), user_id=key[0], session_id=key[1])
+
+    release.set()
+    completed = json.loads(await background.save_background_task(*key, asyncio.create_task(run())))["task_id"]
+    assert await read(completed) == "finished"
+    release.clear()
+    running = json.loads(await background.save_background_task(*key, asyncio.create_task(run())))["task_id"]
     message.content = [InputText(text=command)]
     events = [event async for event in agent.run(message)]
     assert events[0]["event"] == "command"
-    assert task.cancelled()
-    assert key not in background.SESSION_TOOL_TASKS
+    release.set()
+    assert await read(completed) == "finished"
+    assert await read(running) == "finished"
 
 
 @pytest.mark.asyncio

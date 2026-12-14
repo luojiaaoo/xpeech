@@ -53,6 +53,9 @@ class PathConfig(BaseModel):
     session_record_yaml_path: ConfigPath = Field(
         default=Path("data/session/record"), validate_default=True,
     )
+    background_tool_result_path: ConfigPath = Field(
+        default=Path("data/session/background-tool-results"), validate_default=True,
+    )
 
     def resolve_user_workspace(self, user_id: str) -> Path:
         """Create a missing workspace or validate the existing directory."""
@@ -595,6 +598,7 @@ settings = Settings()
 ensure_path(settings.path.session_path)
 ensure_path(settings.path.session_history_path)
 ensure_path(settings.path.session_record_yaml_path)
+ensure_path(settings.path.background_tool_result_path)
 ensure_path(settings.path.workspace_base_path)
 ensure_path(settings.path.cache_path)
 ensure_path(settings.path.log_path)

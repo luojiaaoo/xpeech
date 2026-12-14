@@ -100,20 +100,6 @@ def test_register_tool_defaults_to_direct_execution():
     assert "yield_time_seconds" not in get_tool_model_cls(tool).model_cls.model_fields
 
 
-@pytest.mark.parametrize("background", [False, True])
-def test_wrapper_rejects_original_tool_tasks_keyword(background):
-    async def lookup(*, tool_tasks):
-        return "lookup"
-
-    provider = FakeProvider()
-    with pytest.raises(ValueError, match="lookup.*tool_tasks"):
-        register_tool(
-            provider, lookup, background=background,
-            requires_confirmation=None if background else ExecutionConfirmationParam(),
-        )
-    assert not provider.registered
-
-
 @pytest.mark.parametrize("alias", [
     "yield_time_seconds", AliasChoices("duration", AliasPath("yield_time_seconds", "value")),
 ])
@@ -129,34 +115,30 @@ def test_wrapper_rejects_injected_parameter_alias(alias):
 
 
 @pytest.mark.parametrize("parameter", [
-    "yield_time_seconds", "execution_description", "execution_title", "request_user_confirmation", "tool_tasks",
+    "yield_time_seconds", "execution_description", "execution_title", "request_user_confirmation",
 ])
-@pytest.mark.parametrize("mcp", [False, True])
-def test_register_tool_rejects_injected_parameter_collision(parameter, mcp):
-    provider = FakeProvider()
-    schema = None
-    if mcp:
-        tool = named_tool("mcp__demo__lookup")
-        tool.mcp_original_name = "lookup"
-        parameters = {"type": "object", "properties": {parameter: {"type": "string"}}}
-        schema = {"function": {"name": tool.__name__, "parameters": parameters}}
-    else:
-        model = create_model("LookupArgs", **{parameter: (str, ...)})
+def test_register_tool_rejects_injected_parameter_collision(parameter):
+    model = create_model("LookupArgs", **{parameter: (str, ...)})
 
-        async def tool(args: model):
-            return "lookup"
+    async def lookup(args: model):
+        return "lookup"
 
+    with pytest.raises(ValueError, match=f"lookup.*{parameter}"):
+        register_tool(FakeProvider(), lookup, background=True, requires_confirmation=ExecutionConfirmationParam(prompt="检查操作"))
+
+
+@pytest.mark.parametrize("parameter", ["execution_description", "execution_title", "request_user_confirmation"])
+def test_mcp_rejects_confirmation_parameter_collision(parameter):
+    tool = named_tool("mcp__demo__lookup")
+    tool.mcp_original_name = "lookup"
+    parameters = {"type": "object", "properties": {parameter: {"type": "string"}}}
+    schema = {"function": {"name": tool.__name__, "parameters": parameters}}
     with pytest.raises(ValueError, match=f"{tool.__name__}.*{parameter}"):
-        register_tool(
-            provider, tool, mcp_schema=schema, background=True,
-            requires_confirmation=ExecutionConfirmationParam(prompt="检查操作"),
-        )
-    assert not provider.registered
-    if mcp:
-        assert schema["function"]["parameters"] == {"type": "object", "properties": {parameter: {"type": "string"}}}
+        register_tool(FakeProvider(), tool, mcp_schema=schema, requires_confirmation=ExecutionConfirmationParam(prompt="检查操作"))
+    assert parameters == {"type": "object", "properties": {parameter: {"type": "string"}}}
 
 
-def test_register_tool_preserves_mcp_business_wait_parameter_when_background_disabled():
+def test_register_tool_preserves_mcp_business_wait_parameter():
     provider = FakeProvider()
     tool = named_tool("mcp__demo__lookup")
     tool.mcp_original_name = "lookup"
@@ -668,7 +650,6 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
         assert set(mcp_tools) == {"mcp__alpha__echo", "mcp__alpha__ping", "mcp__beta__echo"}
         for name in ("mcp__alpha__echo", "mcp__beta__echo"):
             assert mcp_tools[name].tool_json["function"]["parameters"] == echo_schema
-            assert not get_tool_model_cls(mcp_tools[name].func).has_tool_tasks
         results = [
             result
             async for result in ToolExecutor(

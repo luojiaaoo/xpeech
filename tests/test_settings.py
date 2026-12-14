@@ -12,6 +12,7 @@ def test_settings_read_toml_without_loading_environment_or_dotenv(tmp_path, with
     root = Path(__file__).resolve().parents[1]
     config = (root / "conf.toml.example").read_text(encoding="utf-8")
     config = config.replace("http://vllm-tokenizer:8000", "https://tokenizer.test/render/")
+    config = config.replace("data/session/background-tool-results", "custom/results")
     (tmp_path / "conf.toml").write_text(config, encoding="utf-8")
     (tmp_path / ".env").write_text(
         "XPEECH_DATABASE__HOST=dotenv-host\nXPEECH_DOTENV_ONLY=loaded\n",
@@ -36,6 +37,7 @@ print(json.dumps({
     "reloaded_host": Settings().database.host,
     "constructor_host": Settings(database={"host": "constructor-host"}).database.host,
     "fallback_username": settings.web_client.fallback_username,
+    "background_dir": str(settings.path.background_tool_result_path),
     "mcp_timeout": settings.tool.mcp_servers["xsct-bench"].tool_timeout,
     "tokenizer": settings.llm.tokenizer.model_dump(),
     "dotenv_loaded": "XPEECH_DOTENV_ONLY" in os.environ,
@@ -46,6 +48,7 @@ print(json.dumps({
     assert json.loads(result.stdout) == {
         "host": "postgres", "reloaded_host": "postgres",
         "constructor_host": "postgres", "fallback_username": "Unknown", "dotenv_loaded": False,
+        "background_dir": str(tmp_path / "custom/results"),
         "mcp_timeout": 120.0,
         "tokenizer": {"api_base": "https://tokenizer.test/render", "model": "Qwen/Qwen3.8-27B", "timeout": 120.0},
     }

@@ -29,6 +29,10 @@ def test_other_config_paths_are_absolute_at_load(tmp_path, monkeypatch, model, f
 
 def test_default_config_paths_are_also_resolved(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    paths = PathConfig.model_validate({
+        name: tmp_path / name for name, field in PathConfig.model_fields.items() if field.is_required()
+    })
+    assert paths.background_tool_result_path == tmp_path / "data/session/background-tool-results"
     assert BrowserPreviewConfig().browser_preview_path == tmp_path / "data/browser_preview"
     assert WebClientConfig().session_history_path == tmp_path / "data/web_client/session_history"
 

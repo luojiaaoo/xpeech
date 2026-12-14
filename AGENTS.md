@@ -1078,16 +1078,16 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 
 `xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
 子类包括 `ExecutionRequest`（执行确认）、`QuestionRequest`（追问）、`SendFileRequest`（发送文件）和 `YieldRequest`（登记仍在运行的任务）。
-`ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，`wrap_tool` 创建的包装函数通知任务池开始计算首次等待时间。
-工具在窗口内完成时直接返回原结果，否则 `YieldRequest` 将同一个任务交给 `AgentLoop` 登记并返回任务 ID。确认后执行的工具也使用相同的等待机制。
-同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时，`wait_tool` 直接领取原任务的执行结果。记忆整理等没有任务池的调用直接等待原函数完成。
-`xpeech/agent/tools/wait_tool.py` 定义查询工具和任务池。交互和非交互调用统一通过 `wrappers/background.py` 的
-`SESSION_TOOL_TASKS` 按 `(user_id, session_id)` 复用任务池。执行器根据 `has_tool_tasks` 向 `wait_tool`
-注入当前会话的 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
+`ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，包装函数开始计算本次调用的首次等待时间。
+工具在窗口内完成时直接返回原结果。超过窗口时，`YieldRequest` 将同一个任务交给 `AgentLoop`，
+由 `wrappers/background.py` 写入运行状态并返回任务 ID。确认后执行的工具也使用相同的等待机制。
+同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时。记忆整理等未提供用户及会话 ID 的调用直接等待原函数完成。
+`xpeech/agent/tools/wait_tool.py` 中的 `wait_tool` 使用执行器注入的 `user_id`、`session_id` 定位状态文件。
+模型只需提供任务 ID 和可选的等待时间。
 
 Shell、网页抓取与搜索、arXiv 检索与下载、文档读取工具支持 `yield_time_seconds`。
 它控制本次最多等待的秒数，初次调用默认 10 秒。初次调用和 `wait_tool` 均只接受正整数，上限取 `[tool].max_tool_timeout` 的整秒数（至少 1 秒），默认等待时间也受此上限约束。
-需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`。
+需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`，后台执行时将该错误保存为失败结果。
 等待时间不改变 Shell 的 `timeout_ms` 或全局执行上限。
 MCP 工具直接等待调用完成，受服务的 `tool_timeout` 和全局执行上限约束。平台不向 MCP 工具注入 `yield_time_seconds`，也不将调用转入后台。
 
@@ -1095,30 +1095,38 @@ MCP 工具直接等待调用完成，受服务的 `tool_timeout` 和全局执行
 模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_seconds=30)`。该工具默认等待 30 秒，
 任务已完成时立即返回。等待窗口结束时，仍在运行的任务沿用原 ID。若本次查询先触发全局工具超时，可用原 ID 再次查询，原任务的截止时间保持不变。
 任务结束后返回原工具结果或错误，不重复截断结果。可在同一批中并行等待不同任务。
-结果只可取回一次，不会自动注入上下文。已登记的后台任务在本轮结束、异常、停止或断开后继续执行，
-只要结果仍在任务池中，同一会话的后续轮次就可凭原 `task_id` 领取。尚未登记的调用随本轮取消。
+已登记的后台任务在本轮结束、异常、停止或断开后继续执行，尚未登记的调用随本轮取消。
 
-**已知限制**：`wait_tool` 领取已完成任务的结果时，`ToolTasks.wait()` 立即从任务池删除该任务。
-例如，`wait_tool` 与 `ask_user_question` 并行调用时，前者可能已经领取结果，而 `AgentLoop` 仍在等待用户回答。
-如果用户在主循环将该结果写入会话历史前停止对话，或连接在此期间断开，结果可能丢失，
-后续轮次也无法用原 `task_id` 再次领取。
+后台结果目录由 `conf.toml` 单独配置，默认位于 Compose 已挂载的会话目录下。
 
-每个会话的后台任务软上限为 64 个，运行中的任务和已完成但未领取的结果都占用名额。
-登记任务和调用 `wait_tool` 都会更新最近使用顺序。
-达到上限后，每次登记新任务前保护最近使用的 8 个任务，跳过正在被等待的任务。
-优先移除最久未使用的已完成任务，其次取消最久未使用的运行中任务。
-已完成的候选结果正在被领取且没有其他可移除的已完成任务时，或所有候选任务都在被等待时，允许暂时超出上限。
-结果没有固定过期时间，领取后立即删除。轮次结束且任务池为空、取消清理已完成时释放任务池。
-`/clear` 和 `/new` 清空会话时取消该会话的后台任务并释放结果。任务池位于 backend 进程内存中，
-服务关闭时清理全部任务，重启或切换副本后原任务 ID 失效。远端已执行的操作不会回滚。
-`/chat_sync` 每次生成新的 `session_id`，提示词要求模型在返回前领取所需结果。容量限制按会话独立计算，
-后续请求使用新会话，旧会话中未领取的结果可能一直保留到服务关闭。
+```toml
+[path]
+background_tool_result_path = "data/session/background-tool-results"
+```
+
+每个后台任务使用一个文件 `<background_tool_result_path>/<user_id>/session=<session_id>/<task_id>.json`。
+backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文件，再返回任务 ID。创建失败时继续在前台等待原调用。
+任务完成后将成功状态和工具输出或错误原子写回同一文件。`wait_tool` 只查询文件，等待期间以 10 毫秒为初始间隔，
+逐步延长至最多 500 毫秒。共享目录的其他 backend 副本也能等待和读取结果。
+进程异常退出留下的 `running` 状态超过截止时间后，查询返回错误。截止时间从创建状态文件起按 `max_tool_timeout` 计算，
+仅用于识别过期状态，不延长原工具的执行时间，也不限制已完成结果的保留时间。
+
+只有转入后台的调用才写入这个目录。超长文本的完整内容仍保存在用户工作区的 `tool-results/YYYY-MM-DD/`，
+后台结果文件保留截断后的文本和完整文件的相对路径。多副本部署时，所有 backend 应共享这个独立目录，
+并确保用户工作区和沙盒无法修改它。自定义路径超出默认挂载范围时需要额外挂载。
+
+后台工具结果永久保留，没有数量上限。即使没有调用 `wait_tool`，结果也会保存。
+`/clear` 和 `/new` 不取消后台任务，也不删除结果。清空历史后仍可在同一用户的同一会话中凭原 `task_id` 读取结果。
+普通输出和错误可以重复读取。发送文件、提问等操作通过同名 `.claimed` 标记只领取一次，
+领取后若在主循环分发前中断，操作不会自动补发。
+运行中的任务依赖原 backend 进程，重启后不会恢复执行。已保存的结果可跨重启读取。部署时需关注磁盘用量。
+`/chat_sync` 每次生成新的 `session_id`，模型应在返回前读取所需结果。
 
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
 启用后，模型可在每次调用时通过 `yield_time_seconds` 指定等待时长，省略时默认等待 10 秒。
 `register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。
-包装时检查原函数的 `tool_tasks` 参数、业务字段名和顶层输入别名。已有 `tool_tasks`、开启后台等待时已有 `yield_time_seconds`、
+包装时检查业务字段名和顶层输入别名。开启后台等待时已有 `yield_time_seconds`、
 开启确认时已有 `execution_description`、`execution_title` 或 `request_user_confirmation`，均在注册时抛出
 `ValueError`，指出工具名和冲突参数。内置工具与 MCP 工具使用相同规则。
 

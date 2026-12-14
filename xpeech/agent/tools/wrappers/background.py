@@ -1,69 +1,128 @@
-"""后台等待参数和当前 backend 进程内的会话任务池。"""
+"""首次等待计时和后台结果写入。"""
 
 import asyncio
-from copy import deepcopy
+import time
+from collections.abc import Coroutine
+from contextvars import ContextVar, copy_context
+from datetime import datetime
+from typing import Any
+from uuid import uuid4
 
-from pydantic import Field, TypeAdapter
+import anyio
+from loguru import logger
+from pydantic import Field
 
-from ..wait_tool import ToolTasks, YieldTime, yield_default
+from ....config.settings import settings
+from ....provider.schema import ToolCallRequest
+from ....utils.file_io import LockedFile, ensure_path_async
+from ....utils.helper import format_exception2llm
+from ..postprocess import PostProcessRequest, ToolExecutionResult, YieldRequest
+from ..wait_tool import RunningTask, StoredResult, YieldTime, result_dir, running_receipt, yield_default
 
 DEFAULT_YIELD_SECONDS = yield_default(10)
-_YIELD_SCHEMA = TypeAdapter(YieldTime).json_schema()
-SESSION_TOOL_TASKS: dict[tuple[str, str], ToolTasks] = {}
 _YIELD_DESCRIPTION = (
     f"Wait up to this many seconds (default {DEFAULT_YIELD_SECONDS}). Return a task_id if still running. "
     "Retrieve the result with wait_tool in this session. Does not change the execution timeout."
 )
 
 
-def acquire_tool_tasks(user_id: str, session_id: str) -> ToolTasks:
-    """按用户和会话复用任务池，轮次内保留空池。"""
-    key = (user_id, session_id)
-    if key not in SESSION_TOOL_TASKS:
-        SESSION_TOOL_TASKS[key] = ToolTasks()
-    pool = SESSION_TOOL_TASKS[key]
-    pool.set_on_empty(None)
-    return pool
+_first_response: ContextVar[tuple[ToolCallRequest, asyncio.Future[ToolExecutionResult]] | None] = ContextVar(
+    "first_tool_response", default=None,
+)
 
 
-def release_tool_tasks(user_id: str, session_id: str) -> None:
-    """轮次结束后，所有结果已领取且取消清理完成时释放空池。"""
-    key = (user_id, session_id)
-    pool = SESSION_TOOL_TASKS.get(key)
-    if pool is None:
+def start_tool_call(
+    call: ToolCallRequest, execution: Coroutine[Any, Any, ToolExecutionResult],
+) -> tuple[asyncio.Task[ToolExecutionResult], asyncio.Future[ToolExecutionResult]]:
+    """仅在这次执行中允许包装器提前返回，同一个协程继续执行。"""
+    response = asyncio.get_running_loop().create_future()
+    context = copy_context()
+    context.run(_first_response.set, (call, response))
+    task = asyncio.create_task(execution, context=context)
+
+    def completed(task: asyncio.Task[ToolExecutionResult]) -> None:
+        if response.done():
+            return
+        if task.cancelled():
+            response.cancel()
+        elif (error := task.exception()) is not None:
+            response.set_exception(error)
+        else:
+            response.set_result(task.result())
+
+    task.add_done_callback(completed)
+    return task, response
+
+
+async def cancel_tool_calls(*tasks: asyncio.Task[ToolExecutionResult]) -> None:
+    """调用方中断时，只取消尚未交给后台写入的调用。"""
+    for task in tasks:
+        task.cancel()
+    with anyio.CancelScope(shield=True):
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def yield_after(seconds: int) -> None:
+    """参数校验和确认通过后才开始计时。直接调用时等待原工具完成。"""
+    first = _first_response.get()
+    task = asyncio.current_task()
+    if first is None or task is None:
         return
+    _first_response.set(None)
+    call, response = first
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    started_at = datetime.now().astimezone()
 
-    def discard(empty_pool: ToolTasks) -> None:
-        if SESSION_TOOL_TASKS.get(key) is empty_pool:
-            del SESSION_TOOL_TASKS[key]
+    def elapsed() -> None:
+        if not response.done() and not task.done():
+            response.set_result(ToolExecutionResult(call, YieldRequest(task), True, loop.time() - start, started_at))
 
-    pool.set_on_empty(discard)
-
-
-async def close_session_tool_tasks(user_id: str, session_id: str) -> None:
-    key = (user_id, session_id)
-    pool = SESSION_TOOL_TASKS.pop(key, None)
-    if pool is not None:
-        await pool.close()
+    timer = loop.call_later(seconds, elapsed)
+    task.add_done_callback(lambda _: timer.cancel())
 
 
-async def close_all_tool_tasks() -> None:
-    await asyncio.gather(*(close_session_tool_tasks(*key) for key in SESSION_TOOL_TASKS))
+# asyncio 只弱引用任务，写入完成前持有强引用。
+_pending_writes: set[asyncio.Task[None]] = set()
+
+
+async def _save_result(file: LockedFile, task: asyncio.Task[ToolExecutionResult], confirmed: bool) -> None:
+    try:
+        result = await task
+        if confirmed and isinstance(result.value, PostProcessRequest):
+            raise TypeError(f"确认执行后不允许返回 {type(result.value).__name__} (tool={result.call.name})")
+        output = StoredResult(succeeded=result.succeeded, value=result.value)
+    except asyncio.CancelledError:
+        output = StoredResult(succeeded=False, value="Tool task was cancelled.")
+    except Exception as exc:  # noqa: BLE001 - 任务异常也需要保留给后续查询
+        logger.exception("Background tool failed")
+        output = StoredResult(succeeded=False, value=format_exception2llm(exc))
+
+    try:
+        await file.write_text(output.model_dump_json())
+    except (OSError, ValueError):
+        logger.exception("Failed to save background tool result path={}", file.path)
+
+
+async def save_background_task(
+    user_id: str, session_id: str, task: asyncio.Task[ToolExecutionResult], *, confirmed: bool = False,
+) -> str:
+    """先落盘运行状态，再返回回执，工具结束后原子替换同一文件。"""
+    try:
+        directory = await ensure_path_async(result_dir(user_id, session_id))
+        task_id = uuid4().hex
+        file = LockedFile(directory / f"{task_id}.json")
+        running = RunningTask(deadline=time.time() + settings.tool.max_tool_timeout)
+        if not await file.create_text(running.model_dump_json()):
+            raise FileExistsError("Background task ID collision")
+    except asyncio.CancelledError:
+        await cancel_tool_calls(task)
+        raise
+    write = asyncio.create_task(_save_result(file, task, confirmed))
+    _pending_writes.add(write)
+    write.add_done_callback(_pending_writes.discard)
+    return running_receipt(task_id)
 
 
 def yield_tool_fields() -> dict:
     return {"yield_time_seconds": (YieldTime, Field(default=DEFAULT_YIELD_SECONDS, description=_YIELD_DESCRIPTION))}
-
-
-def yield_tool_schema(schema: dict) -> dict:
-    """MCP 自有 schema 仅在注册时扩展，不修改共享的发现结果。"""
-    schema = deepcopy(schema)
-    function = schema["function"]
-    parameters = function["parameters"]
-    properties = parameters.setdefault("properties", {})
-    if "yield_time_seconds" in properties:
-        raise ValueError(f"Tool '{function['name']}' already defines reserved parameter: yield_time_seconds")
-    properties["yield_time_seconds"] = {**_YIELD_SCHEMA, "description": _YIELD_DESCRIPTION}
-    if function.get("strict"):
-        parameters.setdefault("required", []).append("yield_time_seconds")
-    return schema
