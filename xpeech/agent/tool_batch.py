@@ -17,6 +17,7 @@ from .tools.postprocess import (
     ExecutionRequest,
     PostProcessRequest,
     QuestionRequest,
+    SendFileRequest,
     ToolExecutionResult,
     WaitRequest,
     YieldRequest,
@@ -51,22 +52,26 @@ class ToolCallBatch:
     session_metadata: dict[str, str] | None
     not_interactive: bool
 
+    # 一次只能出一个用户问题
     _interaction_lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False)
     _events: asyncio.Queue[BatchItem | asyncio.Task[None]] = field(default_factory=asyncio.Queue, init=False)
     _workers: set[asyncio.Task[None]] = field(default_factory=set, init=False)
-    # 执行器已移交，但登记协程还没开始接手的任务。
+    # tool_executor 直接返回未运行完成的 Task，暂存在这里
     _unclaimed: set[asyncio.Task[ToolExecutionResult]] = field(default_factory=set, init=False)
 
     async def stream(self, calls: list[ToolCallRequest]) -> AsyncGenerator[BatchItem, None]:
         """按入队顺序返回交互事件和工具结果，关闭时保留已登记的后台任务。"""
+        # 启动异步采集事件，将 Task 放入 _workers / _events，供主循环消费。
         self._schedule(self._collect(calls))
         try:
             while self._workers:
                 item = await self._events.get()
                 if isinstance(item, asyncio.Task):
+                    # Task 是最后插入 remove 完毕代表循环结束
                     self._workers.remove(item)
                     item.result()
                 else:
+                    # 非 Task 类型的事件，直接 yield 给调用者。
                     yield item
         finally:
             for worker in self._workers:
@@ -76,12 +81,13 @@ class ToolCallBatch:
                 await cancel_tool_calls(*self._unclaimed)
 
     def _schedule(self, coro: Coroutine[Any, Any, None]) -> None:
+        """调度一个协程作为 worker，并将其加入 _workers 和 _events。"""
         worker = asyncio.create_task(coro)
         self._workers.add(worker)
-        # 完成通知排在该协程的所有结果之后，消费通知时才移除 worker。
         worker.add_done_callback(self._events.put_nowait)
 
     async def _collect(self, calls: list[ToolCallRequest]) -> None:
+        """异步采集工具执行结果，并将事件放入 _events。"""
         executions = self.executor.execute(
             calls,
             tool_call_funcs=self.tool_call_funcs,
@@ -98,10 +104,15 @@ class ToolCallBatch:
             async for execution in executions:
                 request = execution.value
                 if isinstance(request, (QuestionRequest, ExecutionRequest, YieldRequest, WaitRequest)):
+                    # 会有等待的行为，需要异步处理。
                     if isinstance(request, YieldRequest):
                         self._unclaimed.add(request.task)
                     self._schedule(self._process(execution))
+                elif isinstance(request, SendFileRequest):
+                    # 交给 ToolMessages 先记录结果，再推送 send_file 事件。
+                    self._events.put_nowait(execution)
                 else:
+                    # 字符串和列表直接入队，由 stream 原样返回。
                     self._events.put_nowait(execution)
 
     async def _process(self, execution: ToolExecutionResult) -> None:
@@ -109,7 +120,7 @@ class ToolCallBatch:
         request = execution.value
         if isinstance(request, QuestionRequest):
             event = {"event": "question", "context": request.question.model_dump_json()}
-            answer, elapsed = await self._ask(execution.call, event)
+            answer, elapsed = await self._ask_then_wait(execution.call, event)
             result = replace(
                 execution,
                 value=answer if answer is not None else "User timeout answering the question",
@@ -119,14 +130,14 @@ class ToolCallBatch:
         elif isinstance(request, ExecutionRequest):
             result = await self._confirm(execution, request)
         elif isinstance(request, YieldRequest):
-            result = await self._register(execution, request)
+            result = await self._register_background_task(execution, request)
         elif isinstance(request, WaitRequest):
-            result = await self._wait(execution, request)
+            result = await self._wait_for_background_task(execution, request)
         else:
             raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={execution.call.name})")
         self._events.put_nowait(result)
 
-    async def _ask(self, call: ToolCallRequest, event: dict[str, str]) -> tuple[str | None, float]:
+    async def _ask_then_wait(self, call: ToolCallRequest, event: dict[str, str]) -> tuple[str | None, float]:
         # /answer 只按用户和会话定位答复。先登记再发事件，收到答复就释放锁。
         async with self._interaction_lock:
             key = (self.user_id, self.session_id)
@@ -147,7 +158,7 @@ class ToolCallBatch:
     async def _confirm(self, execution: ToolExecutionResult, request: ExecutionRequest) -> ToolExecutionResult:
         call = execution.call
         event = {"event": "execution_confirmation", "context": request.confirmation.model_dump_json()}
-        answer, elapsed = await self._ask(call, event)
+        answer, elapsed = await self._ask_then_wait(call, event)
         if answer != "confirm":
             if answer is None:
                 error = "用户确认超时，工具未执行。"
@@ -169,7 +180,7 @@ class ToolCallBatch:
             session_id=self.session_id,
         )
         if isinstance(result.value, YieldRequest):
-            result = await self._register(result, result.value)
+            result = await self._register_background_task(result, result.value)
         # 登记失败时也要检查原调用的最终结果。
         if isinstance(result.value, PostProcessRequest):
             raise TypeError(f"确认执行后不允许返回 {type(result.value).__name__} (tool={call.name})")
@@ -177,7 +188,9 @@ class ToolCallBatch:
             result, confirmed=True, started_at=execution.started_at, duration_seconds=elapsed + result.duration_seconds,
         )
 
-    async def _register(self, execution: ToolExecutionResult, request: YieldRequest) -> ToolExecutionResult:
+    async def _register_background_task(
+        self, execution: ToolExecutionResult, request: YieldRequest,
+    ) -> ToolExecutionResult:
         self._unclaimed.discard(request.task)
         try:
             task_id = await save_background_task(self.user_id, self.session_id, request.task)
@@ -186,7 +199,9 @@ class ToolCallBatch:
             return await request.task
         return replace(execution, value=running_receipt(task_id), background_task_id=task_id)
 
-    async def _wait(self, execution: ToolExecutionResult, request: WaitRequest) -> ToolExecutionResult:
+    async def _wait_for_background_task(
+        self, execution: ToolExecutionResult, request: WaitRequest,
+    ) -> ToolExecutionResult:
         result = await self.executor.run_tool_call(
             execution.call,
             lambda: wait_for_task(request.args, user_id=self.user_id, session_id=self.session_id),
