@@ -622,7 +622,9 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
             return SimpleNamespace(
                 tools=[
                     {"name": "echo", "description": "Echo text", "inputSchema": echo_schema},
-                    {"name": "ping", "inputSchema": {"type": "object", "properties": {}}},
+                    {"name": "ping", "inputSchema": {
+                        "type": "object", "properties": {"yield_time_seconds": {"type": "string"}},
+                    }},
                     {"name": "disabled"},
                 ]
             )
@@ -665,10 +667,8 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
         mcp_tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp__")}
         assert set(mcp_tools) == {"mcp__alpha__echo", "mcp__alpha__ping", "mcp__beta__echo"}
         for name in ("mcp__alpha__echo", "mcp__beta__echo"):
-            params = json.loads(json.dumps(mcp_tools[name].tool_json["function"]["parameters"]))
-            field = params["properties"].pop("yield_time_seconds")
-            assert (field["minimum"], field["maximum"]) == (1, max(1, int(settings.tool.max_tool_timeout)))
-            assert params == echo_schema
+            assert mcp_tools[name].tool_json["function"]["parameters"] == echo_schema
+            assert not get_tool_model_cls(mcp_tools[name].func).has_tool_tasks
         results = [
             result
             async for result in ToolExecutor(
@@ -677,9 +677,9 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
             ).execute(
                 [
                     ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={
-                        "text": "hello", "extra": 1, "yield_time_seconds": 1,
+                        "text": "hello", "extra": 1,
                     }),
-                    ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={}),
+                    ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={"yield_time_seconds": "remote"}),
                     ToolCallRequest(id="3", name="mcp__beta__echo", arguments={"text": "world", "style": None}),
                 ], tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()}, channel="web_client",
             )
@@ -693,7 +693,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
         }
         assert sorted(calls) == [
             ("alpha", "echo", {"text": "hello", "extra": 1}),
-            ("alpha", "ping", {}),
+            ("alpha", "ping", {"yield_time_seconds": "remote"}),
             ("beta", "echo", {"text": "world", "style": None}),
         ]
     finally:
@@ -792,6 +792,7 @@ async def test_mcp_confirmation_selection_at_registration(
             description = tools[tool_name].tool_json["function"]["description"]
             assert ("非交互模式下不可用" in description) is needs_confirmation
             parameters = tools[tool_name].tool_json["function"]["parameters"]
+            assert "yield_time_seconds" not in parameters["properties"]
             assert ("execution_description" in parameters["properties"]) is needs_confirmation
             arguments = {"execution_description": f"调用 {name}"} if needs_confirmation else {}
             previous_calls = len(calls)
@@ -874,6 +875,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
                 execution_request_tool_prompts={"e*": prompt},
             )
         [(schema, tool)] = provider.mcp_tools
+        assert tool.execution_function is binding.func
         assert binding.schema == original_schema
         assert prompt in schema["function"]["description"]
         assert "非交互模式下只能执行无需用户确认的操作" in schema["function"]["description"]

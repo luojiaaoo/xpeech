@@ -1243,7 +1243,6 @@ def register_mcp_bindings(
         register_tool(
             provider,
             binding.func,
-            background=True,
             requires_confirmation=confirmation_for(binding.func.mcp_original_name),
             mcp_schema=binding.schema,
             defer_loading=registration.defer_loading,
