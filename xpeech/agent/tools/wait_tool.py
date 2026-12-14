@@ -14,16 +14,17 @@ from pydantic import BaseModel, Field
 from ...provider.schema import ToolCallRequest
 from .postprocess import ToolExecutionResult, YieldRequest
 
-MAX_YIELD_MS = 300_000
+MIN_YIELD_SECONDS = 1
+MAX_YIELD_SECONDS = 300
 MAX_SESSION_TASKS = 64
 PROTECTED_RECENT_TASKS = 8
-YieldTime = Annotated[int, Field(strict=True, ge=0, le=MAX_YIELD_MS)]
+YieldTime = Annotated[int, Field(strict=True, ge=MIN_YIELD_SECONDS, le=MAX_YIELD_SECONDS)]
 
 
 class WaitToolArgs(BaseModel):
     task_id: str = Field(min_length=1, description="Task ID returned by a tool in this session")
-    yield_time_ms: YieldTime = Field(
-        default=30_000, description="Wait up to this many milliseconds for completion. Zero checks once.",
+    yield_time_seconds: YieldTime = Field(
+        default=30, description="Wait up to this many seconds for completion (default 30). Return sooner if ready.",
     )
 
 
@@ -76,7 +77,7 @@ class ToolTasks:
         task.add_done_callback(completed)
         return response
 
-    def yield_after(self, yield_time_ms: int) -> None:
+    def yield_after(self, yield_time_seconds: int) -> None:
         """参数校验和确认通过后，才开始计算首次等待时间。"""
         task = asyncio.current_task()
         if task is None or task not in self._waiting:
@@ -87,15 +88,11 @@ class ToolTasks:
         started_at = datetime.now().astimezone()
 
         def yield_task() -> None:
-            if not response.done() and (yield_time_ms == 0 or not task.done()):
+            if not response.done() and not task.done():
                 response.set_result(ToolExecutionResult(call, YieldRequest(task), True, loop.time() - start, started_at))
 
-        if yield_time_ms == 0:
-            # 与任务完成回调按同一事件循环的调度顺序返回。
-            loop.call_soon(yield_task)
-        else:
-            timer = loop.call_later(yield_time_ms / 1000, yield_task)
-            task.add_done_callback(lambda _: timer.cancel())
+        timer = loop.call_later(yield_time_seconds, yield_task)
+        task.add_done_callback(lambda _: timer.cancel())
 
     def is_registered(self, task: asyncio.Task[ToolExecutionResult]) -> bool:
         return task in self._cancelling or any(entry.task is task for entry in self._tasks.values())
@@ -140,16 +137,16 @@ class ToolTasks:
             "message": "Call wait_tool with this task_id in the same session. Do not restart the tool.",
         }, ensure_ascii=False)
 
-    async def wait(self, task_id: str, yield_time_ms: int) -> Any:
+    async def wait(self, task_id: str, yield_time_seconds: int) -> Any:
         entry = self._tasks.get(task_id)
         if entry is None:
             raise ToolTaskError("Unknown, evicted or already collected task_id for this session.")
         self._tasks.move_to_end(task_id)
         task = entry.task
-        if not task.done() and yield_time_ms:
+        if not task.done():
             entry.waiters += 1
             try:
-                await asyncio.wait({task}, timeout=yield_time_ms / 1000)
+                await asyncio.wait({task}, timeout=yield_time_seconds)
             finally:
                 entry.waiters -= 1
             if self._tasks.get(task_id) is not entry:
@@ -186,4 +183,4 @@ async def wait_tool(args: WaitToolArgs, *, tool_tasks: ToolTasks | None) -> Any:
     """
     if tool_tasks is None:
         raise ValueError("No active tool tasks for this session")
-    return await tool_tasks.wait(args.task_id, args.yield_time_ms)
+    return await tool_tasks.wait(args.task_id, args.yield_time_seconds)

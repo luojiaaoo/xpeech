@@ -94,7 +94,7 @@ async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, requ
 
     if request_kind == "confirmation":
         tool = wrap_tool(restricted, background=True, requires_confirmation=ExecutionConfirmationParam())
-        arguments = {"execution_description": "测试", "yield_time_ms": 0}
+        arguments = {"execution_description": "测试", "yield_time_seconds": 1}
     else:
         tool = wrap_tool(ask_user_question, background=True) if request_kind == "background_question" else ask_user_question
         arguments = QUESTION_FORM.model_dump()
@@ -144,7 +144,7 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
         if len(contexts) == 1:
             return response(("tool_calls", ToolCallChunk(
                 index=0, id="start", name="slow",
-                arguments=json.dumps({"execution_description": "test", "yield_time_ms": 0}),
+                arguments=json.dumps({"execution_description": "test", "yield_time_seconds": 1}),
             )), tool_call_funcs={"slow": tool})
         if should_run and len(contexts) == 2:
             release.set()
@@ -168,7 +168,7 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
 
     saved = await saved_turn(agent, message)
     assert not any("<task-notification>" in str(m) for m in saved)
-    assert checks == [{"execution_description": "test", "yield_time_ms": 0}]
+    assert checks == [{"execution_description": "test", "yield_time_seconds": 1}]
     assert len(confirmations) == (1 if user_answer is not None else 0)
     tool_ids = [m["tool_call_id"] for m in saved if m["role"] == "tool"]
     if should_run:
@@ -200,7 +200,7 @@ async def test_next_turn_collects_background_task_from_history(turn, stop, not_i
                 await asyncio.Event().wait()
             return response(("content", "running"))
         return response(("tool_calls", ToolCallChunk(
-            index=0, id="start", name="slow", arguments='{"yield_time_ms":0}',
+            index=0, id="start", name="slow", arguments='{"yield_time_seconds":1}',
         )), tool_call_funcs={"slow": wrap_tool(slow, background=True)})
 
     async def run_first_turn():

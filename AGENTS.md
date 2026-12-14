@@ -1085,19 +1085,19 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 `SESSION_TOOL_TASKS` 按 `(user_id, session_id)` 复用任务池。执行器根据 `has_tool_tasks` 向 `wait_tool`
 注入当前会话的 `tool_tasks`，模型只需提供任务 ID 和可选的等待时间。
 
-Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工具支持 `yield_time_ms`。
-它控制这一次等待的毫秒数，范围为 0 到 300000，初次调用默认 10000。传 0 可立即取得任务 ID。
+Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工具支持 `yield_time_seconds`。
+它控制本次最多等待的秒数，初次调用默认 10 秒。初次调用和 `wait_tool` 均只接受 1 到 300 之间的整数（含两端）。
 需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`。
 等待时间不改变 Shell 的 `timeout_ms`、MCP 的 `tool_timeout` 或全局执行上限。
 
 工具在等待窗口内结束就直接返回结果。否则返回包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
-模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_ms=30000)`。该工具默认等待 30000 毫秒，
-传 0 只检查一次。等待窗口结束时，仍在运行的任务沿用原 ID。若本次查询先触发全局工具超时，可用原 ID 再次查询，原任务的截止时间保持不变。
+模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_seconds=30)`。该工具默认等待 30 秒，
+任务已完成时立即返回。等待窗口结束时，仍在运行的任务沿用原 ID。若本次查询先触发全局工具超时，可用原 ID 再次查询，原任务的截止时间保持不变。
 任务结束后返回原工具结果或错误，不重复截断结果。可在同一批中并行等待不同任务。
 结果只可取回一次，不会自动注入上下文。已登记的后台任务在本轮结束、异常、停止或断开后继续执行，
 同一会话的后续轮次可凭原 `task_id` 领取结果。尚未登记的调用随本轮取消。
 每个会话的后台任务软上限为 64 个，运行中的任务和已完成但未领取的结果都占用名额。
-登记任务和调用 `wait_tool` 都会更新最近使用顺序，包括等待时间为 0 的查询。
+登记任务和调用 `wait_tool` 都会更新最近使用顺序。
 达到上限后，每次登记新任务前保护最近使用的 8 个任务，跳过正在被等待的任务。
 优先移除最久未使用的已完成任务，其次取消最久未使用的运行中任务。
 已完成的候选结果正在被领取且没有其他可移除的已完成任务时，或所有候选任务都在被等待时，允许暂时超出上限。
@@ -1108,10 +1108,10 @@ Shell、网页抓取与搜索、arXiv 检索与下载、文档读取和 MCP 工�
 后续请求使用新会话，旧会话中未领取的结果可能一直保留到服务关闭。
 
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
-启用后，模型可在每次调用时通过 `yield_time_ms` 指定等待时长，省略时默认等待 10 秒。
+启用后，模型可在每次调用时通过 `yield_time_seconds` 指定等待时长，省略时默认等待 10 秒。
 `register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。
-包装时检查原函数的 `tool_tasks` 参数、业务字段名和顶层输入别名。已有 `tool_tasks`、开启后台等待时已有 `yield_time_ms`、
+包装时检查原函数的 `tool_tasks` 参数、业务字段名和顶层输入别名。已有 `tool_tasks`、开启后台等待时已有 `yield_time_seconds`、
 开启确认时已有 `execution_description`、`execution_title` 或 `request_user_confirmation`，均在注册时抛出
 `ValueError`，指出工具名和冲突参数。内置工具与 MCP 工具使用相同规则。
 

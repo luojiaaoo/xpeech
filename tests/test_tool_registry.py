@@ -84,12 +84,12 @@ async def test_register_tool_combines_background_and_confirmation():
     wrapped = provider.function_tools["lookup"]
     assert "每次调用都需要用户确认，非交互模式下不可用" in as_tool(wrapped)["function"]["description"]
     model = get_tool_model_cls(wrapped).model_cls
-    assert set(model.model_fields) == {"yield_time_ms", "execution_description", "execution_title"}
-    args = model(execution_description="查询", yield_time_ms=0)
+    assert set(model.model_fields) == {"yield_time_seconds", "execution_description", "execution_title"}
+    args = model(execution_description="查询", yield_time_seconds=1)
     assert await wrapped(args) is EXECUTION_REQUEST
     execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
-    assert set(execution_model.model_fields) == {"yield_time_ms"}
-    assert await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms)) == "lookup"
+    assert set(execution_model.model_fields) == {"yield_time_seconds"}
+    assert await wrapped.execution_function(execution_model(yield_time_seconds=args.yield_time_seconds)) == "lookup"
 
 
 def test_register_tool_defaults_to_direct_execution():
@@ -97,7 +97,7 @@ def test_register_tool_defaults_to_direct_execution():
     tool = named_tool("lookup")
     register_tool(provider, tool)
     assert provider.function_tools["lookup"] is tool
-    assert "yield_time_ms" not in get_tool_model_cls(tool).model_cls.model_fields
+    assert "yield_time_seconds" not in get_tool_model_cls(tool).model_cls.model_fields
 
 
 @pytest.mark.parametrize("background", [False, True])
@@ -114,7 +114,9 @@ def test_wrapper_rejects_original_tool_tasks_keyword(background):
     assert not provider.registered
 
 
-@pytest.mark.parametrize("alias", ["yield_time_ms", AliasChoices("duration", AliasPath("yield_time_ms", "value"))])
+@pytest.mark.parametrize("alias", [
+    "yield_time_seconds", AliasChoices("duration", AliasPath("yield_time_seconds", "value")),
+])
 def test_wrapper_rejects_injected_parameter_alias(alias):
     class LookupArgs(BaseModel):
         duration: int = Field(validation_alias=alias)
@@ -122,12 +124,12 @@ def test_wrapper_rejects_injected_parameter_alias(alias):
     async def lookup(args: LookupArgs):
         return str(args.duration)
 
-    with pytest.raises(ValueError, match="lookup.*yield_time_ms"):
+    with pytest.raises(ValueError, match="lookup.*yield_time_seconds"):
         register_tool(FakeProvider(), lookup, background=True)
 
 
 @pytest.mark.parametrize("parameter", [
-    "yield_time_ms", "execution_description", "execution_title", "request_user_confirmation", "tool_tasks",
+    "yield_time_seconds", "execution_description", "execution_title", "request_user_confirmation", "tool_tasks",
 ])
 @pytest.mark.parametrize("mcp", [False, True])
 def test_register_tool_rejects_injected_parameter_collision(parameter, mcp):
@@ -158,7 +160,7 @@ def test_register_tool_preserves_mcp_business_wait_parameter_when_background_dis
     provider = FakeProvider()
     tool = named_tool("mcp__demo__lookup")
     tool.mcp_original_name = "lookup"
-    parameters = {"type": "object", "properties": {"yield_time_ms": {"type": "string"}}}
+    parameters = {"type": "object", "properties": {"yield_time_seconds": {"type": "string"}}}
     schema = {"function": {"name": tool.__name__, "parameters": parameters}}
     register_tool(
         provider, tool, mcp_schema=schema, requires_confirmation=ExecutionConfirmationParam(),
@@ -167,7 +169,7 @@ def test_register_tool_preserves_mcp_business_wait_parameter_when_background_dis
     assert wrapped.mcp_original_name == "lookup"
     assert wrapped.execution_function is tool
     fields = registered["function"]["parameters"]["properties"]
-    assert fields["yield_time_ms"] == {"type": "string"}
+    assert fields["yield_time_seconds"] == {"type": "string"}
     assert "execution_description" in fields
     assert "execution_description" not in parameters["properties"]
 
@@ -538,9 +540,9 @@ async def test_registers_supported_default_and_mcp_tools(
     assert "非交互模式下不可用" in question["description"]
     assert "非交互模式下只能执行无需用户确认的操作" in shell["description"]
     shell_fields = get_tool_model_cls(provider.function_tools["shell"]).model_cls.model_fields
-    assert {"execution_description", "yield_time_ms"} <= set(shell_fields)
+    assert {"execution_description", "yield_time_seconds"} <= set(shell_fields)
     assert set(as_tool(provider.function_tools["wait_tool"])["function"]["parameters"]["properties"]) == {
-        "task_id", "yield_time_ms",
+        "task_id", "yield_time_seconds",
     }
     for name in ("baidu_search", "bing_search"):
         assert "execution_description" not in get_tool_model_cls(provider.function_tools[name]).model_cls.model_fields
@@ -664,7 +666,8 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
         assert set(mcp_tools) == {"mcp__alpha__echo", "mcp__alpha__ping", "mcp__beta__echo"}
         for name in ("mcp__alpha__echo", "mcp__beta__echo"):
             params = json.loads(json.dumps(mcp_tools[name].tool_json["function"]["parameters"]))
-            assert params["properties"].pop("yield_time_ms")["minimum"] == 0
+            field = params["properties"].pop("yield_time_seconds")
+            assert (field["minimum"], field["maximum"]) == (1, 300)
             assert params == echo_schema
         results = [
             result
@@ -674,7 +677,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
             ).execute(
                 [
                     ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={
-                        "text": "hello", "extra": 1, "yield_time_ms": 1,
+                        "text": "hello", "extra": 1, "yield_time_seconds": 1,
                     }),
                     ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={}),
                     ToolCallRequest(id="3", name="mcp__beta__echo", arguments={"text": "world", "style": None}),

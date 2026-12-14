@@ -68,7 +68,7 @@ def wrap_tool(
     def make_wrapper(model: type[BaseModel], confirmation: ExecutionConfirmationParam | None = None) -> Callable:
         excluded = set(EXECUTION_PARAMETERS) if confirmation is not None else set()
         if background:
-            excluded.add("yield_time_ms")
+            excluded.add("yield_time_seconds")
 
         async def wrapped(args, *, tool_tasks: ToolTasks | None = None) -> Any:
             if confirmation is not None and await confirmation.should_confirm(args):
@@ -77,7 +77,7 @@ def wrap_tool(
             original = (info.model_cls(**values),) if info.has_pydantic_param else ()
             if background and tool_tasks is not None:
                 # 参数校验和确认通过后才开始计时，原工具继续在当前任务中执行。
-                tool_tasks.yield_after(args.yield_time_ms)
+                tool_tasks.yield_after(args.yield_time_seconds)
             # 记忆整理等调用未传入任务池，直接等待执行任务完成。
             return await execute(*original)
 
@@ -110,7 +110,7 @@ def register_tool(
     mcp_schema: dict[str, Any] | None = None,
     defer_loading: bool = False,
 ) -> None:
-    """默认直接注册。background=True 时，模型可在每次调用时通过 yield_time_ms 指定等待时间。
+    """默认直接注册。background=True 时，模型可在每次调用时通过 yield_time_seconds 指定等待时间。
 
     传入空的 ExecutionConfirmationParam() 表示每次调用都需要用户确认。
     提供 mcp_schema 时同步扩展远端工具定义，保留原始名称和延迟加载设置。
