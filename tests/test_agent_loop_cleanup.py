@@ -25,7 +25,7 @@ from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.ask_user_question import ask_user_question
-from xpeech.agent.tools.postprocess import ExecutionRequest
+from xpeech.agent.tools.postprocess import ExecutionRequest, SendFileRequest
 from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_tool
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
@@ -173,6 +173,9 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
     tool_ids = [m["tool_call_id"] for m in saved if m["role"] == "tool"]
     if should_run:
         assert calls == ["started"] and tool_ids == ["start", "collect"]
+        assert results[0]["background_task_id"] == json.loads(results[0]["result"])["task_id"]
+        assert ("【用户确认后执行】" in contexts[1][-1]["content"]) is (user_answer == "confirm")
+        assert "background_task_id" not in results[-1]
         assert results[-1]["tool_call_id"] == "collect" and results[-1]["result"] == "original output"
         assert contexts[-1][-1]["content"].endswith("original output")
     else:
@@ -244,6 +247,64 @@ async def test_next_turn_collects_background_task_from_history(turn, stop, not_i
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("confirmation", [False, True])
+async def test_pending_answer_does_not_block_parallel_results(turn, confirmation):
+    agent, message = turn
+    key = message.user_id, message.session_id
+    prompted, finish = asyncio.Event(), asyncio.Event()
+
+    async def ask():
+        return ExecutionRequest() if confirmation else ask_user_question(QUESTION_FORM)
+
+    async def export():
+        await prompted.wait()
+        return SendFileRequest("report.pdf")
+
+    async def slow():
+        await finish.wait()
+        return "done"
+
+    agent.chat.side_effect = [
+        response(
+            ("tool_calls", ToolCallChunk(
+                index=0, id="ask", name="ask", arguments=json.dumps({EXECUTION_DESCRIPTION: "确认执行"}),
+            )),
+            ("tool_calls", ToolCallChunk(index=1, id="file", name="export", arguments="{}")),
+            ("tool_calls", ToolCallChunk(index=2, id="slow", name="slow", arguments='{"yield_time_seconds":1}')),
+            tool_call_funcs={"ask": ask, "export": export, "slow": wrap_tool(slow, background=True)},
+        ),
+        response(("content", "finished")),
+    ]
+    events = agent.run(message)
+    try:
+        async with asyncio.timeout(4):
+            assert (await anext(events))["event"] == "tool_call"
+            assert (await anext(events))["event"] == ("execution_confirmation" if confirmation else "question")
+            pending = agent.PENDING_ANSWERS[key]
+            prompted.set()
+            assert await anext(events) == {"event": "send_file", "context": "report.pdf"}
+            file_result = json.loads((await anext(events))["context"])
+            assert file_result["tool_call_id"] == "file"
+            receipt = json.loads((await anext(events))["context"])
+            assert receipt["tool_call_id"] == "slow"
+            task_id = receipt["background_task_id"]
+            assert agent.PENDING_ANSWERS[key] is pending and not pending.event.is_set()
+            finish.set()
+            assert await wait_tool(WaitToolArgs(task_id=task_id), user_id=key[0], session_id=key[1]) == "done"
+            pending.answer = "cancel" if confirmation else "answered"
+            pending.event.set()
+            answer = json.loads((await anext(events))["context"])
+            assert answer["tool_call_id"] == "ask" and answer["success"] is not confirmation
+            async for _ in events:
+                pass
+        saved = await saved_turn(agent, message)
+        assert [m["tool_call_id"] for m in saved if m["role"] == "tool"] == ["file", "slow", "ask"]
+    finally:
+        finish.set()
+        await events.aclose()
+
+
+@pytest.mark.asyncio
 async def test_stopping_during_parallel_question_preserves_already_read_result(turn):
     agent, message = turn
     key = message.user_id, message.session_id
@@ -258,7 +319,7 @@ async def test_stopping_during_parallel_question_preserves_already_read_result(t
         read.set()
         return output
 
-    task_id = json.loads(await background.save_background_task(*key, asyncio.create_task(original())))["task_id"]
+    task_id = (await background.save_background_task(*key, asyncio.create_task(original()))).task_id
     agent.chat.return_value = response(
         ("tool_calls", ToolCallChunk(
             index=0, id="ask", name="ask_user_question", arguments=QUESTION_FORM.model_dump_json(),
@@ -301,10 +362,10 @@ async def test_context_reset_preserves_running_and_completed_tools(turn, command
         return await wait_tool(WaitToolArgs(task_id=task_id, yield_time_seconds=1), user_id=key[0], session_id=key[1])
 
     release.set()
-    completed = json.loads(await background.save_background_task(*key, asyncio.create_task(run())))["task_id"]
+    completed = (await background.save_background_task(*key, asyncio.create_task(run()))).task_id
     assert await read(completed) == "finished"
     release.clear()
-    running = json.loads(await background.save_background_task(*key, asyncio.create_task(run())))["task_id"]
+    running = (await background.save_background_task(*key, asyncio.create_task(run()))).task_id
     message.content = [InputText(text=command)]
     events = [event async for event in agent.run(message)]
     assert events[0]["event"] == "command"

@@ -344,7 +344,7 @@ data: {"event":"token_usage","turn_id":"018f0000-0000-7000-8000-000000000002","c
 | `assistant` | 纯文本增量片段 | 回复正文，按顺序拼接到当前正文段 |
 | `assistant_end` | `""` | 当前正文段结束；工具调用前后可能有多个正文段 |
 | `tool_call` | JSON 字符串：`[{"tool_call_id":"<id>","name":"<tool_name>","arguments":{参数对象}}, ...]` | 一批工具调用；按对象字段读取 |
-| `tool_call_result` | JSON 字符串：`{"tool_call_id":"<id>","name":"<tool_name>","result":结果,"duration_seconds":耗时秒数,"success":布尔值}` | 单次工具调用的结果；`result` 可能为文本或结构化内容，`success` 表示执行是否成功 |
+| `tool_call_result` | JSON 字符串：`{"tool_call_id":"<id>","name":"<tool_name>","result":结果,"duration_seconds":耗时秒数,"success":布尔值}` | 单次工具调用的结果，后台回执额外包含 `background_task_id` 字符串 |
 | `question` | `QuestionForm` 的 JSON 字符串 | 表单追问，见第 5 节 |
 | `execution_confirmation` | `ExecutionConfirmation` 的 JSON 字符串 | 工具执行确认，见第 5 节 |
 | `send_file` | 用户工作区内的文件路径 | 例如 `outputs/report.pdf`，将原值传给 `/files` 下载，见第 6 节 |
@@ -357,9 +357,12 @@ Token 消耗按本次请求内所有模型调用汇总，包括工具调用前�
 网页端直接显示低于 1,000 的数值，达到 1,000 或 1,000,000 时分别以 `k` 或 `m` 向下取整显示。
 `上下文使用率` 由后端用独立 vLLM 服务对各内容块执行聊天模板分词后汇总，并返回格式化字符串。
 
-耗时工具的 `tool_call_result.result` 可能是包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
-此时 `success: true` 表示已取得任务 ID，实际执行仍在进行。模型随后用 `wait_tool` 取回结果。
-每次等待都有自己的 `tool_call_id`，用参数中的 `task_id` 关联原任务。客户端无需主动轮询。
+客户端先检查 `tool_call_result` 对象中的可选字段 `background_task_id`，无需解析 `result` 文本。
+有该字段时，`success: true` 仅表示成功取得后台回执。首次调用显示“已转入后台执行”，
+`wait_tool` 等待后任务仍在运行时显示“仍在后台执行”，两者携带相同的 `background_task_id`。
+没有该字段时，按 `success` 显示本次调用的成功或失败状态。
+模型通过 `wait_tool` 取回结果，客户端无需主动轮询。每次等待都有独立的 `tool_call_id`，
+最终结果在对应的 `wait_tool` 事件中返回，不再携带 `background_task_id`。
 已返回任务 ID 的调用在本轮结束、停止或断开后继续执行。backend 将状态和结果缓存在
 `<cache_path>/background-tool-results/<user_id>/session=<session_id>/<task_id>.json`。
 缓存可用时，同一用户在同一会话中可凭原 `task_id` 跨轮次重复读取输出或错误。
@@ -414,6 +417,8 @@ EOF                                  （本轮连接关闭）
 ## 5. 表单追问与执行确认
 
 Agent 通过 `question` 事件发出表单，通过 `execution_confirmation` 事件请求执行确认。提交回答时保持原 `/chat` SSE 连接打开。
+
+同一会话一次只等待一个答复。等待期间请继续读取 SSE，同批其他工具仍可发送 `send_file` 和 `tool_call_result`，包括后台任务回执。收到其他工具的结果时保留当前表单。用户确认后，下一项交互可能在已确认工具执行完毕前出现。
 
 ### 5.1 事件正文
 
@@ -472,7 +477,7 @@ Web 每页展示一道题，可返回修改或跳过，最后一页统一提交�
 客户端显示“确认”和“取消”两个操作，通过第 5.2 节的 `answer` 表单字段分别提交纯文本 `confirm` 和 `cancel`。
 
 确认卡片使用本事件的 `title`、`description` 展示确认文案；普通工具调用仍按原始参数展示。
-确认后工具才会执行，取消后不会执行。后续通过具有相同 `tool_call_id` 的 `tool_call_result` 更新完成或失败状态。
+确认后工具才会执行，取消后不会执行。后续通过具有相同 `tool_call_id` 的 `tool_call_result` 更新转入后台、完成或失败状态。
 
 ### 5.2 提交回答 `POST /answer`
 
@@ -523,7 +528,7 @@ Agent 被唤醒，原 `/chat` SSE 继续推送。找不到等待事件时同样�
 - 表单追问超时后以 `User timeout answering the question` 作为默认答案继续处理。
 - 执行确认取消、超时或回复格式异常时，Agent 跳过待确认工具，并通过 `success: false` 的工具结果说明原因。
 
-这些情况不会自行关闭原 SSE 流，Agent 可以继续处理后续任务。`Answer received` 仅表示答案已送达，不代表工具执行成功；执行状态以 `tool_call_result.success` 为准。
+这些情况不会自行关闭原 SSE 流，Agent 可以继续处理后续任务。`Answer received` 仅表示答案已送达，不代表工具执行成功；执行状态由 `tool_call_result` 的 `background_task_id` 和 `success` 共同确定。
 
 生产接入中，后端收到 `question` 后，可将表单和业务会话标识通过 WebSocket/SSE 转发给前端；前端向接入后端提交答案，再由后端使用相同的 `sub + session_id` 调用 `/answer`。负责消费原 `/chat` 的任务必须保持存活。
 

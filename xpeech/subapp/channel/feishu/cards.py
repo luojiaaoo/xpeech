@@ -121,17 +121,20 @@ def _build_feishu_confirm_card(
             "content": f"请在 {prompt.timeout_seconds} 秒内确认；取消或超时均不会执行。",
         })
 
-    success = tool_result["success"] if tool_result is not None else None
+    success = None
     if tool_result is not None:
+        background = bool(tool_result.get("background_task_id"))
+        if not background:
+            success = tool_result["success"]
         value = tool_result["result"]
         result_text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
         elements.append({
             "tag": "markdown",
-            "content": ensure_markdown("执行失败" if success is False else "执行完成"),
+            "content": "已转入后台执行" if background else "执行失败" if success is False else "执行完成",
         })
         elements.append({
             "tag": "collapsible_panel", "expanded": False,
-            "header": collapsible_header("结果"),
+            "header": collapsible_header("后台任务回执" if background else "结果"),
             "elements": [{"tag": "markdown", "content": ensure_markdown(result_text, 6000)}],
         })
     buttons = [

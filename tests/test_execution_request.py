@@ -16,11 +16,11 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import ask_user_question
-from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest
-from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
-from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST, execution_request_schema
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import create_mcp_registration
+from xpeech.agent.tools.postprocess import PostProcessRequest, RunningReceipt, SendFileRequest
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
+from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST, execution_request_schema
 from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -508,6 +508,45 @@ async def test_multiple_requests_are_confirmed_individually(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_confirmed_execution_runs_while_next_confirmation_is_pending(tmp_path):
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    async def ping():
+        """Wait for release."""
+        started.set()
+        await release.wait()
+        return "pong"
+
+    current_provider = provider()
+    current_provider.register_function_tool(wrap_tool(ping, requires_confirmation=ExecutionConfirmationParam()))
+    calls = [
+        ToolCallRequest(id=str(i), name="ping", arguments={"execution_description": f"测试 {i}"}) for i in range(2)
+    ]
+    stream = stream_for(tmp_path, current_provider, calls, [], tool_timeout=5)
+    try:
+        async with asyncio.timeout(2):
+            assert (await anext(stream))["event"] == "tool_call"
+            first = await anext(stream)
+            assert first["event"] == "execution_confirmation"
+            await answer("confirm")
+            second = await anext(stream)
+            assert second["event"] == "execution_confirmation"
+            await started.wait()
+            release.set()
+            result = json.loads((await anext(stream))["context"])
+            assert result["tool_call_id"] == json.loads(first["context"])["tool_call_id"]
+            assert result["success"] and result["result"].endswith("pong")
+            await answer("cancel")
+            result = json.loads((await anext(stream))["context"])
+            assert result["tool_call_id"] == json.loads(second["context"])["tool_call_id"]
+            assert not result["success"]
+    finally:
+        release.set()
+        await stream.aclose()
+
+
+@pytest.mark.asyncio
 async def test_cancelling_while_waiting_cleans_up_without_execution(tmp_path):
     async def ping():
         """Ping."""
@@ -828,6 +867,7 @@ CHOICE_QUESTION = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("request_value", [
     PostProcessRequest(),
+    RunningReceipt("a" * 32),
     EXECUTION_REQUEST,
     SendFileRequest(source="report.pdf"),
     ask_user_question(QuestionForm(questions=[CHOICE_QUESTION])),
@@ -845,6 +885,35 @@ async def test_confirmed_execution_rejects_nested_requests_except_yield(tmp_path
     assert (await anext(stream))["event"] == "execution_confirmation"
     await answer("confirm")
     with pytest.raises(TypeError, match=f"确认执行后不允许返回 {type(request_value).__name__}"):
+        await anext(stream)
+
+
+@pytest.mark.asyncio
+async def test_confirmed_execution_rejects_tool_receipt_when_registration_fails(tmp_path, monkeypatch):
+    release = asyncio.Event()
+
+    async def failed_save(user_id, session_id, task):
+        release.set()
+        raise OSError("disk full")
+
+    async def run():
+        """Return a receipt without registering a task."""
+        await release.wait()
+        return RunningReceipt("a" * 32)
+
+    monkeypatch.setattr(loop_module, "save_background_task", failed_save)
+    current_provider = provider()
+    current_provider.register_function_tool(wrap_tool(
+        run, background=True, requires_confirmation=ExecutionConfirmationParam(),
+    ))
+    call = ToolCallRequest(id="1", name="run", arguments={
+        "execution_description": "测试确认", "yield_time_seconds": 1,
+    })
+    stream = stream_for(tmp_path, current_provider, [call], [], tool_timeout=5)
+    assert (await anext(stream))["event"] == "tool_call"
+    assert (await anext(stream))["event"] == "execution_confirmation"
+    await answer("confirm")
+    with pytest.raises(TypeError, match="确认执行后不允许返回 RunningReceipt"):
         await anext(stream)
 
 

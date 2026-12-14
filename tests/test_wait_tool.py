@@ -14,6 +14,7 @@ from xpeech.agent.tools.postprocess import (
     ExecutionRequest,
     PostProcessRequest,
     QuestionRequest,
+    RunningReceipt,
     SendFileRequest,
     YieldRequest,
 )
@@ -57,12 +58,13 @@ async def invoke(executor, func, call_id="call", session="session", **args):
         )
     ]
     [result] = [json.loads(event["context"]) for event in events if event["event"] == "tool_call_result"]
-    return SimpleNamespace(call=call, succeeded=result["success"], value=result["result"], events=events)
+    return SimpleNamespace(call=call, succeeded=result["success"], value=result["result"], events=events, payload=result)
 
 
 @pytest.mark.asyncio
 async def test_provider_preserves_postprocess_requests(tmp_path, make_openai_sdk_client):
     assert issubclass(YieldRequest, PostProcessRequest)
+    assert issubclass(RunningReceipt, PostProcessRequest)
     assert not issubclass(WaitToolArgs, PostProcessRequest)
 
     release = asyncio.Event()
@@ -89,6 +91,9 @@ async def test_provider_preserves_postprocess_requests(tmp_path, make_openai_sdk
     first = await invoke(executor, provider.default_tools["lookup"].func, query="found", yield_time_seconds=1)
     assert first.succeeded
     task_id = json.loads(first.value)["task_id"]
+    pending = await invoke(executor, provider.default_tools["wait_tool"].func, task_id=task_id, yield_time_seconds=1)
+    assert pending.payload["background_task_id"] == task_id
+    assert pending.value == first.value
     release.set()
     result = await invoke(executor, provider.default_tools["wait_tool"].func, task_id=task_id)
     assert result.succeeded and result.value == "found"
@@ -147,7 +152,7 @@ async def register_background_task(release):
 
     task = asyncio.create_task(run())
     receipt = await background.save_background_task("user", "session", task)
-    return json.loads(receipt)["task_id"], task
+    return receipt.task_id, task
 
 
 @pytest.mark.asyncio
@@ -219,7 +224,7 @@ async def test_wait_cancellation_does_not_interrupt_atomic_save(monkeypatch):
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
-        assert json.loads(await read_result(task_id))["status"] == "running"
+        assert await read_result(task_id) == RunningReceipt(task_id)
     finally:
         publish.set()
     assert await read_result(task_id) == "done"
@@ -266,6 +271,7 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", [
     PostProcessRequest(),
+    RunningReceipt("a" * 32),
     ExecutionRequest(),
     SendFileRequest(source="report.pdf"),
     QuestionRequest(QuestionForm(questions=[{
@@ -276,7 +282,7 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 async def test_background_actions_are_saved_as_repeatable_errors(action):
     result = SimpleNamespace(succeeded=True, value=action)
     task = asyncio.create_task(asyncio.sleep(0, result=result))
-    task_id = json.loads(await background.save_background_task("user", "session", task))["task_id"]
+    task_id = (await background.save_background_task("user", "session", task)).task_id
     error = f"TypeError: 后台任务不允许返回 {type(action).__name__}"
     for _ in range(2):
         with pytest.raises(ToolTaskError, match=error):
@@ -372,9 +378,9 @@ async def test_executor_only_yields_when_first_wait_expires(tmp_path):
             assert result.value.task is running["slow"]
             assert result.value.task.get_coro().__name__ == "execute_one"
             assert not result.value.task.done()
-            receipt = json.loads(await background.save_background_task("user", "session", result.value.task))
+            receipt = await background.save_background_task("user", "session", result.value.task)
     release.set()
-    assert await read_result(receipt["task_id"], 1) == "slow"
+    assert await read_result(receipt.task_id, 1) == "slow"
     assert calls == ["fast", "slow"]
 
 
@@ -422,7 +428,7 @@ async def test_closing_another_batch_preserves_pending_handoff(tmp_path):
     try:
         pending = (await anext(first)).value
         assert [item async for item in executor.execute([], tool_call_funcs={}, user_id="user", session_id="session")] == []
-        task_id = json.loads(await background.save_background_task("user", "session", pending.task))["task_id"]
+        task_id = (await background.save_background_task("user", "session", pending.task)).task_id
     finally:
         await first.aclose()
     release.set()
@@ -528,6 +534,7 @@ async def test_initial_yield_repeated_wait_and_concurrent_reads(tmp_path):
     receipt = json.loads(first.value)
     assert first.succeeded and receipt["status"] == "running"
     task_id = receipt["task_id"]
+    assert first.payload["background_task_id"] == task_id
     waits = {"task_id": task_id, "yield_time_seconds": 1}
     guard = ModelAnomalyGuard()
     started = asyncio.get_running_loop().time()
@@ -535,6 +542,7 @@ async def test_initial_yield_repeated_wait_and_concurrent_reads(tmp_path):
         pending = await invoke(executor, wait_tool, **waits)
         guard.observe_tool_calls([pending.call])
         assert json.loads(pending.value) == receipt
+        assert pending.payload["background_task_id"] == task_id
     assert asyncio.get_running_loop().time() - started >= 3.99
     assert guard.prepare_messages([]) == []
     other = await invoke(executor, wait_tool, session="other", **waits)
@@ -546,6 +554,15 @@ async def test_initial_yield_repeated_wait_and_concurrent_reads(tmp_path):
     assert all(result.succeeded and result.call.name == "wait_tool" and result.value == "found" for result in results)
     assert (await invoke(executor, wait_tool, **waits)).value == "found"
     assert calls == [{"query": "a"}]
+
+
+@pytest.mark.asyncio
+async def test_ordinary_json_output_cannot_mark_a_tool_as_background(tmp_path):
+    async def lookup():
+        return json.dumps({"status": "running", "task_id": "a" * 32})
+
+    result = await invoke(ToolExecutor(tmp_path, 1000), wrap_tool(lookup, background=True))
+    assert result.succeeded and "background_task_id" not in result.payload
 
 
 @pytest.mark.asyncio
@@ -601,6 +618,7 @@ async def test_wait_preserves_timeout_errors_and_original_output(tmp_path, outco
     release.set()
     final = await asyncio.wait_for(invoke(executor, wait_tool, call_id="wait", task_id=task_id), 3)
     repeated = await invoke(executor, wait_tool, task_id=task_id)
+    assert "background_task_id" not in final.payload and "background_task_id" not in repeated.payload
     assert (repeated.succeeded, repeated.value) == (final.succeeded, final.value)
     assert final.call.id == "wait"
     assert final.succeeded == (outcome in {"large", "image"})

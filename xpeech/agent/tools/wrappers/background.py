@@ -18,7 +18,7 @@ from ....provider.schema import ToolCallRequest
 from ....utils.file_io import LockedFile, ensure_path_async
 from ....utils.helper import format_exception2llm
 from ..postprocess import PostProcessRequest, ToolExecutionResult, YieldRequest
-from ..wait_tool import RunningTask, StoredResult, YieldTime, result_dir, running_receipt, yield_default
+from ..wait_tool import RunningTask, StoredResult, YieldTime, result_dir, yield_default
 
 DEFAULT_YIELD_SECONDS = yield_default(10)
 _YIELD_DESCRIPTION = (
@@ -128,7 +128,7 @@ async def _save_result(file: LockedFile, task: asyncio.Task[ToolExecutionResult]
 async def save_background_task(
     user_id: str, session_id: str, task: asyncio.Task[ToolExecutionResult],
 ) -> str:
-    """先落盘运行状态，再返回回执，工具结束后原子替换同一文件。"""
+    """写入运行状态后返回任务 ID，工具结束后原子替换同一文件。"""
     try:
         directory = await ensure_path_async(result_dir(user_id, session_id))
         task_id = uuid4().hex
@@ -142,7 +142,7 @@ async def save_background_task(
     write = asyncio.create_task(_save_result(file, task))
     _pending_writes.add(write)
     write.add_done_callback(_pending_writes.discard)
-    return running_receipt(task_id)
+    return task_id
 
 
 def yield_tool_fields() -> dict:

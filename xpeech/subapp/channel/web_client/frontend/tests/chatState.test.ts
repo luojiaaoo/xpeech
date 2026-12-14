@@ -254,6 +254,23 @@ test('pairs parallel calls by ID when names match and results arrive out of orde
   assert.ok(started.filter((item) => item.toolCall).every((item) => item.toolCall?.status === 'running'));
 });
 
+test('background receipts survive turn completion and replay without marking concurrent calls as background', () => {
+  const taskId = 'a'.repeat(32);
+  const events = [
+    tools('tool_call', [['a', 'shell', {}], ['b', 'shell', {}]]),
+    toolResult({ tool_call_id: 'a', name: 'shell', result: 'receipt', duration_seconds: 1, success: true, background_task_id: taskId }),
+    toolResult({ tool_call_id: 'b', name: 'shell', result: '{"status":"running"}', duration_seconds: 1, success: true }),
+    tools('tool_call', [['c', 'wait_tool', { task_id: taskId }]]),
+    toolResult({ tool_call_id: 'c', name: 'wait_tool', result: 'failed', duration_seconds: 1, success: false }),
+  ];
+  for (const messages of [finishChatTurn(apply(events)), chatMessagesFromEvents(events)]) {
+    const calls = messages.flatMap(item => item.toolCall ? [item.toolCall] : []);
+    assert.deepEqual(calls.map(call => call.status), ['background', 'completed', 'completed']);
+    assert.ok(calls[0].status === 'background' && calls[0].backgroundTaskId === taskId);
+    assert.deepEqual(calls.map(call => call.success), [undefined, true, false]);
+  }
+});
+
 test('marks missing results as unconfirmed when a stream ends and keeps partial text', () => {
   const messages = finishChatTurn(apply([
     event('assistant', '已保留的回复'),
@@ -374,6 +391,7 @@ test('history associates each question with its own tool result', () => {
     tools('tool_call', [['a', 'ask_user_question', {}], ['b', 'ask_user_question', {}], ['other', 'read_file', {}]]),
     event('question', prompt),
     event('user', '追加说明'), event('command', '这条消息将用于引导后续回复'),
+    event('send_file', '/report.pdf'),
     firstResult,
     toolResult({ tool_call_id: 'other', name: 'read_file', result: 'ok', duration_seconds: 0, success: true }),
     event('question', prompt),

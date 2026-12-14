@@ -1,6 +1,6 @@
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -85,7 +85,7 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=not_interactive)
+        return await self.run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=not_interactive)
 
     async def execute_function(
         self,
@@ -116,7 +116,7 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        execution = self._run_tool_call(tool_call, invoke, loop_count=loop_count)
+        execution = self.run_tool_call(tool_call, invoke, loop_count=loop_count)
         if user_id is None or session_id is None:
             return await execution
         task, response = start_tool_call(tool_call, execution)
@@ -154,7 +154,7 @@ class ToolExecutor:
             return await tool_call_func(**kwargs)
         return await tool_call_func(model_info.model_cls(**arguments), **kwargs)
 
-    async def _run_tool_call(
+    async def run_tool_call(
         self,
         tool_call: ToolCallRequest,
         invoke: Callable[[], Awaitable[Any]],
@@ -247,10 +247,10 @@ class ToolExecutor:
         channel: str | None = None,
         tool_call_funcs: dict[str, ToolFunc],
         not_interactive: bool = False,
-    ) -> AsyncIterator[ToolExecutionResult]:
+    ) -> AsyncGenerator[ToolExecutionResult, None]:
         """并发执行工具调用，每完成一个就立即产出对应结果。"""
 
-        # 生成器可能暂停在 yield 等待用户回答，不能跨 yield 持有 TaskGroup。
+        # 生成器可能在 yield 处被关闭，不能跨 yield 持有 TaskGroup。
         # aclose() 注入的 GeneratorExit 会被 TaskGroup 包装成异常组。
         tasks = set()
         responses = []

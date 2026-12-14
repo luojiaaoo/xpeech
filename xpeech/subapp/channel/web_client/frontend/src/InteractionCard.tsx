@@ -210,12 +210,13 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
   const resultText = output === undefined ? '已确认，等待执行结果…'
     : typeof output === 'string' ? output : JSON.stringify(output, null, 2);
   const completed = tool?.status === 'completed';
+  const background = tool?.status === 'background';
   const skipped = completed && /^(?:用户取消执行，工具未执行。|用户确认超时，工具未执行。|执行确认回复格式异常，工具未执行。)$/.test(resultText);
   const failed = completed && !tool.success;
   const succeeded = completed && tool.success;
-  const settled = answered || completed || tool?.status === 'interrupted';
-  const canView = !skipped && (decision === 'confirm' || completed);
-  const status = skipped ? resultText : failed ? '执行失败' : completed ? '执行完成'
+  const settled = answered || completed || background || tool?.status === 'interrupted';
+  const canView = !skipped && (decision === 'confirm' || completed || background);
+  const status = background ? '已转入后台执行' : skipped ? resultText : failed ? '执行失败' : completed ? '执行完成'
     : decision === 'cancel' ? '已取消' : tool?.status === 'interrupted' ? '执行已中断'
       : decision === 'confirm' ? '已确认，执行中…' : '';
 
@@ -263,12 +264,12 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
           <Button type="primary" onClick={() => submit('confirm')} disabled={settled || readOnly || submitting}
             loading={submitting}>确认</Button>
           <Button onClick={() => submit('cancel')} disabled={settled || readOnly || submitting}>取消</Button>
-          {canView ? <Button danger={failed} onClick={() => setViewing(true)}>查看结果</Button> : null}
+          {canView ? <Button danger={failed} onClick={() => setViewing(true)}>{background ? '查看回执' : '查看结果'}</Button> : null}
         </Space>
-        {status ? <Typography.Text type={failed ? 'danger' : succeeded ? 'success' : 'secondary'} role="status">{status}</Typography.Text> : null}
+        {status ? <Typography.Text className={background ? 'execution-background-status' : undefined} type={failed ? 'danger' : succeeded ? 'success' : 'secondary'} role="status">{status}</Typography.Text> : null}
         {readOnly && !status ? <Typography.Text type="secondary">历史提问仅供查看</Typography.Text> : null}
       </div>
-      <Drawer placement="right" size="large" title={failed ? '执行异常' : prompt?.tool_name ? '执行结果' : '确认详情'} open={viewing}
+      <Drawer placement="right" size="large" title={background ? '后台任务回执' : failed ? '执行异常' : prompt?.tool_name ? '执行结果' : '确认详情'} open={viewing}
         onClose={() => setViewing(false)}>
         <pre className={'execution-confirmation-result' + (failed ? ' execution-confirmation-result-error' : '')}>{resultText}</pre>
       </Drawer>

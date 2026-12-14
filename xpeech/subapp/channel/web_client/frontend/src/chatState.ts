@@ -59,6 +59,7 @@ function isToolCallResult(payload: unknown): payload is ToolCallResult {
     && 'tool_call_id' in payload && typeof payload.tool_call_id === 'string'
     && 'name' in payload && typeof payload.name === 'string'
     && 'result' in payload
+    && (!('background_task_id' in payload) || (typeof payload.background_task_id === 'string' && payload.background_task_id.length > 0))
     && 'duration_seconds' in payload && typeof payload.duration_seconds === 'number'
     && Number.isFinite(payload.duration_seconds) && payload.duration_seconds >= 0
     && 'success' in payload && typeof payload.success === 'boolean';
@@ -87,13 +88,16 @@ function applyToolEvent(messages: ChatMessage[], event: ChatEvent): ChatMessage[
     const index = next.findLastIndex((item) => item.toolCall?.id === payload.tool_call_id);
     const toolCall = next[index]?.toolCall;
     if (!toolCall) return messages;
-    next[index] = { ...next[index], toolCall: {
-      ...toolCall, status: 'completed', output: payload.result,
-      durationSeconds: payload.duration_seconds, success: payload.success,
-    } };
+    const call = {
+      id: toolCall.id, name: toolCall.name, input: toolCall.input,
+      output: payload.result, durationSeconds: payload.duration_seconds,
+    };
+    next[index] = { ...next[index], toolCall: payload.background_task_id
+      ? { ...call, status: 'background', backgroundTaskId: payload.background_task_id }
+      : { ...call, status: 'completed', success: payload.success } };
     if (toolCall.name !== 'ask_user_question' || toolCall.status === 'completed') return next;
-    // The turn waits for the answer before advancing, while another socket can acknowledge queued messages.
-    const questionIndex = next.findLastIndex((item) => item.role !== 'command');
+    // A parallel tool can send files while the session waits for an answer.
+    const questionIndex = next.findLastIndex((item, i) => i > index && item.role === 'question');
     const question = next[questionIndex];
     if (question?.role === 'question' && !question.answerToolId) {
       next[questionIndex] = { ...question, answerToolId: payload.tool_call_id };

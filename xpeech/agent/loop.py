@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Coroutine
 from contextlib import aclosing
 from copy import deepcopy
 from dataclasses import dataclass, replace
@@ -39,14 +40,17 @@ from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
 from .tool_executor import ToolExecutor
 from .tools.postprocess import (
+    BlockingPostProcessRequest,
     ExecutionRequest,
     PostProcessRequest,
     QuestionRequest,
     SendFileRequest,
     ToolExecutionResult,
+    WaitRequest,
     YieldRequest,
 )
-from .tools.wrappers.background import save_background_task
+from .tools.wait_tool import RunningTask, running_receipt, wait_for_task
+from .tools.wrappers.background import cancel_tool_calls, save_background_task
 
 
 def _append_turn_message(
@@ -162,18 +166,6 @@ class AgentLoop:
         # 执行工具调用
         with_metas = []
 
-        async def handle_yield(execution: ToolExecutionResult) -> ToolExecutionResult:
-            if not isinstance(execution.value, YieldRequest):
-                return execution
-            task = execution.value.task
-            try:
-                receipt = await save_background_task(user_id, session_id, task)
-            except OSError:
-                # 未能创建状态文件时保留原调用，避免返回无法查询的任务 ID。
-                logger.exception("Cannot create background task file, waiting for tool to finish")
-                return await task
-            return replace(execution, value=receipt)
-
         def prepend_text(content: Any, text: str) -> Any:
             if isinstance(content, str):
                 return f"{text}\n\n{content}"
@@ -217,110 +209,163 @@ class AgentLoop:
                     }
                 )
 
-        async with aclosing(self.tool_executor.execute(
-            response.tool_calls,
-            tool_call_funcs=response.tool_call_funcs,
-            not_interactive=not_interactive,
-            loop_count=loop_count,
-            session_metadata=session_metadata,
-            user_id=user_id,
-            sender_name=sender_name,
-            channel=channel,
-            session_id=session_id,
-        )) as executions:
-            async for execution in executions:
-                execution = await handle_yield(execution)
+        # 只有等待答复需要串行。工具执行和后台登记均不占用会话的答复位置。
+        interaction_lock = asyncio.Lock()
+        events = asyncio.Queue[dict[str, str] | tuple[ToolExecutionResult, bool] | asyncio.Task[None]]()
+        workers: set[asyncio.Task[None]] = set()
+        unclaimed: set[asyncio.Task[ToolExecutionResult]] = set()
+
+        def schedule(coro: Coroutine[Any, Any, None]) -> None:
+            worker = asyncio.create_task(coro)
+            workers.add(worker)
+            worker.add_done_callback(events.put_nowait)
+
+        async def interact(execution: ToolExecutionResult) -> tuple[ToolExecutionResult, float | None]:
+            request = execution.value
+            tool_call = execution.call
+            async with interaction_lock:
+                if isinstance(request, ExecutionRequest):
+                    confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
+                    event = {"event": "execution_confirmation", "context": confirmation.model_dump_json()}
+                elif isinstance(request, QuestionRequest):
+                    confirmation = None
+                    event = {"event": "question", "context": request.question.model_dump_json()}
+                else:
+                    raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={tool_call.name})")
+
+                session_key = (user_id, session_id)
+                pending = PendingAnswer(event=asyncio.Event())
+                self.PENDING_ANSWERS[session_key] = pending
+                start = time.perf_counter()
+                try:
+                    events.put_nowait(event)
+                    await asyncio.wait_for(pending.event.wait(), timeout=USER_TIMEOUT)
+                    answer = pending.answer
+                except TimeoutError:
+                    logger.warning("User response timed out tool={}", tool_call.name)
+                    answer = None
+                finally:
+                    self.PENDING_ANSWERS.pop(session_key, None)
+                elapsed = time.perf_counter() - start
+
+            if confirmation is None:
+                return replace(
+                    execution, value=answer if answer is not None else "User timeout answering the question",
+                    succeeded=answer is not None, duration_seconds=elapsed,
+                ), None
+            if answer != "confirm":
+                if answer is None:
+                    error = "用户确认超时，工具未执行。"
+                elif answer == "cancel":
+                    error = "用户取消执行，工具未执行。"
+                else:
+                    error = "执行确认回复格式异常，工具未执行。"
+                return replace(execution, value=error, succeeded=False, duration_seconds=elapsed), None
+
+            executed = await self.tool_executor.execute_function(
+                tool_call,
+                response.tool_call_funcs[tool_call.name].execution_function,
+                confirmation.arguments,
+                loop_count=loop_count,
+                session_metadata=session_metadata,
+                user_id=user_id,
+                sender_name=sender_name,
+                channel=channel,
+                session_id=session_id,
+            )
+            if isinstance(executed.value, PostProcessRequest) and not isinstance(executed.value, YieldRequest):
+                raise TypeError(f"确认执行后不允许返回 {type(executed.value).__name__} (tool={tool_call.name})")
+            return executed, elapsed
+
+        async def process(execution: ToolExecutionResult) -> None:
+            started_at = execution.started_at
+            confirmation_seconds = None
+            if isinstance(execution.value, BlockingPostProcessRequest):
+                execution, confirmation_seconds = await interact(execution)
+
+            background_task_id = None
+            if isinstance(execution.value, YieldRequest):
+                task = execution.value.task
+                unclaimed.discard(task)
+                try:
+                    background_task_id = await save_background_task(user_id, session_id, task)
+                except OSError:
+                    # 登记失败时只等待这次调用，不阻塞同批其他结果。
+                    logger.exception("Cannot create background task file, waiting for tool to finish")
+                    execution = await task
+                    if confirmation_seconds is not None and isinstance(execution.value, PostProcessRequest):
+                        raise TypeError(f"确认执行后不允许返回 {type(execution.value).__name__} (tool={execution.call.name})")
+            elif isinstance(execution.value, WaitRequest):
+                args = execution.value.args
+                execution = await self.tool_executor.run_tool_call(
+                    execution.call,
+                    lambda: wait_for_task(args, user_id=user_id, session_id=session_id),
+                    loop_count=loop_count,
+                )
+                if isinstance(execution.value, RunningTask):
+                    background_task_id = args.task_id
+
+            if background_task_id is not None:
+                execution = replace(
+                    execution, value=running_receipt(background_task_id), background_task_id=background_task_id,
+                )
+            if confirmation_seconds is not None:
+                execution = replace(
+                    execution, started_at=started_at, duration_seconds=confirmation_seconds + execution.duration_seconds,
+                )
+            events.put_nowait((execution, confirmation_seconds is not None))
+
+        async def collect() -> None:
+            async with aclosing(self.tool_executor.execute(
+                response.tool_calls,
+                tool_call_funcs=response.tool_call_funcs,
+                not_interactive=not_interactive,
+                loop_count=loop_count,
+                session_metadata=session_metadata,
+                user_id=user_id,
+                sender_name=sender_name,
+                channel=channel,
+                session_id=session_id,
+            )) as executions:
+                async for execution in executions:
+                    if isinstance(execution.value, YieldRequest):
+                        # 执行器已移交任务，处理协程启动前若关闭事件流也要负责取消。
+                        unclaimed.add(execution.value.task)
+                    if isinstance(execution.value, (BlockingPostProcessRequest, YieldRequest, WaitRequest)):
+                        schedule(process(execution))
+                    else:
+                        events.put_nowait((execution, False))
+
+        schedule(collect())
+        try:
+            while workers:
+                item = await events.get()
+                if isinstance(item, asyncio.Task):
+                    workers.remove(item)
+                    item.result()
+                    continue
+                if isinstance(item, dict):
+                    yield item
+                    continue
+
+                # 由事件流按完成顺序统一写历史，交互等待不会暂停其他结果的发送。
+                execution, confirmed = item
                 tool_call = execution.call
                 result = execution.value
-                success = execution.succeeded
-                duration_seconds = execution.duration_seconds
-
                 file_source = None
-                if success and isinstance(result, PostProcessRequest):
-                    if isinstance(result, ExecutionRequest):
-                        execution_function = response.tool_call_funcs[tool_call.name].execution_function
-                        confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
-                        # 等待用户确认本次执行。
-                        logger.info("Waiting for execution confirmation, timeout={:.0f}s", USER_TIMEOUT)
-                        session_key = (user_id, session_id)
-                        pending_answer = PendingAnswer(event=asyncio.Event())
-                        self.PENDING_ANSWERS[session_key] = pending_answer
-                        answer_wait_started_at = time.perf_counter()
-                        timed_out = False
-                        try:
-                            yield {
-                                "event": "execution_confirmation",
-                                "context": confirmation.model_dump_json(),
-                            }
-                            await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
-                            logger.info("User submitted execution confirmation decision {}", pending_answer.answer)
-                        except TimeoutError:
-                            timed_out = True
-                            logger.warning("Execution confirmation timed out")
-                        finally:
-                            self.PENDING_ANSWERS.pop(session_key, None)
-                        # 覆盖方法调用的时间，遵守实际用户回答耗时
-                        duration_seconds = time.perf_counter() - answer_wait_started_at
-                        decision = pending_answer.answer
-                        if not timed_out and decision == "confirm":
-                            execution_result = await self.tool_executor.execute_function(
-                                tool_call,
-                                execution_function,
-                                confirmation.arguments,
-                                loop_count=loop_count,
-                                session_metadata=session_metadata,
-                                user_id=user_id,
-                                sender_name=sender_name,
-                                channel=channel,
-                                session_id=session_id,
-                            )
-                            execution_result = await handle_yield(execution_result)
-                            result = execution_result.value
-                            if isinstance(result, PostProcessRequest):
-                                raise TypeError(f"确认执行后不允许返回 {type(result).__name__} (tool={tool_call.name})")
-                            result = prepend_text(result, "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。")
-                            duration_seconds += execution_result.duration_seconds
-                            success = execution_result.succeeded
-                        elif timed_out:
-                            success = False
-                            result = "用户确认超时，工具未执行。"
-                        elif decision == "cancel":
-                            success = False
-                            result = "用户取消执行，工具未执行。"
-                        else:
-                            success = False
-                            result = "执行确认回复格式异常，工具未执行。"
-                    elif isinstance(result, SendFileRequest):
-                        file_source = result.source
-                        logger.info("Sending file {}", file_source)
-                        result = f"文件已发送：{file_source}"
-                    elif isinstance(result, QuestionRequest):
-                        # 等待用户输入
-                        logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
-                        session_key = (user_id, session_id)
-                        pending_answer = PendingAnswer(
-                            event=asyncio.Event(),
-                            answer="User timeout answering the question",
-                        )
-                        self.PENDING_ANSWERS[session_key] = pending_answer
-                        answer_wait_started_at = time.perf_counter()
-                        try:
-                            yield {"event": "question", "context": result.question.model_dump_json()}
-                            await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
-                            logger.info("User answered the question {}", pending_answer.answer)
-                        except TimeoutError:
-                            success = False
-                            logger.warning("User timeout answering the question")
-                        finally:
-                            self.PENDING_ANSWERS.pop(session_key, None)
-                        # 覆盖方法调用的时间，遵守实际用户回答耗时
-                        duration_seconds = time.perf_counter() - answer_wait_started_at
-                        result = pending_answer.answer
-                    else:
-                        raise TypeError(f"未处理的工具请求类型: {type(result).__name__} (tool={tool_call.name})")
+                background_task_id = execution.background_task_id
+                if isinstance(result, SendFileRequest):
+                    file_source = result.source
+                    logger.info("Sending file {}", file_source)
+                    result = f"文件已发送：{file_source}"
+                elif isinstance(result, PostProcessRequest):
+                    raise TypeError(f"未处理的工具请求类型: {type(result).__name__} (tool={tool_call.name})")
 
+                history_result = result
+                if confirmed:
+                    history_result = prepend_text(result, "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。")
                 append_tool_result_messages_yaml(
-                    tool_call, result, started_at=execution.started_at, duration_seconds=duration_seconds,
+                    tool_call, history_result, started_at=execution.started_at, duration_seconds=execution.duration_seconds,
                 )
                 if file_source is not None:
                     yield {"event": "send_file", "context": file_source}
@@ -328,11 +373,19 @@ class AgentLoop:
                 tool_call_result = {
                     "tool_call_id": tool_call.id,
                     "name": tool_call.name,
-                    "result": result,
-                    "duration_seconds": duration_seconds,
-                    "success": success,
+                    "result": result if background_task_id else history_result,
+                    "duration_seconds": execution.duration_seconds,
+                    "success": execution.succeeded,
                 }
+                if background_task_id:
+                    tool_call_result["background_task_id"] = background_task_id
                 yield {"event": "tool_call_result", "context": json.dumps(tool_call_result)}
+        finally:
+            for worker in workers:
+                worker.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*workers, return_exceptions=True)
+                await cancel_tool_calls(*unclaimed)
 
         # 如果包含_meta属性，则把这类消息转成user消息
         if with_metas:

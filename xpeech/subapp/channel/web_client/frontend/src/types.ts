@@ -174,6 +174,7 @@ export interface ChatEvent {
 
 export interface ToolCallResult {
   tool_call_id: string;
+  background_task_id?: string;
   name: string;
   result: unknown;
   duration_seconds: number;
@@ -186,6 +187,7 @@ export type ToolCallInfo = {
   input: unknown;
 } & (
   | { status: 'running' | 'interrupted'; output?: never; durationSeconds?: never; success?: never }
+  | { status: 'background'; backgroundTaskId: string; output: unknown; durationSeconds: number; success?: never }
   | { status: 'completed'; output: unknown; durationSeconds: number; success: boolean }
 );
 

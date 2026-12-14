@@ -367,6 +367,69 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["detailed", "brief"])
+async def test_background_receipts_are_distinct_from_success_in_tool_and_confirmation_cards(monkeypatch, mode):
+    bridge = bridge_with_channel()
+    bridge.conversation.output_mode = mode
+    channel = bridge.channel
+    channel.send = AsyncMock(return_value=SendResult(success=True, message_id="confirm"))
+    channel.update_card = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
+
+    async def events(*_args, **_kwargs):
+        for call_id, name in [("a", "shell"), ("b", "wait_tool"), ("c", "wait_tool")]:
+            yield tool_event(ChatEventType.TOOL_CALL, [{"tool_call_id": call_id, "name": name, "arguments": {}}])
+            if call_id == "a":
+                yield tool_event(ChatEventType.EXECUTION_CONFIRMATION, {
+                    "title": "确认", "description": "执行命令", "tool_call_id": call_id,
+                    "tool_name": name, "arguments": {}, "timeout_seconds": 300,
+                })
+            payload = {"tool_call_id": call_id, "name": name, "success": True, "result": "output"}
+            if call_id != "c":
+                payload["background_task_id"] = "a" * 32
+            yield tool_event(ChatEventType.TOOL_CALL_RESULT, payload)
+
+    monkeypatch.setattr(conversation_module, "iter_chat_events", events)
+    await bridge.consume([message()])
+    card = channel.update_card.await_args.args[1]
+    assert card["header"]["template"] == "blue"
+    assert "已转入后台执行" in json.dumps(card, ensure_ascii=False)
+    assert "执行完成" not in json.dumps(card, ensure_ascii=False)
+    assert all(col["elements"][0]["disabled"] for col in card["body"]["elements"][-1]["columns"])
+    headers = [call.args[2]["header"]["title"]["content"] for call in channel.patch_card_element.await_args_list
+               if call.args[1] == "panel" and "调用工具中" not in call.args[2]["header"]["title"]["content"]]
+    assert "已转入后台执行" in headers[0] and "仍在后台执行" in headers[1]
+    if mode == "detailed":
+        assert all('color="blue"' in header for header in headers[:2])
+        assert 'color="green"' in headers[2]
+    else:
+        assert headers[2] == "> 完成工具调用"
+        summaries = [call.args[2]["text"]["content"] for call in channel.patch_card_element.await_args_list
+                     if call.args[1] == "main"]
+        assert summaries[-1].splitlines() == [
+            "【已转入后台执行】shell · {}", "【仍在后台执行】wait_tool · {}", "wait_tool · {}",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_brief_mode_marks_only_the_background_call_when_results_arrive_out_of_order(monkeypatch):
+    bridge = bridge_with_channel()
+    brief = tools.FeishuBriefTools(bridge.channel, bridge.tools.formatter)
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
+    await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
+        {"tool_call_id": key, "name": "shell", "arguments": {"command": key}} for key in ("a", "b")
+    ]))
+    await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
+        "tool_call_id": "b", "name": "shell", "background_task_id": "b" * 32, "success": True,
+    }))
+    await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
+        "tool_call_id": "a", "name": "shell", "success": True,
+    }))
+    assert brief.text.splitlines() == ['shell · {"command":"a"}', '【已转入后台执行】shell · {"command":"b"}']
+    assert "已转入后台执行" in bridge.channel.patch_card_element.await_args.args[2]["header"]["title"]["content"]
+
+
+@pytest.mark.asyncio
 async def test_result_without_matching_call_does_not_create_a_card():
     bridge = bridge_with_channel()
     progress = ToolProgress()
