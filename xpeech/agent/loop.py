@@ -162,12 +162,12 @@ class AgentLoop:
         # 执行工具调用
         with_metas = []
 
-        async def handle_yield(execution: ToolExecutionResult, *, confirmed: bool = False) -> ToolExecutionResult:
+        async def handle_yield(execution: ToolExecutionResult) -> ToolExecutionResult:
             if not isinstance(execution.value, YieldRequest):
                 return execution
             task = execution.value.task
             try:
-                receipt = await save_background_task(user_id, session_id, task, confirmed=confirmed)
+                receipt = await save_background_task(user_id, session_id, task)
             except OSError:
                 # 未能创建状态文件时保留原调用，避免返回无法查询的任务 ID。
                 logger.exception("Cannot create background task file, waiting for tool to finish")
@@ -274,7 +274,7 @@ class AgentLoop:
                                 channel=channel,
                                 session_id=session_id,
                             )
-                            execution_result = await handle_yield(execution_result, confirmed=True)
+                            execution_result = await handle_yield(execution_result)
                             result = execution_result.value
                             if isinstance(result, PostProcessRequest):
                                 raise TypeError(f"确认执行后不允许返回 {type(result).__name__} (tool={tool_call.name})")

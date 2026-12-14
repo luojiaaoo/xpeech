@@ -8,7 +8,7 @@ from pydantic import BaseModel, create_model
 from ....utils.answer import EXECUTION_PARAMETERS
 from ....utils.helper import ensure_async
 from ..helper import get_tool_model_cls, validate_tool_parameters
-from .background import yield_after, yield_tool_fields
+from .background import validate_background_return, yield_after, yield_tool_fields
 from .execution_request import (
     EXECUTION_REQUEST,
     ExecutionConfirmationParam,
@@ -98,6 +98,8 @@ def register_tool(
     """
     validate_tool_parameters(function)
     if mcp_schema is None:
+        if background:
+            validate_background_return(function)
         tool = wrap_tool(function, background=background, requires_confirmation=requires_confirmation)
         provider.register_function_tool(tool)
         return

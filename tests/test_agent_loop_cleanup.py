@@ -50,7 +50,7 @@ def response(*chunks, tool_call_funcs=None):
 
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
-    monkeypatch.setattr(settings.path, "background_tool_result_path", tmp_path / "background-results")
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "test-request")
     monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "sys"}))

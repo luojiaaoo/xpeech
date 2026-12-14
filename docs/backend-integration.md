@@ -360,12 +360,12 @@ Token 消耗按本次请求内所有模型调用汇总，包括工具调用前�
 耗时工具的 `tool_call_result.result` 可能是包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
 此时 `success: true` 表示已取得任务 ID，实际执行仍在进行。模型随后用 `wait_tool` 取回结果。
 每次等待都有自己的 `tool_call_id`，用参数中的 `task_id` 关联原任务。客户端无需主动轮询。
-已返回任务 ID 的调用在本轮结束、停止或断开后继续执行。backend 将结果保存到 `[path].background_tool_result_path`
-指定的目录，默认是 `data/session/background-tool-results`。同一用户在同一会话中可凭原 `task_id` 重复读取输出或错误，
-包括在后续轮次重新读取。发送文件、提问等操作只领取一次。
-后台工具结果永久保留，没有数量上限。`/clear` 和 `/new` 不取消后台任务，也不删除结果。
-`wait_tool` 直接查询状态文件，共享同一目录的 backend 副本均可等待和读取结果。
-执行依赖原 backend 进程。进程异常退出后，未完成的运行状态到期时查询会返回工具错误，已保存的结果重启后仍可读取。
+已返回任务 ID 的调用在本轮结束、停止或断开后继续执行。backend 将状态和结果缓存在
+`<cache_path>/background-tool-results/<user_id>/session=<session_id>/<task_id>.json`。
+缓存可用时，同一用户在同一会话中可凭原 `task_id` 跨轮次重复读取输出或错误。
+发送文件和问卷由前台工具触发，`wait_tool` 只返回普通结果或错误。
+`/clear` 和 `/new` 不取消后台任务，也不删除缓存。Compose 默认不挂载缓存目录，副本间不共享结果。
+容器重建、缓存清理或切换副本后，原任务 ID 可能无法查询。进程异常退出后，遗留的运行状态到期时会返回工具错误。
 `/chat_sync` 每次生成新的 `session_id`，模型需在返回前读取所需结果。
 
 `tool_call` 一次包含一批调用，例如解析其 `context` 后得到：

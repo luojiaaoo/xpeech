@@ -10,7 +10,13 @@ from xpeech.agent.loop import AgentLoop
 from xpeech.agent.model_anomaly import ModelAnomalyGuard
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
-from xpeech.agent.tools.postprocess import PostProcessRequest, QuestionRequest, SendFileRequest, YieldRequest
+from xpeech.agent.tools.postprocess import (
+    ExecutionRequest,
+    PostProcessRequest,
+    QuestionRequest,
+    SendFileRequest,
+    YieldRequest,
+)
 from xpeech.agent.tools.wait_tool import RunningTask, StoredResult, ToolTaskError, WaitToolArgs, result_dir, wait_tool
 from xpeech.agent.tools.wrappers import (
     ExecutionConfirmationParam,
@@ -32,7 +38,7 @@ class Args(BaseModel):
 
 @pytest.fixture(autouse=True)
 def session_storage(tmp_path, monkeypatch):
-    monkeypatch.setattr(settings.path, "background_tool_result_path", tmp_path / "background-results")
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
 
 
 async def read_result(task_id, seconds=1, user="user", session="session"):
@@ -151,11 +157,26 @@ async def test_results_have_no_capacity_limit_and_are_isolated_by_user_and_sessi
     assert all(not task.done() for _, task in entries)
     release.set()
     assert await asyncio.gather(*(read_result(task_id, 5) for task_id, _ in entries)) == ["done"] * len(entries)
-    assert len(list(settings.path.background_tool_result_path.rglob("*.json"))) == len(entries)
+    directory = settings.path.cache_path / "background-tool-results" / "user" / "session=session"
+    assert {path.stem for path in directory.glob("*.json")} == {task_id for task_id, _ in entries}
     assert await read_result(entries[0][0]) == "done"
     for user, session in (("user", "other"), ("bob", "session")):
         with pytest.raises(ToolTaskError, match="Unknown"):
             await read_result(entries[0][0], user=user, session=session)
+
+
+@pytest.mark.asyncio
+async def test_background_results_are_local_to_the_backend_cache(tmp_path, monkeypatch):
+    release = asyncio.Event()
+    task_id, _ = await register_background_task(release)
+    release.set()
+    assert await read_result(task_id) == "done"
+
+    with monkeypatch.context() as other:
+        other.setattr(settings.path, "cache_path", tmp_path / "other-cache")
+        with pytest.raises(ToolTaskError, match="Unknown"):
+            await read_result(task_id)
+    assert await read_result(task_id) == "done"
 
 
 @pytest.mark.asyncio
@@ -243,30 +264,40 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_question_dispatched_once_across_two_readers():
-    question = QuestionRequest(QuestionForm(questions=[{
+@pytest.mark.parametrize("action", [
+    PostProcessRequest(),
+    ExecutionRequest(),
+    SendFileRequest(source="report.pdf"),
+    QuestionRequest(QuestionForm(questions=[{
         "question": "继续吗？", "header": "确认",
         "options": [{"label": "是", "description": "继续"}, {"label": "否", "description": "暂停"}],
-    }]))
-    result = SimpleNamespace(succeeded=True, value=question)
+    }])),
+])
+async def test_background_actions_are_saved_as_repeatable_errors(action):
+    result = SimpleNamespace(succeeded=True, value=action)
     task = asyncio.create_task(asyncio.sleep(0, result=result))
     task_id = json.loads(await background.save_background_task("user", "session", task))["task_id"]
-    results = await asyncio.gather(read_result(task_id), read_result(task_id), return_exceptions=True)
-    assert results.count(question) == 1
-    assert sum(isinstance(value, ToolTaskError) for value in results) == 1
+    error = f"TypeError: 后台任务不允许返回 {type(action).__name__}"
+    for _ in range(2):
+        with pytest.raises(ToolTaskError, match=error):
+            await read_result(task_id)
+    [path] = result_dir("user", "session").iterdir()
+    assert json.loads(path.read_text()) == {"succeeded": False, "value": error}
 
 
 @pytest.mark.asyncio
-async def test_confirmed_background_result_cannot_dispatch_another_action():
-    result = SimpleNamespace(succeeded=True, value=SendFileRequest(source="file"), call=SimpleNamespace(name="example"))
-    task = asyncio.create_task(asyncio.sleep(0, result=result))
-    task_id = json.loads(await background.save_background_task("user", "session", task, confirmed=True))["task_id"]
-    with pytest.raises(ToolTaskError, match="确认执行后不允许返回 SendFileRequest"):
-        await read_result(task_id, 1)
+async def test_wait_rejects_legacy_action_file(tmp_path):
+    path = result_dir("user", "session") / f"{'a' * 32}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"succeeded": True, "value": {"source": "report.pdf"}}))
+    result = await invoke(ToolExecutor(tmp_path, 1000), wait_tool, task_id=path.stem)
+    assert not result.succeeded and "Unable to read" in result.value
+    assert [event["event"] for event in result.events] == ["tool_call", "tool_call_result"]
+    assert list(path.parent.iterdir()) == [path]
 
 
 @pytest.mark.asyncio
-async def test_saved_results_never_expire(monkeypatch):
+async def test_running_deadline_does_not_expire_cached_results(monkeypatch):
     release = asyncio.Event()
     task_id, _ = await register_background_task(release)
     release.set()
@@ -451,26 +482,28 @@ async def test_close_batch_cancels_work_before_handoff(tmp_path, yield_time_seco
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("deferred", [False, True])
-async def test_yield_dispatches_file_request_on_collection(tmp_path, deferred):
+async def test_deferred_file_request_cannot_dispatch_on_collection(tmp_path):
     executor = ToolExecutor(tmp_path, 1000)
     release = asyncio.Event()
 
     async def export():
-        if deferred:
-            await release.wait()
+        await release.wait()
         return SendFileRequest(source="report.pdf")
 
     first = await invoke(executor, wrap_tool(export, background=True), yield_time_seconds=1)
-    if deferred:
-        assert [event["event"] for event in first.events] == ["tool_call", "tool_call_result"]
-        release.set()
-        task_id = json.loads(first.value)["task_id"]
-        result = await invoke(executor, wait_tool, task_id=task_id)
-        again = await invoke(executor, wait_tool, task_id=task_id)
-        assert not again.succeeded and all(event["event"] != "send_file" for event in again.events)
-    else:
-        result = first
+    release.set()
+    assert [event["event"] for event in first.events] == ["tool_call", "tool_call_result"]
+    result = await invoke(executor, wait_tool, task_id=json.loads(first.value)["task_id"])
+    assert not result.succeeded and "后台任务不允许返回 SendFileRequest" in result.value
+    assert [event["event"] for event in result.events] == ["tool_call", "tool_call_result"]
+
+
+@pytest.mark.asyncio
+async def test_foreground_file_request_is_dispatched_by_loop(tmp_path):
+    async def export():
+        return SendFileRequest(source="report.pdf")
+
+    result = await invoke(ToolExecutor(tmp_path, 1000), export)
     assert [event["event"] for event in result.events] == ["tool_call", "send_file", "tool_call_result"]
     assert result.events[1]["context"] == "report.pdf"
     assert result.succeeded and result.value == "文件已发送：report.pdf"

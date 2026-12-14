@@ -1097,32 +1097,31 @@ MCP 工具直接等待调用完成，受服务的 `tool_timeout` 和全局执行
 任务结束后返回原工具结果或错误，不重复截断结果。可在同一批中并行等待不同任务。
 已登记的后台任务在本轮结束、异常、停止或断开后继续执行，尚未登记的调用随本轮取消。
 
-后台结果目录由 `conf.toml` 单独配置，默认位于 Compose 已挂载的会话目录下。
+后台任务的状态和结果按用户、会话缓存在
+`<cache_path>/background-tool-results/<user_id>/session=<session_id>/<task_id>.json`。
+`[path].cache_path` 默认为 `data/cache`。结果目录与沙盒的 `tmp` 目录并列，只有 backend 读写，沙盒内不可见。
+Compose 默认不挂载缓存目录，各 backend 副本使用各自的缓存。容器重建、清理缓存或用户被路由到其他副本后，
+原任务 ID 可能无法查询。升级后不再读取旧会话目录中的后台结果。
 
-```toml
-[path]
-background_tool_result_path = "data/session/background-tool-results"
-```
-
-每个后台任务使用一个文件 `<background_tool_result_path>/<user_id>/session=<session_id>/<task_id>.json`。
 backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文件，再返回任务 ID。创建失败时继续在前台等待原调用。
 任务完成后将成功状态和工具输出或错误原子写回同一文件。`wait_tool` 只查询文件，等待期间以 10 毫秒为初始间隔，
-逐步延长至最多 500 毫秒。共享目录的其他 backend 副本也能等待和读取结果。
+逐步延长至最多 500 毫秒。
 进程异常退出留下的 `running` 状态超过截止时间后，查询返回错误。截止时间从创建状态文件起按 `max_tool_timeout` 计算，
 仅用于识别过期状态，不延长原工具的执行时间，也不限制已完成结果的保留时间。
 
 只有转入后台的调用才写入这个目录。超长文本的完整内容仍保存在用户工作区的 `tool-results/YYYY-MM-DD/`，
-后台结果文件保留截断后的文本和完整文件的相对路径。多副本部署时，所有 backend 应共享这个独立目录，
-并确保用户工作区和沙盒无法修改它。自定义路径超出默认挂载范围时需要额外挂载。
+后台结果文件保留截断后的文本和完整文件的相对路径。
 
-后台工具结果永久保留，没有数量上限。即使没有调用 `wait_tool`，结果也会保存。
-`/clear` 和 `/new` 不取消后台任务，也不删除结果。清空历史后仍可在同一用户的同一会话中凭原 `task_id` 读取结果。
-普通输出和错误可以重复读取。发送文件、提问等操作通过同名 `.claimed` 标记只领取一次，
-领取后若在主循环分发前中断，操作不会自动补发。
-运行中的任务依赖原 backend 进程，重启后不会恢复执行。已保存的结果可跨重启读取。部署时需关注磁盘用量。
+缓存没有自动过期时间。`/clear` 和 `/new` 不取消后台任务，也不删除缓存。
+缓存仍在时，同一用户在同一会话中可凭原 `task_id` 跨轮次读取结果。
+后台只保存可重复读取的文本、消息列表或错误。已转入后台的任务返回任何 `PostProcessRequest` 都会记为失败。
+发送文件和问卷工具只在前台执行，由 `AgentLoop` 分发事件，`wait_tool` 不触发这些操作。
+运行中的任务依赖原 backend 进程，重启后不会恢复执行。
 `/chat_sync` 每次生成新的 `session_id`，模型应在返回前读取所需结果。
 
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
+注册前检查原工具的返回类型注解。如果声明返回 `PostProcessRequest` 或其子类（含联合类型中的分支），
+注册时会抛出 `ValueError`。缺少注解或注解与实际结果不符时，后台写入前仍会检查实际返回值。
 启用后，模型可在每次调用时通过 `yield_time_seconds` 指定等待时长，省略时默认等待 10 秒。
 `register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。

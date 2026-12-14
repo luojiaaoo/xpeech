@@ -2,10 +2,11 @@
 
 import asyncio
 import time
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from contextvars import ContextVar, copy_context
 from datetime import datetime
-from typing import Any
+from types import UnionType
+from typing import Annotated, Any, TypeAliasType, Union, get_args, get_origin, get_type_hints
 from uuid import uuid4
 
 import anyio
@@ -29,6 +30,26 @@ _YIELD_DESCRIPTION = (
 _first_response: ContextVar[tuple[ToolCallRequest, asyncio.Future[ToolExecutionResult]] | None] = ContextVar(
     "first_tool_response", default=None,
 )
+
+
+def validate_background_return(function: Callable) -> None:
+    """包装前检查原工具的返回注解，避免将需要主循环分发的工具注册到后台。"""
+    pending = [get_type_hints(function).get("return")]
+    seen: set[TypeAliasType] = set()
+    while pending:
+        annotation = pending.pop()
+        if isinstance(annotation, TypeAliasType):
+            if annotation not in seen:
+                seen.add(annotation)
+                pending.append(annotation.__value__)
+        elif get_origin(annotation) in (Union, UnionType):
+            pending.extend(get_args(annotation))
+        elif get_origin(annotation) is Annotated:
+            pending.append(get_args(annotation)[0])
+        elif isinstance(annotation, type) and issubclass(annotation, PostProcessRequest):
+            raise ValueError(
+                f"Tool '{function.__name__}' cannot use background=True with return type {annotation.__name__}"
+            )
 
 
 def start_tool_call(
@@ -86,11 +107,11 @@ def yield_after(seconds: int) -> None:
 _pending_writes: set[asyncio.Task[None]] = set()
 
 
-async def _save_result(file: LockedFile, task: asyncio.Task[ToolExecutionResult], confirmed: bool) -> None:
+async def _save_result(file: LockedFile, task: asyncio.Task[ToolExecutionResult]) -> None:
     try:
         result = await task
-        if confirmed and isinstance(result.value, PostProcessRequest):
-            raise TypeError(f"确认执行后不允许返回 {type(result.value).__name__} (tool={result.call.name})")
+        if isinstance(result.value, PostProcessRequest):
+            raise TypeError(f"后台任务不允许返回 {type(result.value).__name__}")
         output = StoredResult(succeeded=result.succeeded, value=result.value)
     except asyncio.CancelledError:
         output = StoredResult(succeeded=False, value="Tool task was cancelled.")
@@ -105,7 +126,7 @@ async def _save_result(file: LockedFile, task: asyncio.Task[ToolExecutionResult]
 
 
 async def save_background_task(
-    user_id: str, session_id: str, task: asyncio.Task[ToolExecutionResult], *, confirmed: bool = False,
+    user_id: str, session_id: str, task: asyncio.Task[ToolExecutionResult],
 ) -> str:
     """先落盘运行状态，再返回回执，工具结束后原子替换同一文件。"""
     try:
@@ -118,7 +139,7 @@ async def save_background_task(
     except asyncio.CancelledError:
         await cancel_tool_calls(task)
         raise
-    write = asyncio.create_task(_save_result(file, task, confirmed))
+    write = asyncio.create_task(_save_result(file, task))
     _pending_writes.add(write)
     write.add_done_callback(_pending_writes.discard)
     return running_receipt(task_id)

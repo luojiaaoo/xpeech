@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -14,7 +14,10 @@ from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry, wrappers
+from xpeech.agent.tools.ask_user_question import ask_user_question
+from xpeech.agent.tools.file_message import build_file_message_tools
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
+from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
 from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST
@@ -98,6 +101,32 @@ def test_register_tool_defaults_to_direct_execution():
     register_tool(provider, tool)
     assert provider.function_tools["lookup"] is tool
     assert "yield_time_seconds" not in get_tool_model_cls(tool).model_cls.model_fields
+
+
+def test_register_tool_keeps_file_and_question_tools_in_foreground(tmp_path):
+    provider = FakeProvider()
+    for tool in (build_file_message_tools(tmp_path), ask_user_question):
+        with pytest.raises(ValueError, match=rf"{tool.__name__}.*background.*Request"):
+            register_tool(provider, tool, background=True)
+        assert tool.__name__ not in provider.registered
+        register_tool(provider, tool)
+        assert provider.function_tools[tool.__name__] is tool
+
+
+def test_register_tool_checks_background_return_before_confirmation_wrapper():
+    type Output = str | Annotated[SendFileRequest, "file"]
+
+    async def export() -> Output:
+        return "done"
+
+    async def action() -> PostProcessRequest:
+        return SendFileRequest(source="report.pdf")
+
+    provider = FakeProvider()
+    for tool in (export, action):
+        with pytest.raises(ValueError, match=rf"{tool.__name__}.*background.*Request"):
+            register_tool(provider, tool, background=True, requires_confirmation=ExecutionConfirmationParam())
+    assert not provider.registered
 
 
 @pytest.mark.parametrize("options", [
