@@ -18,7 +18,8 @@ from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.mcp_client import create_mcp_registration
-from xpeech.agent.tools.postprocess import PostProcessRequest, RunningReceipt, SendFileRequest
+from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, WaitRequest
+from xpeech.agent.tools.wait_tool import WaitToolArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
 from xpeech.agent.tools.wrappers.execution_request import EXECUTION_REQUEST, execution_request_schema
 from xpeech.config.settings import settings
@@ -867,7 +868,7 @@ CHOICE_QUESTION = {
 @pytest.mark.asyncio
 @pytest.mark.parametrize("request_value", [
     PostProcessRequest(),
-    RunningReceipt("a" * 32),
+    WaitRequest(WaitToolArgs(task_id="a" * 32)),
     EXECUTION_REQUEST,
     SendFileRequest(source="report.pdf"),
     ask_user_question(QuestionForm(questions=[CHOICE_QUESTION])),
@@ -889,7 +890,7 @@ async def test_confirmed_execution_rejects_nested_requests_except_yield(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_confirmed_execution_rejects_tool_receipt_when_registration_fails(tmp_path, monkeypatch):
+async def test_confirmed_execution_rejects_wait_request_when_registration_fails(tmp_path, monkeypatch):
     release = asyncio.Event()
 
     async def failed_save(user_id, session_id, task):
@@ -897,9 +898,9 @@ async def test_confirmed_execution_rejects_tool_receipt_when_registration_fails(
         raise OSError("disk full")
 
     async def run():
-        """Return a receipt without registering a task."""
+        """Request a second tool operation."""
         await release.wait()
-        return RunningReceipt("a" * 32)
+        return WaitRequest(WaitToolArgs(task_id="a" * 32))
 
     monkeypatch.setattr(loop_module, "save_background_task", failed_save)
     current_provider = provider()
@@ -913,7 +914,7 @@ async def test_confirmed_execution_rejects_tool_receipt_when_registration_fails(
     assert (await anext(stream))["event"] == "tool_call"
     assert (await anext(stream))["event"] == "execution_confirmation"
     await answer("confirm")
-    with pytest.raises(TypeError, match="确认执行后不允许返回 RunningReceipt"):
+    with pytest.raises(TypeError, match="确认执行后不允许返回 WaitRequest"):
         await anext(stream)
 
 

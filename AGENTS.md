@@ -1078,13 +1078,13 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 
 `xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
 `BlockingPostProcessRequest` 包括 `ExecutionRequest`（执行确认）和 `QuestionRequest`（追问）。同一会话一次只等待一个答复，收到答复或超时后才展示下一项。确认后的工具执行不占用答复位置。
-`NonBlockingPostProcessRequest` 包括 `SendFileRequest`（发送文件）、`YieldRequest`（登记仍在运行的任务）和 `RunningReceipt`（返回后台任务回执）。等待答复期间，这些请求和普通工具结果仍按完成顺序处理、写入历史并推送。
+`NonBlockingPostProcessRequest` 包括 `SendFileRequest`（发送文件）、`YieldRequest`（登记仍在运行的任务）和 `WaitRequest`（查询后台任务）。等待答复期间，这些请求和普通工具结果仍按完成顺序处理、写入历史并推送。
 `ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，包装函数开始计算本次调用的首次等待时间。
 工具在窗口内完成时直接返回原结果。超过窗口时，`YieldRequest` 将同一个任务交给 `AgentLoop`，
 由 `wrappers/background.py` 写入运行状态并返回任务 ID。确认后执行的工具也使用相同的等待机制。
 同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时。记忆整理等未提供用户及会话 ID 的调用直接等待原函数完成。
-`xpeech/agent/tools/wait_tool.py` 中的 `wait_tool` 使用执行器注入的 `user_id`、`session_id` 定位状态文件。
-模型只需提供任务 ID 和可选的等待时间。首次登记成功和后续等待时任务尚未完成，均由主循环将 `RunningReceipt` 转为 JSON 文本和事件字段。
+`wait_tool` 返回 `WaitRequest`，主循环在独立协程中使用当前 `user_id` 和 `session_id` 调用 `wait_for_task` 查询状态文件。
+模型只需提供任务 ID 和可选的等待时间。首次登记成功和后续等待时任务尚未完成，均由主循环调用 `running_receipt(task_id)` 生成 JSON 文本，并在执行结果中设置 `background_task_id`。
 
 Shell、网页抓取与搜索、arXiv 检索与下载、文档读取工具支持 `yield_time_seconds`。
 它控制本次最多等待的秒数，初次调用默认 10 秒。初次调用和 `wait_tool` 均只接受正整数，上限取 `[tool].max_tool_timeout` 的整秒数（至少 1 秒），默认等待时间也受此上限约束。

@@ -12,13 +12,23 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import (
     ExecutionRequest,
+    NonBlockingPostProcessRequest,
     PostProcessRequest,
     QuestionRequest,
-    RunningReceipt,
     SendFileRequest,
+    WaitRequest,
     YieldRequest,
 )
-from xpeech.agent.tools.wait_tool import RunningTask, StoredResult, ToolTaskError, WaitToolArgs, result_dir, wait_tool
+from xpeech.agent.tools.wait_tool import (
+    RunningTask,
+    StoredResult,
+    ToolTaskError,
+    WaitToolArgs,
+    result_dir,
+    running_receipt,
+    wait_for_task,
+    wait_tool,
+)
 from xpeech.agent.tools.wrappers import (
     ExecutionConfirmationParam,
     ExecutionDecision,
@@ -44,7 +54,7 @@ def session_storage(tmp_path, monkeypatch):
 
 async def read_result(task_id, seconds=1, user="user", session="session"):
     args = WaitToolArgs(task_id=task_id, yield_time_seconds=seconds)
-    return await wait_tool(args, user_id=user, session_id=session)
+    return await wait_for_task(args, user_id=user, session_id=session)
 
 
 async def invoke(executor, func, call_id="call", session="session", **args):
@@ -64,7 +74,7 @@ async def invoke(executor, func, call_id="call", session="session", **args):
 @pytest.mark.asyncio
 async def test_provider_preserves_postprocess_requests(tmp_path, make_openai_sdk_client):
     assert issubclass(YieldRequest, PostProcessRequest)
-    assert issubclass(RunningReceipt, PostProcessRequest)
+    assert issubclass(WaitRequest, NonBlockingPostProcessRequest)
     assert not issubclass(WaitToolArgs, PostProcessRequest)
 
     release = asyncio.Event()
@@ -77,7 +87,8 @@ async def test_provider_preserves_postprocess_requests(tmp_path, make_openai_sdk
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
     register_tool(provider, lookup, background=True)
     register_tool(provider, wait_tool)
-    assert get_tool_model_cls(wait_tool).has_user_id and get_tool_model_cls(wait_tool).has_session_id
+    args = WaitToolArgs(task_id="a" * 32)
+    assert await wait_tool(args) == WaitRequest(args)
     lookup_parameters = provider.default_tools["lookup"].tool_json["function"]["parameters"]
     assert set(lookup_parameters["properties"]) == {"query", "yield_time_seconds"}
     parameters = provider.default_tools["wait_tool"].tool_json["function"]["parameters"]
@@ -151,8 +162,8 @@ async def register_background_task(release):
         return SimpleNamespace(succeeded=True, value="done")
 
     task = asyncio.create_task(run())
-    receipt = await background.save_background_task("user", "session", task)
-    return receipt.task_id, task
+    task_id = await background.save_background_task("user", "session", task)
+    return task_id, task
 
 
 @pytest.mark.asyncio
@@ -224,7 +235,7 @@ async def test_wait_cancellation_does_not_interrupt_atomic_save(monkeypatch):
         waiter.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiter
-        assert await read_result(task_id) == RunningReceipt(task_id)
+        assert isinstance(await read_result(task_id), RunningTask)
     finally:
         publish.set()
     assert await read_result(task_id) == "done"
@@ -271,7 +282,7 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("action", [
     PostProcessRequest(),
-    RunningReceipt("a" * 32),
+    WaitRequest(WaitToolArgs(task_id="a" * 32)),
     ExecutionRequest(),
     SendFileRequest(source="report.pdf"),
     QuestionRequest(QuestionForm(questions=[{
@@ -282,7 +293,7 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 async def test_background_actions_are_saved_as_repeatable_errors(action):
     result = SimpleNamespace(succeeded=True, value=action)
     task = asyncio.create_task(asyncio.sleep(0, result=result))
-    task_id = (await background.save_background_task("user", "session", task)).task_id
+    task_id = await background.save_background_task("user", "session", task)
     error = f"TypeError: 后台任务不允许返回 {type(action).__name__}"
     for _ in range(2):
         with pytest.raises(ToolTaskError, match=error):
@@ -378,9 +389,9 @@ async def test_executor_only_yields_when_first_wait_expires(tmp_path):
             assert result.value.task is running["slow"]
             assert result.value.task.get_coro().__name__ == "execute_one"
             assert not result.value.task.done()
-            receipt = await background.save_background_task("user", "session", result.value.task)
+            task_id = await background.save_background_task("user", "session", result.value.task)
     release.set()
-    assert await read_result(receipt.task_id, 1) == "slow"
+    assert await read_result(task_id, 1) == "slow"
     assert calls == ["fast", "slow"]
 
 
@@ -428,7 +439,7 @@ async def test_closing_another_batch_preserves_pending_handoff(tmp_path):
     try:
         pending = (await anext(first)).value
         assert [item async for item in executor.execute([], tool_call_funcs={}, user_id="user", session_id="session")] == []
-        task_id = (await background.save_background_task("user", "session", pending.task)).task_id
+        task_id = await background.save_background_task("user", "session", pending.task)
     finally:
         await first.aclose()
     release.set()
@@ -557,9 +568,35 @@ async def test_initial_yield_repeated_wait_and_concurrent_reads(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_wait_requests_in_one_batch_run_concurrently(tmp_path, monkeypatch):
+    both_started = asyncio.Barrier(2)
+    ids = ["a" * 32, "b" * 32]
+
+    async def query(args, *, user_id, session_id):
+        assert (user_id, session_id) == ("user", "session")
+        await both_started.wait()
+        return args.task_id
+
+    monkeypatch.setattr("xpeech.agent.loop.wait_for_task", query)
+    agent = AgentLoop.__new__(AgentLoop)
+    agent.tool_executor = ToolExecutor(tmp_path, 1000)
+    response = SimpleNamespace(
+        content="", tool_call_funcs={"wait_tool": wait_tool},
+        tool_calls=[ToolCallRequest(id=i, name="wait_tool", arguments={"task_id": i}) for i in ids],
+    )
+    async with asyncio.timeout(2):
+        results = [
+            json.loads(event["context"])
+            async for event in agent.tool_call(response, [], 0, "user", "session", "Alice", channel="test")
+            if event["event"] == "tool_call_result"
+        ]
+    assert {r["tool_call_id"]: r["result"] for r in results} == {i: i for i in ids}
+
+
+@pytest.mark.asyncio
 async def test_ordinary_json_output_cannot_mark_a_tool_as_background(tmp_path):
     async def lookup():
-        return json.dumps({"status": "running", "task_id": "a" * 32})
+        return running_receipt("a" * 32)
 
     result = await invoke(ToolExecutor(tmp_path, 1000), wrap_tool(lookup, background=True))
     assert result.succeeded and "background_task_id" not in result.payload

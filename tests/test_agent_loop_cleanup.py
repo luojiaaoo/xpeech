@@ -26,7 +26,7 @@ from xpeech.agent.server.session_guard import SessionChatGuard, SessionInbox
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.postprocess import ExecutionRequest, SendFileRequest
-from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_tool
+from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_for_task, wait_tool
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
@@ -290,7 +290,7 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
             task_id = receipt["background_task_id"]
             assert agent.PENDING_ANSWERS[key] is pending and not pending.event.is_set()
             finish.set()
-            assert await wait_tool(WaitToolArgs(task_id=task_id), user_id=key[0], session_id=key[1]) == "done"
+            assert await wait_for_task(WaitToolArgs(task_id=task_id), user_id=key[0], session_id=key[1]) == "done"
             pending.answer = "cancel" if confirmation else "answered"
             pending.event.set()
             answer = json.loads((await anext(events))["context"])
@@ -305,7 +305,7 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
 
 
 @pytest.mark.asyncio
-async def test_stopping_during_parallel_question_preserves_already_read_result(turn):
+async def test_stopping_during_parallel_question_preserves_already_read_result(turn, monkeypatch):
     agent, message = turn
     key = message.user_id, message.session_id
     release, read = asyncio.Event(), asyncio.Event()
@@ -315,11 +315,12 @@ async def test_stopping_during_parallel_question_preserves_already_read_result(t
         return SimpleNamespace(succeeded=True, value="saved output")
 
     async def observe_wait(args: WaitToolArgs, *, user_id, session_id):
-        output = await wait_tool(args, user_id=user_id, session_id=session_id)
+        output = await wait_for_task(args, user_id=user_id, session_id=session_id)
         read.set()
         return output
 
-    task_id = (await background.save_background_task(*key, asyncio.create_task(original()))).task_id
+    monkeypatch.setattr(loop_module, "wait_for_task", observe_wait)
+    task_id = await background.save_background_task(*key, asyncio.create_task(original()))
     agent.chat.return_value = response(
         ("tool_calls", ToolCallChunk(
             index=0, id="ask", name="ask_user_question", arguments=QUESTION_FORM.model_dump_json(),
@@ -327,7 +328,7 @@ async def test_stopping_during_parallel_question_preserves_already_read_result(t
         ("tool_calls", ToolCallChunk(
             index=1, id="wait", name="wait_tool", arguments=json.dumps({"task_id": task_id}),
         )),
-        tool_call_funcs={"ask_user_question": ensure_async(ask_user_question), "wait_tool": observe_wait},
+        tool_call_funcs={"ask_user_question": ensure_async(ask_user_question), "wait_tool": wait_tool},
     )
     events = agent.run(message)
     try:
@@ -338,7 +339,7 @@ async def test_stopping_during_parallel_question_preserves_already_read_result(t
             await read.wait()
             await events.aclose()
         assert not any(m.get("tool_call_id") == "wait" for m in await saved_turn(agent, message))
-        assert await wait_tool(
+        assert await wait_for_task(
             WaitToolArgs(task_id=task_id), user_id=message.user_id, session_id=message.session_id,
         ) == "saved output"
     finally:
@@ -359,13 +360,13 @@ async def test_context_reset_preserves_running_and_completed_tools(turn, command
         return SimpleNamespace(succeeded=True, value="finished")
 
     async def read(task_id):
-        return await wait_tool(WaitToolArgs(task_id=task_id, yield_time_seconds=1), user_id=key[0], session_id=key[1])
+        return await wait_for_task(WaitToolArgs(task_id=task_id, yield_time_seconds=1), user_id=key[0], session_id=key[1])
 
     release.set()
-    completed = (await background.save_background_task(*key, asyncio.create_task(run()))).task_id
+    completed = await background.save_background_task(*key, asyncio.create_task(run()))
     assert await read(completed) == "finished"
     release.clear()
-    running = (await background.save_background_task(*key, asyncio.create_task(run()))).task_id
+    running = await background.save_background_task(*key, asyncio.create_task(run()))
     message.content = [InputText(text=command)]
     events = [event async for event in agent.run(message)]
     assert events[0]["event"] == "command"
