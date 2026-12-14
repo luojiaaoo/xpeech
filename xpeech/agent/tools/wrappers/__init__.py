@@ -3,11 +3,11 @@
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import AliasChoices, AliasPath, BaseModel, create_model
+from pydantic import BaseModel, create_model
 
 from ....utils.answer import EXECUTION_PARAMETERS
 from ....utils.helper import ensure_async
-from ..helper import get_tool_model_cls
+from ..helper import get_tool_model_cls, validate_tool_parameters
 from .background import yield_after, yield_tool_fields
 from .execution_request import (
     EXECUTION_REQUEST,
@@ -19,19 +19,6 @@ from .execution_request import (
 )
 
 __all__ = ["ExecutionConfirmationParam", "ExecutionDecision", "register_tool", "wrap_tool"]
-
-
-def _input_names(model: type[BaseModel]) -> set[str]:
-    """收集业务字段名和校验时可用的顶层别名。"""
-    names = set(model.model_fields)
-    for field in model.model_fields.values():
-        alias = field.validation_alias
-        if alias is None:
-            continue
-        choices = alias.choices if isinstance(alias, AliasChoices) else [alias]
-        for choice in choices:
-            names.add(choice.path[0] if isinstance(choice, AliasPath) else choice)
-    return names
 
 
 def wrap_tool(
@@ -50,7 +37,7 @@ def wrap_tool(
     if requires_confirmation is not None:
         reserved.update(EXECUTION_PARAMETERS)
 
-    conflicts = reserved & _input_names(info.model_cls)
+    conflicts = reserved.intersection(info.model_cls.model_fields)
     if conflicts:
         raise ValueError(f"Tool '{function.__name__}' already defines reserved parameter: {', '.join(sorted(conflicts))}")
 
@@ -109,6 +96,7 @@ def register_tool(
     传入空的 ExecutionConfirmationParam() 表示每次调用都需要用户确认。
     MCP 工具仅扩展确认参数，保留远端工具定义中的等待参数。
     """
+    validate_tool_parameters(function)
     if mcp_schema is None:
         tool = wrap_tool(function, background=background, requires_confirmation=requires_confirmation)
         provider.register_function_tool(tool)

@@ -1,8 +1,9 @@
 import inspect
 import mimetypes
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Type, get_type_hints
+from typing import TypeAliasType, get_args, get_type_hints
 
 import anyio
 from openai import pydantic_function_tool
@@ -12,8 +13,8 @@ from ...config.settings import settings
 from ...exceptions import PathProtectionError
 from ...utils.helper import resolve_path_without_symlinks
 from ...utils.security import sandbox
-from ..skills.skill import BUILTIN_SKILLS_DIR
 from ..server.context import get_user_id
+from ..skills.skill import BUILTIN_SKILLS_DIR
 
 
 async def get_mime_type(path: Path) -> str | None:
@@ -44,7 +45,7 @@ def _expand_sandbox_home_path(user_path: Path, workspace: Path) -> Path:
     path_text = str(user_path)
     if path_text == "~":
         return sandbox.get_sandbox_home(workspace)
-    if path_text.startswith("~/") or path_text.startswith("~\\"):
+    if path_text.startswith(("~/", "~\\")):
         return sandbox.get_sandbox_home(workspace) / path_text[2:]
     if path_text.startswith("~"):
         raise PathProtectionError("Named-user home paths are not supported; use '~/' for the sandbox HOME")
@@ -184,7 +185,38 @@ def get_tool_model_cls(func: Callable) -> ToolModelInfo:
     )
 
 
-def as_tool(func: Callable[Type[BaseModel] | None, str | dict], name_suffix: str = "") -> dict:
+def validate_tool_parameters(func: Callable) -> None:
+    """注册时检查整个参数模型，确保工具输入和序列化都使用字段名。"""
+    info = get_tool_model_cls(func)
+    seen: set[type[BaseModel] | TypeAliasType] = set()
+
+    def visit(annotation: object) -> None:
+        if isinstance(annotation, TypeAliasType):
+            if annotation not in seen:
+                seen.add(annotation)
+                visit(annotation.__value__)
+            return
+        if not inspect.isclass(annotation) or not issubclass(annotation, BaseModel):
+            for arg in get_args(annotation):
+                visit(arg)
+            return
+        if annotation in seen:
+            return
+        seen.add(annotation)
+        location = f"Tool '{func.__name__}' parameter model {annotation.__name__}"
+        if annotation.model_config.get("alias_generator") is not None:
+            raise ValueError(f"{location} cannot use alias_generator")
+        for name, field in annotation.model_fields.items():
+            for option in ("alias", "validation_alias", "serialization_alias"):
+                alias = getattr(field, option)
+                if alias is not None:
+                    raise ValueError(f"{location}.{name} cannot use {option}={alias!r}")
+            visit(field.annotation)
+
+    visit(info.model_cls)
+
+
+def as_tool(func: Callable, name_suffix: str = "") -> dict:
     """
     将函数转换为 OpenAI Tool Schema。
 

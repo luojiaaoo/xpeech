@@ -1126,7 +1126,10 @@ backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文�
 启用后，模型可在每次调用时通过 `yield_time_seconds` 指定等待时长，省略时默认等待 10 秒。
 `register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。
-包装时检查业务字段名和顶层输入别名。开启后台等待时已有 `yield_time_seconds`、
+工具参数模型及其嵌套的 Pydantic 模型统一使用字段名，禁止设置 `alias`、`validation_alias`、
+`serialization_alias` 或 `alias_generator`。`register_tool()` 在入口统一检查一次，发现上述配置会抛出 `ValueError`。
+直接调用 `wrap_tool()`、`as_tool()` 或底层 Provider 注册方法会跳过别名检查。
+开启后台等待时已有 `yield_time_seconds`、
 开启确认时已有 `execution_description`、`execution_title` 或 `request_user_confirmation`，均在注册时抛出
 `ValueError`，指出工具名和冲突参数。内置工具与 MCP 工具使用相同规则。
 

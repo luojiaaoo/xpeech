@@ -7,13 +7,13 @@ from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from pydantic import AliasChoices, AliasPath, BaseModel, Field, create_model
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, create_model
 
 from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools import mcp_client, registry
+from xpeech.agent.tools import mcp_client, registry, wrappers
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
@@ -98,6 +98,103 @@ def test_register_tool_defaults_to_direct_execution():
     register_tool(provider, tool)
     assert provider.function_tools["lookup"] is tool
     assert "yield_time_seconds" not in get_tool_model_cls(tool).model_cls.model_fields
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"background": True},
+    {"requires_confirmation": ExecutionConfirmationParam()},
+    {"mcp_schema": {"function": {"name": "lookup"}}},
+])
+@pytest.mark.parametrize("field", [
+    Field(alias="queryText"),
+    Field(validation_alias="queryText"),
+    Field(serialization_alias="queryText"),
+])
+def test_register_tool_rejects_field_aliases(options, field):
+    class LookupArgs(BaseModel):
+        query: str = field
+
+    async def lookup(args: LookupArgs):
+        return args.query
+
+    provider = FakeProvider()
+    with pytest.raises(ValueError, match=r"lookup.*LookupArgs.query.*alias"):
+        register_tool(provider, lookup, **options)
+    assert not provider.registered
+
+
+def test_register_tool_rejects_nested_alias_generator():
+    class Filters(BaseModel):
+        model_config = ConfigDict(alias_generator=str.upper)
+        limit: int
+
+    class LookupArgs(BaseModel):
+        filters: list[Filters] | None = None
+
+    async def lookup(args: LookupArgs):
+        return "lookup"
+
+    with pytest.raises(ValueError, match="lookup.*Filters.*alias_generator"):
+        register_tool(FakeProvider(), lookup)
+
+
+def test_only_register_tool_rejects_nested_aliases(make_openai_sdk_client):
+    class Filters(BaseModel):
+        limit: int = Field(alias="count")
+
+    type FilterList = list[Filters]
+
+    class LookupArgs(BaseModel):
+        filters: FilterList
+
+    async def lookup(args: LookupArgs):
+        """Find matches."""
+        return "lookup"
+
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    schema = {"function": {"name": "lookup"}}
+    with pytest.raises(ValueError, match=r"lookup.*Filters.limit.*alias"):
+        register_tool(provider, lookup)
+    with pytest.raises(ValueError, match=r"lookup.*Filters.limit.*alias"):
+        register_tool(provider, lookup, mcp_schema=schema, defer_loading=True)
+    assert not provider.default_tools and not provider.total_defer_mcp_tools
+
+    provider.register_function_tool(wrappers.wrap_tool(lookup, background=True))
+    provider.register_mcp_tool(lookup, tool_json=schema, defer_loading=True)
+    assert "lookup" in provider.default_tools and "lookup" in provider.total_defer_mcp_tools
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_register_tool_validates_original_parameters_once(monkeypatch, make_openai_sdk_client, mcp):
+    async def lookup():
+        """Find matches."""
+        return "lookup"
+
+    lookup.mcp_original_name = "lookup"
+    validate = Mock(wraps=wrappers.validate_tool_parameters)
+    monkeypatch.setattr(wrappers, "validate_tool_parameters", validate)
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    register_tool(
+        provider, lookup, background=not mcp, requires_confirmation=ExecutionConfirmationParam(),
+        mcp_schema={"function": {"name": "lookup"}} if mcp else None,
+    )
+    validate.assert_called_once_with(lookup)
+
+
+def test_register_tool_checks_recursive_models_for_aliases():
+    class Node(BaseModel):
+        children: list["Node"]
+        value: str = Field(validation_alias=AliasPath("nested", "value"))
+
+    class LookupArgs(BaseModel):
+        roots: dict[str, Node]
+
+    async def lookup(args: LookupArgs):
+        return "lookup"
+
+    with pytest.raises(ValueError, match=r"lookup.*Node.value.*validation_alias"):
+        register_tool(FakeProvider(), lookup, background=True)
 
 
 @pytest.mark.parametrize("alias", [
