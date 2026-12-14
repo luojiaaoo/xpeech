@@ -56,7 +56,7 @@ class FeishuConversation:
             self.tools, self.delivery, self.formatter, mode=self.output_mode,
         )
         confirmation_cards: dict[str, InteractionCard] = {}
-        interaction_message_ids: set[str] = set()
+        active_card: InteractionCard | None = None
         for source in messages:
             try:
                 await self.add_reaction(source)
@@ -102,13 +102,14 @@ class FeishuConversation:
                         ensure_send_success(result, operation="send file")
                         continue
                     if event.event in {ChatEventType.QUESTION, ChatEventType.EXECUTION_CONFIRMATION}:
+                        if active_card is not None:
+                            self.interactions.interaction_cards.pop(active_card.message_id, None)
                         confirmation = event.event == ChatEventType.EXECUTION_CONFIRMATION
-                        card = await self.interactions.send_interaction_card(
+                        active_card = await self.interactions.send_interaction_card(
                             chat_id, event.context, confirmation=confirmation,
                         )
-                        interaction_message_ids.add(card.message_id)
                         if confirmation and (tool_call_id := json.loads(event.context).get("tool_call_id")):
-                            confirmation_cards[tool_call_id] = card
+                            confirmation_cards[tool_call_id] = active_card
                         continue
 
                     if event.event == ChatEventType.THINKING:
@@ -145,8 +146,8 @@ class FeishuConversation:
                 user_id,
             )
         finally:
-            for message_id in interaction_message_ids:
-                self.interactions.interaction_cards.pop(message_id, None)
+            if active_card is not None:
+                self.interactions.interaction_cards.pop(active_card.message_id, None)
             if received_output:
                 await progress.finish()
 

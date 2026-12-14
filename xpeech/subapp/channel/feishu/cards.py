@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ....utils.answer import EXECUTION_PARAMETERS, ChoiceQuestion, ExecutionConfirmation, QuestionForm
+from ....utils.answer import EXECUTION_PARAMETERS, ChoiceQuestion, ExecutionConfirmationContext, QuestionContext
 from .formatting import collapsible_header, ensure_markdown, plain_text
 
 
@@ -85,14 +85,14 @@ def build_feishu_interaction_card(
     answers: dict[str, Any] | None = None, confirmation: bool = False,
 ) -> dict[str, Any]:
     if confirmation:
-        prompt = ExecutionConfirmation.model_validate_json(context)
+        prompt = ExecutionConfirmationContext.model_validate_json(context)
         return _build_feishu_confirm_card(prompt, tool_result, disabled=disabled)
-    form = QuestionForm.model_validate_json(context)
+    form = QuestionContext.model_validate_json(context)
     return _build_feishu_form_card(form, disabled=disabled, answers=answers)
 
 
 def _build_feishu_confirm_card(
-    prompt: ExecutionConfirmation, tool_result: dict[str, Any] | None, *, disabled: bool = False,
+    prompt: ExecutionConfirmationContext, tool_result: dict[str, Any] | None, *, disabled: bool = False,
 ) -> dict[str, Any]:
     elements: list[dict[str, Any]] = []
     description = prompt.description
@@ -157,7 +157,7 @@ def _build_feishu_confirm_card(
 
 
 def _build_feishu_form_card(
-    form: QuestionForm, *, disabled: bool = False, answers: dict[str, Any] | None = None,
+    form: QuestionContext, *, disabled: bool = False, answers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     answers = answers or {}
     elements: list[dict[str, Any]] = []

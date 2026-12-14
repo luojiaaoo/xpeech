@@ -107,7 +107,9 @@ def test_custom_channel_can_get_token_and_use_business_endpoints(channels, sessi
         "Authorization": f"Bearer {token}",
         "x-session-id": session_id,
     }
-    assert client.post("/answer", data={"answer": "ok"}, headers=headers).status_code == 200
+    assert client.post(
+        "/answer", data={"answer": "ok", "interaction_id": "expired"}, headers=headers,
+    ).status_code == 409
     assert client.get("/statistics", headers=headers).status_code == 401
     assert client.post("/internal/scheduled-run", headers=headers).status_code == 404
 

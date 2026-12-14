@@ -70,9 +70,10 @@ function restoreFormAnswers(questions: ChoiceQuestion[], answer: string): Questi
   });
 }
 
-function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
+function QuestionPages({ questions, sessionId, interactionId, readOnly, savedAnswers }: {
   questions: ChoiceQuestion[];
   sessionId: string;
+  interactionId: string;
   readOnly: boolean;
   savedAnswers?: QuestionAnswer[];
 }) {
@@ -101,7 +102,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
     if (locked) return;
     setSubmitting(true);
     try {
-      await submitAnswer(cancelled ? '用户取消填写。' : formatFormAnswer(questions, answers), sessionId);
+      await submitAnswer(cancelled ? '用户取消填写。' : formatFormAnswer(questions, answers), sessionId, interactionId);
       setOutcome(cancelled ? 'cancelled' : 'submitted');
     } catch (error) {
       message.error(error instanceof Error ? error.message : '答案提交失败，请重试');
@@ -181,7 +182,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
       </div>
       <div className="question-pages-footer">
         {readOnly || outcome ? (
-          <span className="question-pages-status" role="status">{readOnly ? '历史提问仅供查看' : '已提交'}</span>
+          <span className="question-pages-status" role="status">{outcome ? '已提交' : '历史提问仅供查看'}</span>
         ) : lastPage ? (
           <button type="submit" className="question-pages-send" aria-label="提交答案" title="提交答案" disabled={submitting}>
             <ArrowUpOutlined />
@@ -196,9 +197,10 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
   );
 }
 
-function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
+function ExecutionConfirmationCard({ prompt, sessionId, interactionId, readOnly, tool }: {
   prompt: ExecutionConfirmation | null;
   sessionId: string;
+  interactionId: string;
   readOnly: boolean;
   tool?: ToolCallInfo;
 }) {
@@ -224,7 +226,7 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
     if (settled || readOnly || submitting) return;
     setSubmitting(true);
     try {
-      await submitAnswer(value, sessionId);
+      await submitAnswer(value, sessionId, interactionId);
       setAnswered(true);
       setDecision(value);
       message.success('答案已提交');
@@ -277,7 +279,7 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
   );
 }
 
-export default function InteractionCard({ context, sessionId, readOnly = false, tool, confirmation = false }: {
+export default function InteractionCard({ context, sessionId, readOnly: inactive = false, tool, confirmation = false }: {
   context: string;
   sessionId: string;
   readOnly?: boolean;
@@ -290,9 +292,12 @@ export default function InteractionCard({ context, sessionId, readOnly = false, 
   } catch {
     // History can contain older or incomplete event data.
   }
+  const interactionId = payload && typeof payload === 'object' && 'interaction_id' in payload
+    && typeof payload.interaction_id === 'string' ? payload.interaction_id : '';
+  const readOnly = inactive || !interactionId;
   if (confirmation) {
     return <ExecutionConfirmationCard prompt={payload as ExecutionConfirmation | null}
-      sessionId={sessionId} readOnly={readOnly} tool={tool} />;
+      sessionId={sessionId} interactionId={interactionId} readOnly={readOnly} tool={tool} />;
   }
 
   const form = payload && typeof payload === 'object' ? payload as { questions?: unknown; fields?: unknown } : null;
@@ -302,7 +307,8 @@ export default function InteractionCard({ context, sessionId, readOnly = false, 
   if (questions.length) {
     const savedAnswers = readOnly && tool?.status === 'completed' && tool.success && typeof tool.output === 'string'
       ? restoreFormAnswers(questions, tool.output) : undefined;
-    return <QuestionPages questions={questions} sessionId={sessionId} readOnly={readOnly} savedAnswers={savedAnswers} />;
+    return <QuestionPages questions={questions} sessionId={sessionId} interactionId={interactionId}
+      readOnly={readOnly} savedAnswers={savedAnswers} />;
   }
 
   const historicalLabels = readOnly ? rawQuestions.flatMap((field: unknown) => field && typeof field === 'object'

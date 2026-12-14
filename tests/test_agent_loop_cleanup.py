@@ -458,7 +458,12 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
             await asyncio.wait_for(question_received.wait(), timeout=2)
             answer = await client.post(
                 "/answer", headers=headers,
-                data={"answer": "confirm" if confirmation else "- 是否继续？ → yes"},
+                data={
+                    "answer": "confirm" if confirmation else "- 是否继续？ → yes",
+                    "interaction_id": next(
+                        json.loads(e["context"])["interaction_id"] for e in emitted if e["event"] == interaction_event
+                    ),
+                },
             )
             assert answer.json() == {"message": "Answer received"}
         await asyncio.wait_for(owner, timeout=2)

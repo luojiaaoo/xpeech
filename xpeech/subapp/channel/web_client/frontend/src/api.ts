@@ -411,20 +411,19 @@ export async function streamChat(
   await streaming;
 }
 
-export async function submitAnswer(answer: string, sessionId: string) {
+export async function submitAnswer(answer: string, sessionId: string, interactionId: string) {
   const form = new FormData();
   form.set('answer', answer);
+  form.set('interaction_id', interactionId);
   const headers = chatHeaders(sessionId);
   const response = await fetch('/api/answer', {
     method: 'POST', body: form,
     credentials: memoryJWT ? 'omit' : 'same-origin', headers,
   });
   if (response.status === 401) jwtExpired();
+  if (response.status === 409) throw new Error('答案未被接收，该提问已结束或已失效。');
   if (!response.ok) throw new Error(await response.text());
   const result = await response.json() as { message?: string };
-  if (result.message === 'Question event not found') {
-    throw new Error('答案未被接收：问题已结束、已超时，或请求未到达等待答案的后端实例');
-  }
   if (result.message !== 'Answer received') {
     throw new Error('答案提交失败：后端未确认收到答案');
   }

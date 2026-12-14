@@ -46,7 +46,7 @@ from xpeech.subapp.channel.feishu.config import DEFAULT_SESSION_ID
 from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
 from xpeech.subapp.channel.feishu.inbound import FeishuInbound
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType, FileData, Message, TextData
-from xpeech.utils.answer import ExecutionConfirmation
+from xpeech.utils.answer import ExecutionConfirmationContext
 
 
 CHOICE_QUESTION = {
@@ -54,8 +54,9 @@ CHOICE_QUESTION = {
     "header": "测试",
     "options": [{"label": "A", "description": "选项 A"}, {"label": "B", "description": "选项 B"}],
 }
-QUESTION_FORM = {"questions": [CHOICE_QUESTION]}
+QUESTION_FORM = {"interaction_id": "form-1", "questions": [CHOICE_QUESTION]}
 CONFIRMATION = {
+    "interaction_id": "form-1",
     "title": "执行确认",
     "description": "继续执行？",
     "tool_call_id": "call-1",
@@ -215,7 +216,7 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
         '1. 请选择？ → {"choices":[],"supplement":"yes"}',
         bridge.chat_url,
         "feishu",
-        session_id=DEFAULT_SESSION_ID,
+        session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
     )
     channel.update_card.assert_awaited_once_with(
         "om_question", build_feishu_interaction_card(
@@ -735,7 +736,7 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
     monkeypatch.setattr(feishu_interactions, "deliver_answer", deliver_answer)
     update_card = AsyncMock(return_value=SendResult(success=True, message_id="om_message"))
     bridge = _bridge_with_channel(SimpleNamespace(update_card=update_card))
-    question_card = _remember_interaction(bridge, "om_message", {"questions": [
+    question_card = _remember_interaction(bridge, "om_message", {"interaction_id": "form-1", "questions": [
         CHOICE_QUESTION,
         {**CHOICE_QUESTION, "question": "请选择多项？", "multi_select": True, "options": [
             {"label": "A-B 带空格", "description": "选项 A"},
@@ -763,7 +764,7 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
         '2. 请选择多项？ → {"choices":["A-B 带空格","中文&符号"],"supplement":"第一行\\n第二行"}',
         "http://backend.test",
         "feishu",
-        session_id=DEFAULT_SESSION_ID,
+        session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
     )
     bridge.inbound.get_user_identity.assert_awaited_once_with("ou_sender")
     update_card.assert_awaited_once_with(
@@ -801,7 +802,7 @@ async def test_confirmation_button_callback_submits_decision(monkeypatch, decisi
     )
     await bridge.interactions.handle_action(event)
     deliver_answer.assert_awaited_once_with(
-        "E1001", decision, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID,
+        "E1001", decision, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
     )
     update_card.assert_awaited_once_with(
         "om_message", build_feishu_interaction_card(confirmation_card.context, disabled=True, confirmation=True),
@@ -815,7 +816,8 @@ async def test_confirmation_button_callback_submits_decision(monkeypatch, decisi
 
 @pytest.mark.parametrize("state", ["pending", "submitted", "finished"])
 def test_execution_confirmation_uses_custom_copy_and_folds_function_and_arguments(state):
-    context = ExecutionConfirmation(
+    context = ExecutionConfirmationContext(
+        interaction_id="form-1",
         tool_name="shell", arguments={"command": "rm -rf test", "timeout_ms": 10000},
         description="先确认 test 文件夹存在，然后删除并验证。", tool_call_id="delete-test",
         title="删除 test 文件夹",
@@ -879,7 +881,7 @@ async def test_card_update_failure_does_not_block_answer_submission(monkeypatch,
     await bridge.interactions.handle_action(event)
 
     notify.assert_awaited_once_with(
-        "E1001", "confirm", bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID,
+        "E1001", "confirm", bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
     )
     assert card.disabled is True
     assert update_card.await_count == 1

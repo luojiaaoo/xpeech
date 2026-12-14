@@ -73,6 +73,8 @@ PDF 使用浏览器内置阅读器，图片按可用空间缩放，SVG 作为图
 
 普通页面和嵌入页面的 `/api/chat_sync`、`/api/chat/stop` 和 `/api/answer`
 都必须显式提供规范的小写 UUIDv7 `x-session-id`，省略、空值或格式非法均返回 422。
+`/api/answer` 还需要表单字段 `answer` 和 `interaction_id`。从原问卷或执行确认事件的 `context`
+解析 JSON 取得 `interaction_id`。过期、重复或与当前交互不匹配的提交返回 409。
 WebSocket `/api/chat/ws` 的启动消息必须提供同样格式的 `session_id`。
 Web 客户端不设置默认会话；新会话由前端生成 UUIDv7，同一对话内 ID 保持不变，
 后端按用户 ID、通道与会话 ID 隔离上下文。`/api/chat_sync` 的请求头用于 Web 接口校验，

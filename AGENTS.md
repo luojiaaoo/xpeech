@@ -946,16 +946,21 @@ Xpeech 提供以下内置工具：
 模型要求确认或 dcg 返回确认，任一命中就询问用户；dcg 的拒绝和检查错误仍优先处理。
 模型调用时必须填写
 `execution_description`，说明本次具体要做什么及目的；界面会显示说明和实际执行参数，
-执行确认使用独立的 `execution_confirmation` 事件，正文为 `ExecutionConfirmation`，用于展示说明、参数和“确认” / “取消”按钮。
+执行确认使用独立的 `execution_confirmation` 事件，正文为 `ExecutionConfirmationContext`，用于展示说明、参数和“确认” / “取消”按钮。
 按钮通过 `POST /answer` 的 `answer` 表单字段提交纯文本 `confirm` 或 `cancel`。
 `ask_user_question` 接收只含 `questions` 题目列表的 `QuestionForm` 对象。
 `questions` 包含 1 到 4 道选择题，每道题含 `question`、`header`、`options` 和 `multi_select`。
 每题有 2 到 4 个选项，选项含 `label` 与 `description`。`multi_select` 默认为 `false`。
-后端在 `question` 事件中发送 `QuestionForm`。Web 一页展示一道题，飞书用分割线依次展示所有题目。
+后端在 `question` 事件中发送 `QuestionContext`。Web 一页展示一道题，飞书用分割线依次展示所有题目。
 两端都在每道题的选项下方提供选填的「其他补充…」输入框。
 Web 和飞书在提交时将答案写成 Markdown 有序列表，每项格式为「题号. 题目 → JSON 对象」。
 行首题号从 1 开始，跳过的题省略，后续题保留原题号。`choices` 是所选选项名称的数组，`supplement` 是补充文字。只填补充文字时 `choices` 为空数组。
 Web 历史消息从追问的工具结果恢复已选选项和补充文字。
+
+`question` 和 `execution_confirmation` 事件的 `context` 是 JSON 字符串，解析后包含后端为本次交互生成的
+`interaction_id`。提交时必须把原卡片的 `interaction_id` 与 `answer` 一起作为表单字段发送到 `POST /answer`。
+同一会话内每次交互的 ID 都不同，每个 ID 只能提交一次。缺少 ID 或 ID 为空返回 422，交互已结束、
+重复提交或 ID 不匹配返回 409，不影响当前等待的交互。
 `POST /answer` 的 `answer` 表单字段直接接收这段 Markdown，模型的工具消息正文与
 `tool_call_result.result` 均使用收到的原文。
 在 300 秒内收到完全匹配的 `confirm` 才会运行原工具。收到 `cancel` 时取消执行，其他值按格式错误处理。
@@ -964,7 +969,7 @@ Web 历史消息从追问的工具结果恢复已选选项和补充文字。
 内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
 `register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
 包装函数根据执行器注入的 `tool_call` 构建本次调用的 `ExecutionConfirmation`，通过 `ExecutionRequest.confirmation` 返回。
-`tool_batch.py` 中的 `ToolCallBatch` 直接使用请求携带的表单生成交互事件，交由 `AgentLoop.tool_call` 转发。
+`tool_batch.py` 中的 `ToolCallBatch` 在请求携带的表单中加入本次交互 ID，生成交互事件，交由 `AgentLoop.tool_call` 转发。
 执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
 用户确认后才使用表单中的 `arguments` 调用原函数。
 执行确认通过同一 `/answer` 接口提交决策。

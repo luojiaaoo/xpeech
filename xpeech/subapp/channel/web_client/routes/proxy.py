@@ -375,6 +375,7 @@ def create_proxy_router(
     @router.post("/answer")
     async def proxy_answer(
         answer: Annotated[str, Form()],
+        interaction_id: Annotated[str, Form(min_length=1)],
         session_id: ChatSessionId,
         backend_auth: RequestBackendAuth,
     ):
@@ -383,6 +384,7 @@ def create_proxy_router(
             answer,
             backend_url,
             session_id=session_id,
+            interaction_id=interaction_id,
         )
         return Response(
             upstream.content,

@@ -62,6 +62,14 @@ class ExecutionConfirmation(_StrictModel):
     timeout_seconds: int = Field(gt=0)
 
 
+class QuestionContext(QuestionForm):
+    interaction_id: str = Field(min_length=1)
+
+
+class ExecutionConfirmationContext(ExecutionConfirmation):
+    interaction_id: str = Field(min_length=1)
+
+
 def build_execution_confirmation(tool_call: ToolCallRequest) -> ExecutionConfirmation:
     """从工具调用提取确认文案和原工具参数。"""
     arguments = tool_call.arguments

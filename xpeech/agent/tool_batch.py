@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Coroutine
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from typing import Any
+from uuid import uuid4
 
 import anyio
 from loguru import logger
@@ -30,6 +31,7 @@ from .tools.wrappers.background import cancel_tool_calls, save_background_task
 class PendingAnswer:
     """供 /answer 唤醒当前会话的等待者。"""
 
+    interaction_id: str = field(default_factory=lambda: uuid4().hex)
     event: asyncio.Event = field(default_factory=asyncio.Event)
     answer: str = ""
 
@@ -119,8 +121,7 @@ class ToolCallBatch:
         """独立等待每个请求，避免阻塞同批其他工具的结果。"""
         request = execution.value
         if isinstance(request, QuestionRequest):
-            event = {"event": "question", "context": request.question.model_dump_json()}
-            answer, elapsed = await self._ask_then_wait(execution.call, event)
+            answer, elapsed = await self._ask_then_wait(execution.call, request)
             result = replace(
                 execution,
                 value=answer if answer is not None else "User timeout answering the question",
@@ -137,15 +138,27 @@ class ToolCallBatch:
             raise TypeError(f"未处理的工具请求类型: {type(request).__name__} (tool={execution.call.name})")
         self._events.put_nowait(result)
 
-    async def _ask_then_wait(self, call: ToolCallRequest, event: dict[str, str]) -> tuple[str | None, float]:
-        # /answer 只按用户和会话定位答复。先登记再发事件，收到答复就释放锁。
+    async def _ask_then_wait(
+        self, call: ToolCallRequest, request: QuestionRequest | ExecutionRequest,
+    ) -> tuple[str | None, float]:
+        # 每次等待有独立 ID，同一会话的旧卡片不能回答下一次交互。
         async with self._interaction_lock:
             key = (self.user_id, self.session_id)
             pending = PendingAnswer()
+            if isinstance(request, QuestionRequest):
+                event = "question"
+                context = answer_utils.QuestionContext(
+                    interaction_id=pending.interaction_id, questions=request.question.questions,
+                )
+            else:
+                event = "execution_confirmation"
+                context = answer_utils.ExecutionConfirmationContext(
+                    interaction_id=pending.interaction_id, **request.confirmation.model_dump(),
+                )
             self.pending_answers[key] = pending
             start = time.perf_counter()
             try:
-                self._events.put_nowait(event)
+                self._events.put_nowait({"event": event, "context": context.model_dump_json()})
                 await asyncio.wait_for(pending.event.wait(), timeout=answer_utils.USER_TIMEOUT)
                 answer = pending.answer
             except TimeoutError:
@@ -157,8 +170,7 @@ class ToolCallBatch:
 
     async def _confirm(self, execution: ToolExecutionResult, request: ExecutionRequest) -> ToolExecutionResult:
         call = execution.call
-        event = {"event": "execution_confirmation", "context": request.confirmation.model_dump_json()}
-        answer, elapsed = await self._ask_then_wait(call, event)
+        answer, elapsed = await self._ask_then_wait(call, request)
         if answer != "confirm":
             if answer is None:
                 error = "用户确认超时，工具未执行。"

@@ -7,7 +7,7 @@ from typing import Any
 from lark_channel import CardActionEvent
 from loguru import logger
 
-from ....utils.answer import QuestionForm
+from ....utils.answer import ExecutionConfirmationContext, QuestionContext
 from ..helper import format_form_answer, deliver_answer
 from .cards import build_feishu_interaction_card
 from .channel import XpeechFeishuChannel
@@ -55,18 +55,21 @@ class FeishuInteractions:
             card.submitting = True
         try:
             if card.confirmation:
+                context = ExecutionConfirmationContext.model_validate_json(card.context)
                 decision_data = form_data if form_data is not None else card_action_event.action.value
                 answer = decision_data.get("decision") if isinstance(decision_data, dict) else None
                 if answer not in ("confirm", "cancel"):
                     return
             else:
-                answer = format_form_answer(QuestionForm.model_validate_json(card.context), form_data or {})
+                context = QuestionContext.model_validate_json(card.context)
+                answer = format_form_answer(context, form_data or {})
             await deliver_answer(
                 user_id,
                 answer,
                 self.chat_url,
                 "feishu",
                 session_id=DEFAULT_SESSION_ID,
+                interaction_id=context.interaction_id,
             )
             async with card.lock:
                 # 执行结果可能先于提交响应到达，保留已经完成的卡片。

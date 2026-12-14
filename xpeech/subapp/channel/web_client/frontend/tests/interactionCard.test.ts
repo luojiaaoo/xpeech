@@ -17,7 +17,7 @@ interface InteractionCardProps {
 
 const sessionId = '018f0000-0000-7000-8000-000000000001';
 
-type Interaction = { useState: Function; submitAnswer: (answer: string) => Promise<void> };
+type Interaction = { useState: Function; submitAnswer: (answer: string, session: string, interactionId: string) => Promise<void> };
 
 function loadInteractionCard(interaction?: Interaction) {
   return loadCard<InteractionCardProps>('InteractionCard', interaction);
@@ -44,7 +44,7 @@ async function loadCard<Props>(name: string, interaction?: Interaction) {
 async function renderInteraction(payload: Record<string, unknown>, tool?: ToolCallInfo, readOnly = false, confirmation = false) {
   const InteractionCard = await loadInteractionCard();
   return renderToStaticMarkup(createElement(InteractionCard, {
-    context: JSON.stringify(payload), tool, readOnly, confirmation, sessionId,
+    context: JSON.stringify({ interaction_id: 'form-1', ...payload }), tool, readOnly, confirmation, sessionId,
   }));
 }
 
@@ -112,9 +112,13 @@ test('pagination preserves choices and custom answers and submits them once on t
         states[slot] = typeof value === 'function' ? value(states[slot]) : value;
       }];
     },
-    submitAnswer: async (answer) => { submissions.push(answer); },
+    submitAnswer: async (answer, session, interactionId) => {
+      assert.equal(session, sessionId);
+      assert.equal(interactionId, 'form-1');
+      submissions.push(answer);
+    },
   });
-  const root = InteractionCard({ context: JSON.stringify({ questions }), sessionId });
+  const root = InteractionCard({ context: JSON.stringify({ interaction_id: 'form-1', questions }), sessionId });
   const render = () => {
     hook = 0;
     return (root.type as (props: unknown) => ReactElement)(root.props);
@@ -195,6 +199,7 @@ test('archived legacy forms show question labels as read-only text', async () =>
 });
 
 const executionQuestion = {
+  interaction_id: 'form-1',
   title: '输出问候语', description: '输出 hello',
   tool_name: 'shell', arguments: { command: 'echo hello' }, timeout_seconds: 300,
 };
@@ -203,7 +208,11 @@ test('confirmation buttons submit plain text decisions', async () => {
   const submissions: string[] = [];
   const InteractionCard = await loadInteractionCard({
     useState: (initial: unknown) => [initial, () => {}],
-    submitAnswer: async (answer) => { submissions.push(answer); },
+    submitAnswer: async (answer, session, interactionId) => {
+      assert.equal(session, sessionId);
+      assert.equal(interactionId, 'form-1');
+      submissions.push(answer);
+    },
   });
   const root = InteractionCard({ context: JSON.stringify(executionQuestion), sessionId, confirmation: true });
   const card = (root.type as (props: unknown) => ReactElement)(root.props);

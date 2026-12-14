@@ -66,11 +66,12 @@ async def submit_answer(
     chat_url: str,
     *,
     session_id: str,
+    interaction_id: str,
 ) -> httpx.Response:
     headers = _backend_headers(auth)
     headers["x-session-id"] = session_id
     answer = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
     async with httpx.AsyncClient(timeout=30) as client:
         return await client.post(
-            str(URL(chat_url) / "answer"), headers=headers, data={"answer": answer},
+            str(URL(chat_url) / "answer"), headers=headers, data={"answer": answer, "interaction_id": interaction_id},
         )

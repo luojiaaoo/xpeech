@@ -132,7 +132,7 @@ def test_chat_rejects_missing_empty_or_invalid_session_ids(session_id, path, cha
     response = TestClient(app).post(
         path,
         headers=headers,
-        data={"content": '[{"text":"hello"}]', "answer": "yes"},
+        data={"content": '[{"text":"hello"}]', "answer": "yes", "interaction_id": "form-1"},
     )
 
     assert response.status_code == 422
@@ -183,7 +183,7 @@ async def test_answer_wakes_only_the_matching_user_session():
     AgentLoop.PENDING_ANSWERS[("user", "chat-1")] = first
     AgentLoop.PENDING_ANSWERS[("user", "chat-2")] = second
     try:
-        response = await submit_answer("user", "chat-1", "yes")
+        response = await submit_answer("user", "chat-1", "yes", first.interaction_id)
     finally:
         AgentLoop.PENDING_ANSWERS.clear()
 

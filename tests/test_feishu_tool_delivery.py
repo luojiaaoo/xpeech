@@ -334,10 +334,11 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
         ])
         for call_id in ["b", "a"]:
             yield tool_event(ChatEventType.EXECUTION_CONFIRMATION, {
-                "title": f"确认 {call_id}", "description": "执行命令",
+                "interaction_id": f"confirm-{call_id}", "title": f"确认 {call_id}", "description": "执行命令",
                 "tool_call_id": call_id, "tool_name": "shell",
                 "arguments": {"command": call_id.upper()}, "timeout_seconds": 300,
             })
+            assert list(bridge.interactions.interaction_cards) == [f"question-{call_id}"]
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
             "tool_call_id": "b", "name": "shell", "result": "RuntimeError: B failed", "success": False, "duration_seconds": 0,
         })
@@ -381,7 +382,8 @@ async def test_background_receipts_are_distinct_from_success_in_tool_and_confirm
             yield tool_event(ChatEventType.TOOL_CALL, [{"tool_call_id": call_id, "name": name, "arguments": {}}])
             if call_id == "a":
                 yield tool_event(ChatEventType.EXECUTION_CONFIRMATION, {
-                    "title": "确认", "description": "执行命令", "tool_call_id": call_id,
+                    "interaction_id": f"confirm-{call_id}", "title": "确认",
+                    "description": "执行命令", "tool_call_id": call_id,
                     "tool_name": name, "arguments": {}, "timeout_seconds": 300,
                 })
             payload = {"tool_call_id": call_id, "name": name, "success": True, "result": "output"}

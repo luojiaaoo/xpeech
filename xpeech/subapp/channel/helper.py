@@ -180,6 +180,7 @@ async def submit_answer(
     channel: str,
     *,
     session_id: str,
+    interaction_id: str,
 ) -> httpx.Response:
     """Submit an interaction answer and return the backend response without changing its status."""
 
@@ -188,7 +189,7 @@ async def submit_answer(
         return await client.post(
             answer_url,
             headers={**_backend_headers(BackendUserParams(user_id, channel)), "x-session-id": session_id},
-            data={"answer": answer},
+            data={"answer": answer, "interaction_id": interaction_id},
         )
 
 
@@ -199,8 +200,11 @@ async def deliver_answer(
     channel: str,
     *,
     session_id: str,
+    interaction_id: str,
 ) -> None:
-    response = await submit_answer(user_id, answer, chat_url, channel, session_id=session_id)
+    response = await submit_answer(
+        user_id, answer, chat_url, channel, session_id=session_id, interaction_id=interaction_id,
+    )
     response.raise_for_status()
 
 
