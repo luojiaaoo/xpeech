@@ -46,6 +46,7 @@ from .tools.postprocess import (
     YieldRequest,
 )
 from .tools.wait_tool import ToolTasks
+from .tools.wrappers.background import acquire_tool_tasks, release_tool_tasks
 
 
 def _append_turn_message(
@@ -401,7 +402,7 @@ class AgentLoop:
             await build_user_prompt(message=message, workspace=self.workspace),
         )
 
-        tool_tasks = ToolTasks()
+        tool_tasks = acquire_tool_tasks(message.user_id, message.session_id)
         try:
             if inbox is not None:
                 inbox.start()
@@ -526,7 +527,7 @@ class AgentLoop:
             with anyio.CancelScope(shield=True):
                 if inbox is not None:
                     inbox.close()
-                await tool_tasks.close()
+                release_tool_tasks(message.user_id, message.session_id)
                 if inbox is not None:
                     # 停止或异常时保留已接收但还没有处理的消息。
                     for incoming in inbox.drain():

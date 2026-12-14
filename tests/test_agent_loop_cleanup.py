@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from copy import deepcopy
+from copy import copy, deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -27,7 +27,7 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.ask_user_question import ask_user_question
 from xpeech.agent.tools.postprocess import ExecutionRequest
 from xpeech.agent.tools.wait_tool import wait_tool
-from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm
@@ -180,44 +180,83 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize("stop", [False, True])
-async def test_uncollected_tool_stops_with_turn(turn, stop):
+async def test_next_turn_collects_background_task_from_history(turn, stop, not_interactive):
     agent, message = turn
-    started, stopped, model_resumed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    release = asyncio.Event()
+    resumed = asyncio.Event()
+    calls = []
 
     async def slow():
-        started.set()
-        try:
-            await asyncio.Event().wait()
-        finally:
-            stopped.set()
+        calls.append("started")
+        await release.wait()
+        return "finished"
 
     async def chat(**kwargs):
-        if kwargs["messages"][-1]["role"] != "tool":
-            return response(("tool_calls", ToolCallChunk(
-                index=0, id="start", name="slow", arguments='{"yield_time_ms":0}',
-            )), tool_call_funcs={"slow": wrap_tool(slow, background=True)})
-        await started.wait()
-        model_resumed.set()
-        if stop:
-            await asyncio.Event().wait()
-        return response(("content", "done"))
+        if kwargs["messages"][-1]["role"] == "tool":
+            resumed.set()
+            if stop:
+                await asyncio.Event().wait()
+            return response(("content", "running"))
+        return response(("tool_calls", ToolCallChunk(
+            index=0, id="start", name="slow", arguments='{"yield_time_ms":0}',
+        )), tool_call_funcs={"slow": wrap_tool(slow, background=True)})
 
-    async def run():
-        return [event async for event in agent.run(message, not_interactive=True)]
+    async def run_first_turn():
+        inbox = None if not_interactive else SessionInbox(message)
+        return [event async for event in agent.run(message, not_interactive=not_interactive, inbox=inbox)]
+
+    async def follow_up(**kwargs):
+        messages = kwargs["messages"]
+        if messages[-1]["role"] == "tool":
+            return response(("content", "done"))
+        receipt = next(m for m in messages if m.get("tool_call_id") == "start")
+        task_id = json.loads(receipt["content"].split("\n\n")[-1])["task_id"]
+        release.set()
+        return response(("tool_calls", ToolCallChunk(
+            index=0, id="collect", name="wait_tool", arguments=json.dumps({"task_id": task_id}),
+        )), tool_call_funcs={"wait_tool": wait_tool})
 
     agent.chat = chat
-    async with asyncio.timeout(3):
-        owner = asyncio.create_task(run())
-        await model_resumed.wait()
-        if stop:
-            owner.cancel()
-            with pytest.raises(asyncio.CancelledError):
+    key = (message.user_id, message.session_id)
+    try:
+        async with asyncio.timeout(3):
+            owner = asyncio.create_task(run_first_turn())
+            await resumed.wait()
+            if stop:
+                owner.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await owner
+            else:
                 await owner
-        else:
-            await owner
-    assert stopped.is_set()
-    await saved_turn(agent, message)
+            agent.history.save.assert_awaited_once()
+            assert key in background.SESSION_TOOL_TASKS
+            next_agent = copy(agent)
+            next_agent.chat = follow_up
+            events = [event async for event in next_agent.run(message, inbox=SessionInbox(message))]
+        [result] = [json.loads(event["context"]) for event in events if event["event"] == "tool_call_result"]
+        assert result["success"] and result["result"] == "finished"
+        assert calls == ["started"]
+        assert key not in background.SESSION_TOOL_TASKS
+    finally:
+        await background.close_session_tool_tasks(*key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/clear", "/new"])
+async def test_context_reset_cancels_session_tools(turn, command):
+    agent, message = turn
+    agent.memory_consolidator = SimpleNamespace(consolidate=AsyncMock(return_value=SimpleNamespace(message="ok")))
+    key = (message.user_id, message.session_id)
+    task = asyncio.create_task(asyncio.Event().wait())
+    background.acquire_tool_tasks(*key).register(task)
+    background.release_tool_tasks(*key)
+    message.content = [InputText(text=command)]
+    events = [event async for event in agent.run(message)]
+    assert events[0]["event"] == "command"
+    assert task.cancelled()
+    assert key not in background.SESSION_TOOL_TASKS
 
 
 @pytest.mark.asyncio

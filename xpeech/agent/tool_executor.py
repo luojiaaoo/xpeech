@@ -285,7 +285,7 @@ class ToolExecutor:
             for completed in asyncio.as_completed(results):
                 yield await completed
         finally:
-            # 已登记的任务由本轮任务池接管，批次结束时只清理其余调用。
+            # 已登记的任务由会话任务池接管，批次结束时只清理其余调用。
             if tool_tasks is not None:
                 tasks = [task for task in tasks if not tool_tasks.is_registered(task)]
             for task in tasks:

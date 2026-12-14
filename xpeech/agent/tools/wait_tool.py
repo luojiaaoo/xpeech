@@ -1,7 +1,8 @@
-"""查询本轮 Agent 后台工具任务，结果只能领取一次。"""
+"""查询当前会话的后台工具任务，结果只能领取一次。"""
 
 import asyncio
 import json
+from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import uuid4
@@ -16,7 +17,7 @@ YieldTime = Annotated[int, Field(strict=True, ge=0, le=MAX_YIELD_MS)]
 
 
 class WaitToolArgs(BaseModel):
-    task_id: str = Field(min_length=1, description="Running task ID returned by a tool in this turn")
+    task_id: str = Field(min_length=1, description="Task ID returned by a tool in this session")
     yield_time_ms: YieldTime = Field(
         default=30_000, description="Wait up to this many milliseconds for completion. Zero checks once.",
     )
@@ -27,11 +28,34 @@ class ToolTaskError(Exception):
 
 
 class ToolTasks:
-    """每次 AgentLoop.run 独享的任务表。"""
+    """会话内共享的工具任务表。"""
 
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task[ToolExecutionResult]] = {}
         self._waiting: dict[asyncio.Task, tuple[ToolCallRequest, asyncio.Future[ToolExecutionResult]]] = {}
+        self._expiry: asyncio.TimerHandle | None = None
+
+    def cancel_expiry(self) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+            self._expiry = None
+
+    def expire_when_idle(self, seconds: float, discard: Callable[[], None]) -> None:
+        """立即释放空池，运行中的工具仍遵守各自的执行超时。"""
+        self.cancel_expiry()
+        if not self._tasks:
+            discard()
+            return
+
+        def expire() -> None:
+            self._expiry = None
+            if any(not task.done() for task in self._tasks.values()):
+                self.expire_when_idle(seconds, discard)
+            else:
+                self._tasks.clear()
+                discard()
+
+        self._expiry = asyncio.get_running_loop().call_later(seconds, expire)
 
     def watch(
         self, call: ToolCallRequest, task: asyncio.Task[ToolExecutionResult],
@@ -87,7 +111,7 @@ class ToolTasks:
     def _running(task_id: str) -> str:
         return json.dumps({
             "status": "running", "task_id": task_id,
-            "message": "Call wait_tool with this task_id before finishing. Do not restart the tool.",
+            "message": "Call wait_tool with this task_id in the same session. Do not restart the tool.",
         }, ensure_ascii=False)
 
     async def wait(self, task_id: str, yield_time_ms: int) -> Any:
@@ -96,7 +120,7 @@ class ToolTasks:
             # 等待超时不取消原任务。
             await asyncio.wait({task}, timeout=yield_time_ms / 1000)
         if task is None or self._tasks.get(task_id) is not task:
-            raise ToolTaskError("Unknown or already collected task_id for this turn.")
+            raise ToolTaskError("Unknown, expired or already collected task_id for this session.")
         if not task.done():
             return self._running(task_id)
         # 从检查到领取之间不挂起，并行等待也只能领取一次。
@@ -109,6 +133,7 @@ class ToolTasks:
         return result.value
 
     async def close(self) -> None:
+        self.cancel_expiry()
         tasks = list(self._tasks.values())
         self._tasks.clear()
         for task in tasks:
@@ -122,8 +147,8 @@ async def wait_tool(args: WaitToolArgs, *, tool_tasks: ToolTasks | None) -> Any:
     """Collect a prior task's result once, or return running with the same task_id. Never restarts the tool.
 
     Prefer a long wait when no independent work remains. Wait again if still running. Independent tasks can be waited on in parallel.
-    Tasks are scoped to this turn and cancelled when it ends.
+    Tasks can be collected in later turns of the same session.
     """
     if tool_tasks is None:
-        raise ValueError("No active tool tasks for this turn")
+        raise ValueError("No active tool tasks for this session")
     return await tool_tasks.wait(args.task_id, args.yield_time_ms)

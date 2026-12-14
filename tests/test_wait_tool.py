@@ -12,7 +12,7 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
 from xpeech.agent.tools.postprocess import PostProcessRequest, SendFileRequest, YieldRequest
 from xpeech.agent.tools.wait_tool import ToolTasks, WaitToolArgs, wait_tool
-from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool, wrap_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, register_tool, wrap_tool
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 
@@ -95,12 +95,13 @@ async def test_yield_window_starts_after_approval(tmp_path, tasks, make_openai_s
 
 
 @pytest.mark.asyncio
-async def test_same_task_id_in_two_turns_is_isolated(tmp_path, tasks, monkeypatch):
+async def test_same_task_id_in_two_sessions_is_isolated(tmp_path, monkeypatch):
     from uuid import UUID
 
     monkeypatch.setattr("xpeech.agent.tools.wait_tool.uuid4", lambda: UUID(int=1))
     executor = ToolExecutor(tmp_path, 1000)
-    other = ToolTasks()
+    tasks = background.acquire_tool_tasks("alice", "first")
+    other = background.acquire_tool_tasks("alice", "second")
 
     async def lookup(args: Args):
         return args.query
@@ -116,7 +117,51 @@ async def test_same_task_id_in_two_turns_is_isolated(tmp_path, tasks, monkeypatc
         assert (await invoke(executor, tasks, wait_tool, task_id=task_id)).value == "first"
         assert (await invoke(executor, other, wait_tool, task_id=task_id)).value == "second"
     finally:
-        await other.close()
+        await background.close_all_tool_tasks()
+
+
+@pytest.mark.asyncio
+async def test_session_tasks_isolate_users_and_close_on_shutdown():
+    tasks = []
+    for user in ("alice", "bob"):
+        task = asyncio.create_task(asyncio.Event().wait())
+        tasks.append(task)
+        pool = background.acquire_tool_tasks(user, "shared-id")
+        pool.register(task)
+        background.release_tool_tasks(user, "shared-id")
+    assert background.SESSION_TOOL_TASKS["alice", "shared-id"] is not background.SESSION_TOOL_TASKS["bob", "shared-id"]
+    await background.close_all_tool_tasks()
+    assert all(task.cancelled() for task in tasks)
+    assert not background.SESSION_TOOL_TASKS
+
+
+@pytest.mark.asyncio
+async def test_session_idle_expiry_preserves_running_and_resumed_tasks(tmp_path, monkeypatch):
+    monkeypatch.setattr(background, "SESSION_IDLE_SECONDS", 0.01)
+    key = ("alice", "session")
+    release = asyncio.Event()
+
+    async def lookup():
+        await release.wait()
+        return "done"
+
+    pool = background.acquire_tool_tasks(*key)
+    try:
+        first = await invoke(ToolExecutor(tmp_path, 1000), pool, wrap_tool(lookup, background=True), yield_time_ms=0)
+        task_id = json.loads(first.value)["task_id"]
+        background.release_tool_tasks(*key)
+        await asyncio.sleep(0.03)
+        assert background.acquire_tool_tasks(*key) is pool
+        assert json.loads(await pool.wait(task_id, 0))["status"] == "running"
+        release.set()
+        await asyncio.sleep(0.03)
+        assert background.SESSION_TOOL_TASKS[key] is pool
+        background.release_tool_tasks(*key)
+        async with asyncio.timeout(1):
+            while key in background.SESSION_TOOL_TASKS:
+                await asyncio.sleep(0.01)
+    finally:
+        await background.close_session_tool_tasks(*key)
 
 
 @pytest.mark.asyncio

@@ -50,11 +50,9 @@ def wrap_tool(
                 return EXECUTION_REQUEST
             values = args.model_dump(exclude=excluded, exclude_unset=True)
             original = (info.model_cls(**values),) if info.has_pydantic_param else ()
-            # 记忆整理等直接调用没有本轮任务池，始终等待原函数完成。
+            # 记忆整理等直接调用没有任务池，始终等待原函数完成。
             if background and tool_tasks is not None:
                 tool_tasks.yield_after(args.yield_time_ms)
-            if info.has_tool_tasks:
-                return await execute(*original, tool_tasks=tool_tasks)
             return await execute(*original)
 
         wrapped.__name__ = function.__name__

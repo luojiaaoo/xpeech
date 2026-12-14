@@ -13,6 +13,7 @@ from ...utils.redis_state import redis_pool
 from ...utils.security.sandbox import close_all_sandboxes
 from ..record import create_db_and_tables
 from ..tools.mcp_client import close_all_mcp_connections
+from ..tools.wrappers.background import close_all_tool_tasks
 from .middleware import ContextASGIMiddleware
 
 configure_logging()
@@ -32,6 +33,7 @@ async def lifespan(app: FastAPI):
             AsyncOpenAI(api_key=llm.api_key, base_url=llm.api_base, max_retries=8)
         )
         cleanup.callback(delattr, app.state, "openai_client")
+        cleanup.push_async_callback(close_all_tool_tasks)
         yield
 
 
