@@ -132,7 +132,7 @@ BRIEF_TOOL_LIST_MAX_CHARS = 3000
 
 
 class FeishuBriefTools:
-    """Maintain the single brief tool card for one request."""
+    """Group brief tool calls until the next assistant reply."""
 
     def __init__(self, channel: XpeechFeishuChannel, formatter: FeishuEventFormatter):
         self.channel = channel
@@ -142,7 +142,6 @@ class FeishuBriefTools:
         self.text = ""
         self.truncated = False
         self.pending: dict[str, int | None] = {}
-        self.in_progress = False
         self.background_status = ""
 
     async def send_tool_progress(self, to: str, event: ChatEvent) -> None:
@@ -160,11 +159,11 @@ class FeishuBriefTools:
                     lines[index] = f"【{status}】{lines[index]}"
                     self.text = self._truncate("\n".join(lines))
                     await self._update_text()
-            if self.card_id is not None and self.in_progress and not self.pending:
-                await self._set_in_progress(False)
             return
 
         calls = json.loads(event.context)
+        if not calls:
+            return
         if not self.pending:
             self.background_status = ""
         new_text = self.text
@@ -191,12 +190,8 @@ class FeishuBriefTools:
             self.card_id = await self.channel.create_card_instance(card)
             result = await self.channel.send_card_by_reference(to, self.card_id)
             ensure_send_success(result, operation="send brief tool card")
-            self.in_progress = True
-        else:
-            if not self.in_progress and self.pending:
-                await self._set_in_progress(True)
-            if changed:
-                await self._update_text()
+        elif changed:
+            await self._update_text()
 
     def _truncate(self, text: str) -> str:
         if len(text) <= BRIEF_TOOL_LIST_MAX_CHARS:
@@ -211,19 +206,31 @@ class FeishuBriefTools:
             self.card_id, "main", {"text": plain_text(self.text)}, sequence=self.sequence,
         )
 
-    async def _set_in_progress(self, in_progress: bool) -> None:
-        await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
-        self.sequence += 1
-        title = "调用工具中..." if in_progress else self.background_status or "完成工具调用"
-        await self.channel.patch_card_element(
-            self.card_id, "panel", {"header": collapsible_header(title)}, sequence=self.sequence,
-        )
-        self.in_progress = in_progress
-
     async def finish_tool_progress(self) -> None:
-        if self.card_id is not None:
+        card_id = self.card_id
+        if card_id is None:
+            return
+
+        if not self.pending:
+            await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
             self.sequence += 1
+            title = self.background_status or "完成工具调用"
             try:
-                await self.channel.finish_streaming_card(self.card_id, sequence=self.sequence)
-            except Exception:  # noqa: BLE001 - best effort cleanup
-                logger.exception("Failed to finish Feishu tool card card_id={}", self.card_id)
+                await self.channel.patch_card_element(
+                    card_id, "panel", {"header": collapsible_header(title)}, sequence=self.sequence,
+                )
+            except Exception:  # noqa: BLE001 - 卡片状态更新失败不应中断正文发送。
+                logger.exception("Failed to complete Feishu tool card card_id={}", card_id)
+
+        self.sequence += 1
+        try:
+            await self.channel.finish_streaming_card(card_id, sequence=self.sequence)
+        except Exception:  # noqa: BLE001 - 卡片清理失败不应中断正文发送。
+            logger.exception("Failed to finish Feishu tool card card_id={}", card_id)
+        finally:
+            self.card_id = None
+            self.sequence = 0
+            self.text = ""
+            self.truncated = False
+            self.pending.clear()
+            self.background_status = ""
