@@ -957,10 +957,11 @@ Web 和飞书在提交时将答案写成 Markdown 有序列表，每项格式为
 行首题号从 1 开始，跳过的题省略，后续题保留原题号。`choices` 是所选选项名称的数组，`supplement` 是补充文字。只填补充文字时 `choices` 为空数组。
 Web 历史消息从追问的工具结果恢复已选选项和补充文字。
 
-`question` 和 `execution_confirmation` 事件的 `context` 是 JSON 字符串，解析后包含后端为本次交互生成的
-`interaction_id`。提交时必须把原卡片的 `interaction_id` 与 `answer` 一起作为表单字段发送到 `POST /answer`。
-同一会话内每次交互的 ID 都不同，每个 ID 只能提交一次。缺少 ID 或 ID 为空返回 422，交互已结束、
-重复提交或 ID 不匹配返回 409，不影响当前等待的交互。
+`POST /answer` 必须提交三个表单字段 `answer`、`interaction_id` 和 `interaction_type`。
+从原事件的 `context` JSON 字符串中读取 `interaction_id`，将原事件的 `event` 值作为 `interaction_type`，
+追问为 `question`，执行确认为 `execution_confirmation`。
+`PENDING_ANSWERS` 同时记录交互 ID 和类型。同一会话内每次交互的 ID 都不同，每个 ID 只能提交一次。
+缺少必填字段、ID 为空或类型无效返回 422。交互已结束、重复提交、ID 或类型不匹配返回 409，不影响当前等待的交互。
 `POST /answer` 的 `answer` 表单字段直接接收这段 Markdown，模型的工具消息正文与
 `tool_call_result.result` 均使用收到的原文。
 在 300 秒内收到完全匹配的 `confirm` 才会运行原工具。收到 `cancel` 时取消执行，其他值按格式错误处理。

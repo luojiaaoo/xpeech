@@ -1,4 +1,3 @@
-import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -132,7 +131,9 @@ def test_chat_rejects_missing_empty_or_invalid_session_ids(session_id, path, cha
     response = TestClient(app).post(
         path,
         headers=headers,
-        data={"content": '[{"text":"hello"}]', "answer": "yes", "interaction_id": "form-1"},
+        data={
+            "content": '[{"text":"hello"}]', "answer": "yes", "interaction_id": "form-1", "interaction_type": "question",
+        },
     )
 
     assert response.status_code == 422
@@ -178,12 +179,12 @@ def test_sender_name_header_decodes_and_rejects_blank_values():
 
 @pytest.mark.asyncio
 async def test_answer_wakes_only_the_matching_user_session():
-    first = PendingAnswer(event=asyncio.Event())
-    second = PendingAnswer(event=asyncio.Event())
+    first = PendingAnswer(interaction_type="question")
+    second = PendingAnswer(interaction_type="question")
     AgentLoop.PENDING_ANSWERS[("user", "chat-1")] = first
     AgentLoop.PENDING_ANSWERS[("user", "chat-2")] = second
     try:
-        response = await submit_answer("user", "chat-1", "yes", first.interaction_id)
+        response = await submit_answer("user", "chat-1", "yes", first.interaction_id, first.interaction_type)
     finally:
         AgentLoop.PENDING_ANSWERS.clear()
 

@@ -70,6 +70,7 @@ class FeishuInteractions:
                 "feishu",
                 session_id=DEFAULT_SESSION_ID,
                 interaction_id=context.interaction_id,
+                interaction_type="execution_confirmation" if card.confirmation else "question",
             )
             async with card.lock:
                 # 执行结果可能先于提交响应到达，保留已经完成的卡片。

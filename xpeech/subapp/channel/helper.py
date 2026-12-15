@@ -13,7 +13,7 @@ from asyncer import asyncify
 from httpx_sse import EventSource
 from yarl import URL
 
-from ...utils.answer import QuestionForm
+from ...utils.answer import InteractionType, QuestionForm
 from ...utils.channel_jwt import UserTokenParams, create_token
 
 
@@ -181,6 +181,7 @@ async def submit_answer(
     *,
     session_id: str,
     interaction_id: str,
+    interaction_type: InteractionType,
 ) -> httpx.Response:
     """Submit an interaction answer and return the backend response without changing its status."""
 
@@ -189,7 +190,7 @@ async def submit_answer(
         return await client.post(
             answer_url,
             headers={**_backend_headers(BackendUserParams(user_id, channel)), "x-session-id": session_id},
-            data={"answer": answer, "interaction_id": interaction_id},
+            data={"answer": answer, "interaction_id": interaction_id, "interaction_type": interaction_type},
         )
 
 
@@ -201,9 +202,11 @@ async def deliver_answer(
     *,
     session_id: str,
     interaction_id: str,
+    interaction_type: InteractionType,
 ) -> None:
     response = await submit_answer(
-        user_id, answer, chat_url, channel, session_id=session_id, interaction_id=interaction_id,
+        user_id, answer, chat_url, channel, session_id=session_id,
+        interaction_id=interaction_id, interaction_type=interaction_type,
     )
     response.raise_for_status()
 

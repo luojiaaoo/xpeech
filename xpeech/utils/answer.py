@@ -1,11 +1,13 @@
 """提问表单、执行确认提示及等待回答的时限。"""
 
 from math import ceil
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..provider.schema import ToolCallRequest
+
+type InteractionType = Literal["question", "execution_confirmation"]
 
 USER_TIMEOUT = 5 * 60
 EXECUTION_DESCRIPTION = "execution_description"

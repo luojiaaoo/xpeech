@@ -283,8 +283,11 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
     try:
         async with asyncio.timeout(4):
             assert (await anext(events))["event"] == "tool_call"
-            assert (await anext(events))["event"] == ("execution_confirmation" if confirmation else "question")
+            interaction = await anext(events)
             pending = agent.PENDING_ANSWERS[key]
+            assert pending.interaction_type == ("execution_confirmation" if confirmation else "question")
+            assert interaction["event"] == pending.interaction_type
+            assert json.loads(interaction["context"])["interaction_id"] == pending.interaction_id
             prompted.set()
             assert await anext(events) == {"event": "send_file", "context": "report.pdf"}
             file_result = json.loads((await anext(events))["context"])
@@ -460,6 +463,7 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
                 "/answer", headers=headers,
                 data={
                     "answer": "confirm" if confirmation else "- 是否继续？ → yes",
+                    "interaction_type": interaction_event,
                     "interaction_id": next(
                         json.loads(e["context"])["interaction_id"] for e in emitted if e["event"] == interaction_event
                     ),
@@ -961,7 +965,7 @@ async def test_closing_or_cancelling_interaction_clears_waiter_immediately(turn,
     question_received = asyncio.Event()
     task = None
     other_key = (message.user_id, "018f0000-0000-7000-8000-000000000002")
-    other = loop_module.PendingAnswer(event=asyncio.Event())
+    other = loop_module.PendingAnswer(interaction_type="question")
     AgentLoop.PENDING_ANSWERS[other_key] = other
     try:
         if exit_kind == "close":

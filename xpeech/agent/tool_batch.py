@@ -31,6 +31,7 @@ from .tools.wrappers.background import cancel_tool_calls, save_background_task
 class PendingAnswer:
     """供 /answer 唤醒当前会话的等待者。"""
 
+    interaction_type: answer_utils.InteractionType
     interaction_id: str = field(default_factory=lambda: uuid4().hex)
     event: asyncio.Event = field(default_factory=asyncio.Event)
     answer: str = ""
@@ -144,21 +145,20 @@ class ToolCallBatch:
         # 每次等待有独立 ID，同一会话的旧卡片不能回答下一次交互。
         async with self._interaction_lock:
             key = (self.user_id, self.session_id)
-            pending = PendingAnswer()
             if isinstance(request, QuestionRequest):
-                event = "question"
+                pending = PendingAnswer(interaction_type="question")
                 context = answer_utils.QuestionContext(
                     interaction_id=pending.interaction_id, questions=request.question.questions,
                 )
             else:
-                event = "execution_confirmation"
+                pending = PendingAnswer(interaction_type="execution_confirmation")
                 context = answer_utils.ExecutionConfirmationContext(
                     interaction_id=pending.interaction_id, **request.confirmation.model_dump(),
                 )
             self.pending_answers[key] = pending
             start = time.perf_counter()
             try:
-                self._events.put_nowait({"event": event, "context": context.model_dump_json()})
+                self._events.put_nowait({"event": pending.interaction_type, "context": context.model_dump_json()})
                 await asyncio.wait_for(pending.event.wait(), timeout=answer_utils.USER_TIMEOUT)
                 answer = pending.answer
             except TimeoutError:

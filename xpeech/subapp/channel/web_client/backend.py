@@ -6,6 +6,7 @@ from typing import Any
 import httpx
 from yarl import URL
 
+from ....utils.answer import InteractionType
 from ..helper import BackendAuthParams, _backend_headers
 
 
@@ -67,11 +68,13 @@ async def submit_answer(
     *,
     session_id: str,
     interaction_id: str,
+    interaction_type: InteractionType,
 ) -> httpx.Response:
     headers = _backend_headers(auth)
     headers["x-session-id"] = session_id
     answer = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False)
     async with httpx.AsyncClient(timeout=30) as client:
         return await client.post(
-            str(URL(chat_url) / "answer"), headers=headers, data={"answer": answer, "interaction_id": interaction_id},
+            str(URL(chat_url) / "answer"), headers=headers,
+            data={"answer": answer, "interaction_id": interaction_id, "interaction_type": interaction_type},
         )

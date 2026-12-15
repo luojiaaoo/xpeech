@@ -102,7 +102,8 @@ function QuestionPages({ questions, sessionId, interactionId, readOnly, savedAns
     if (locked) return;
     setSubmitting(true);
     try {
-      await submitAnswer(cancelled ? '用户取消填写。' : formatFormAnswer(questions, answers), sessionId, interactionId);
+      const answer = cancelled ? '用户取消填写。' : formatFormAnswer(questions, answers);
+      await submitAnswer(answer, sessionId, interactionId, 'question');
       setOutcome(cancelled ? 'cancelled' : 'submitted');
     } catch (error) {
       message.error(error instanceof Error ? error.message : '答案提交失败，请重试');
@@ -226,7 +227,7 @@ function ExecutionConfirmationCard({ prompt, sessionId, interactionId, readOnly,
     if (settled || readOnly || submitting) return;
     setSubmitting(true);
     try {
-      await submitAnswer(value, sessionId, interactionId);
+      await submitAnswer(value, sessionId, interactionId, 'execution_confirmation');
       setAnswered(true);
       setDecision(value);
       message.success('答案已提交');

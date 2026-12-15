@@ -345,8 +345,8 @@ data: {"event":"token_usage","turn_id":"018f0000-0000-7000-8000-000000000002","c
 | `assistant_end` | `""` | 当前正文段结束；工具调用前后可能有多个正文段 |
 | `tool_call` | JSON 字符串：`[{"tool_call_id":"<id>","name":"<tool_name>","arguments":{参数对象}}, ...]` | 一批工具调用；按对象字段读取 |
 | `tool_call_result` | JSON 字符串：`{"tool_call_id":"<id>","name":"<tool_name>","result":结果,"duration_seconds":耗时秒数,"success":布尔值}` | 单次工具调用的结果，后台回执额外包含 `background_task_id` 字符串 |
-| `question` | `QuestionForm` 的 JSON 字符串 | 表单追问，见第 5 节 |
-| `execution_confirmation` | `ExecutionConfirmation` 的 JSON 字符串 | 工具执行确认，见第 5 节 |
+| `question` | `QuestionContext` 的 JSON 字符串 | 表单追问，见第 5 节 |
+| `execution_confirmation` | `ExecutionConfirmationContext` 的 JSON 字符串 | 工具执行确认，见第 5 节 |
 | `send_file` | 用户工作区内的文件路径 | 例如 `outputs/report.pdf`，将原值传给 `/files` 下载，见第 6 节 |
 | `command` | 纯文本 | 内置命令回显或系统提示 |
 | `token_usage` | 指标的 JSON 字符串 | 含 `上下文使用率`、`上下文明细`、`输入 Token`、`输出 Token`、`总 Token`、`会话时长`、`大模型请求次数`。常规对话的末尾统计 |
@@ -422,12 +422,13 @@ Agent 通过 `question` 事件发出表单，通过 `execution_confirmation` 事
 
 ### 5.1 事件正文
 
-两类事件的 `context` 都是 JSON 字符串。客户端根据 `event` 选择对应界面。
+两类事件的 `context` 都是 JSON 字符串。每张卡片应保存原事件的 `event` 和解析后的 `context.interaction_id`，提交时分别用作 `interaction_type` 和 `interaction_id`。
 
 #### 表单追问 `question`
 
 ```json
 {
+  "interaction_id": "8cce1b5d52d14d8bbc8354ac85ba3258",
   "questions": [
     {
       "question": "本次部署使用哪个环境？",
@@ -444,6 +445,7 @@ Agent 通过 `question` 事件发出表单，通过 `execution_confirmation` 事
 
 | 键 | 说明 |
 | --- | --- |
+| `interaction_id` | 本次交互的唯一 ID，提交时原样传回 |
 | `questions` | 1 到 4 道题。每项包含题干 `question`、最多 12 字符的短标签 `header`、2 到 4 个 `options` 和 `multi_select` |
 | `questions[].options` | 每个选项包含 `label` 和 `description`，提交答案时使用 `label` |
 | `questions[].multi_select` | `true` 允许多选，默认 `false` |
@@ -455,6 +457,7 @@ Web 每页展示一道题，可返回修改或跳过，最后一页统一提交�
 
 ```json
 {
+  "interaction_id": "47a057a892a14d4d8e0ecd64833c25be",
   "title": "删除 test 文件夹",
   "description": "删除前请确认 test 中没有需要保留的文件。",
   "tool_call_id": "call-1",
@@ -468,6 +471,7 @@ Web 每页展示一道题，可返回修改或跳过，最后一页统一提交�
 
 | 键 | 说明 |
 | --- | --- |
+| `interaction_id` | 本次交互的唯一 ID，提交时原样传回 |
 | `title` | 确认标题，未指定文案时由 Agent 填入「执行确认」 |
 | `description` | 本次待执行操作的说明 |
 | `tool_call_id` | 对应 `tool_call` 的调用 ID，用于关联后续结果 |
@@ -489,13 +493,15 @@ Authorization: Bearer <new-token>
 x-session-id: <与 /chat 相同的会话 ID>
 Content-Type: application/x-www-form-urlencoded
 
-answer=<回答内容>
+answer=confirm&interaction_id=47a057a892a14d4d8e0ecd64833c25be&interaction_type=execution_confirmation
 ```
 
 | 项 | 说明 |
 | --- | --- |
 | JWT `sub` | 必须与原 `/chat` 相同，答题时使用新 Token |
 | `x-session-id` | 必须与正在等待的 `/chat` 相同 |
+| `interaction_id` | 必填表单字符串，取自原事件的 `context.interaction_id`，每次交互都不同 |
+| `interaction_type` | 必填表单字符串，取自原事件的 `event`，只接受 `question` 或 `execution_confirmation` |
 | `answer` | 必填表单字符串。回复 `question` 时填写 Markdown，回复 `execution_confirmation` 时填写 `confirm` 或 `cancel` |
 
 表单回答以 Markdown 有序列表提交。行首编号是题目在表单中的序号，从 1 开始。每项使用事件中的题干，箭头后接单行 JSON 对象。
@@ -513,13 +519,10 @@ answer=<回答内容>
 {"message":"Answer received"}
 ```
 
-Agent 被唤醒，原 `/chat` SSE 继续推送。找不到等待事件时同样返回 HTTP `200`：
+Agent 被唤醒，原 `/chat` SSE 继续推送。表单也可以使用 `multipart/form-data` 提交。
 
-```json
-{"message":"Question event not found"}
-```
-
-此时通常是问题已结束或已超时，也应检查用户、会话是否一致，无需盲目重试。表单也可以使用 `multipart/form-data` 提交。
+- 缺少必填字段、交互 ID 为空或类型无效时返回 `422`。
+- 交互已结束、重复提交、ID 或类型与当前等待项不匹配时返回 `409`。当前等待项保持不变，请勿用新卡片的 ID 重试旧答案。
 
 ### 5.3 超时行为与前后端协作
 
@@ -530,7 +533,7 @@ Agent 被唤醒，原 `/chat` SSE 继续推送。找不到等待事件时同样�
 
 这些情况不会自行关闭原 SSE 流，Agent 可以继续处理后续任务。`Answer received` 仅表示答案已送达，不代表工具执行成功；执行状态由 `tool_call_result` 的 `background_task_id` 和 `success` 共同确定。
 
-生产接入中，后端收到 `question` 后，可将表单和业务会话标识通过 WebSocket/SSE 转发给前端；前端向接入后端提交答案，再由后端使用相同的 `sub + session_id` 调用 `/answer`。负责消费原 `/chat` 的任务必须保持存活。
+接入后端可通过 WebSocket 或 SSE 向前端转发事件类型、含交互 ID 的表单和业务会话标识。用户提交后，接入后端使用原用户和会话调用 `/answer`，同时保持原 `/chat` 连接。
 
 ---
 
@@ -617,6 +620,7 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 | `401` | JWT 缺失、无效、过期，`kid` 不合法，用户 `sub` 缺失/非法，或 `/token` 凭据错误 | `Invalid or expired bearer token` / `Incorrect JWT secret`；修正身份或重新签发 |
 | `403` | 文件路径越界，或非 Feishu 通道访问后台消息 | `File is outside the workspace` 等 |
 | `404` | 下载文件不存在 | `File not found` |
+| `409` | `/answer` 交互已结束、重复提交、ID 或类型不匹配 | 核对原卡片的交互 ID 和事件类型 |
 | `409` | 同一用户、同一会话并发 `/chat` | 等待现有请求结束，按会话排队 |
 | `422` | 必填头缺失、会话 ID 非法、用户名空白或非法 UTF-8、JSON 字符串非法等 | `Invalid session_id` / `Invalid JSON format` 等；修正参数 |
 | `500` | 服务端或 Agent 执行异常，且尚未建立流式响应 | 记录响应和请求信息，按业务策略处理 |
@@ -680,6 +684,8 @@ TOKEN=$(get_token)
 curl -sS --fail-with-body -X POST "$BASE/answer" \
   -H "Authorization: Bearer $TOKEN" \
   -H "x-session-id: $SESSION_ID" \
+  --data-urlencode 'interaction_type=question' \
+  --data-urlencode 'interaction_id=<原事件 context 中的 interaction_id>' \
   --data-urlencode 'answer=1. 本次部署使用哪个环境？ → {"choices":["测试环境"],"supplement":""}'
 ```
 
@@ -789,13 +795,13 @@ async def collect_execution_confirmation(prompt: dict[str, Any]) -> str:
         print("请输入 confirm 或 cancel。")
 
 
-async def submit_answer(answer: str) -> None:
+async def submit_answer(answer: str, interaction_id: str, interaction_type: str) -> None:
     """使用新 JWT 和相同的用户、会话标识回答当前追问。"""
     headers = {
         "Authorization": f"Bearer {create_token()}",
         "x-session-id": SESSION_ID,
     }
-    data = {"answer": answer}
+    data = {"answer": answer, "interaction_id": interaction_id, "interaction_type": interaction_type}
 
     async with httpx.AsyncClient(timeout=30) as client:
         response = await client.post(
@@ -851,9 +857,11 @@ async def run_chat(text: str) -> str:
                     question = json.loads(context)
                     answer = await collect_question_answer(question)
                     # submit_answer 会新建 HTTP 连接；此时 /chat SSE 仍保持打开。
-                    await submit_answer(answer)
+                    await submit_answer(answer, question["interaction_id"], event_type)
                 elif event_type == "execution_confirmation":
-                    await submit_answer(await collect_execution_confirmation(json.loads(context)))
+                    prompt = json.loads(context)
+                    decision = await collect_execution_confirmation(prompt)
+                    await submit_answer(decision, prompt["interaction_id"], event_type)
                 elif event_type == "send_file":
                     print(f"\n[文件] {context}")
                 elif event_type == "command":
@@ -892,7 +900,7 @@ export XPEECH_JWT_KID="web_client"
 python xpeech_question_demo.py
 ```
 
-生产环境通常不会在 Xpeech 接入进程中直接等待终端输入。更常见的流程是：接入后端收到 `question` 事件后，将 `context` 和自己的会话标识通过 WebSocket/SSE 转发给前端；前端提交表单到接入后端；接入后端再用已保存的 `user_id + session_id` 调用 Xpeech `/answer`。整个过程中，负责消费 `/chat` 的任务必须继续存活，不能提前关闭 SSE。
+示例通过终端收集答复。生产环境可按第 5.3 节的方式将交互转发给前端，等待答复期间继续读取 SSE。
 
 ---
 

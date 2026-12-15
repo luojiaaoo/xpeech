@@ -216,7 +216,7 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
         '1. 请选择？ → {"choices":[],"supplement":"yes"}',
         bridge.chat_url,
         "feishu",
-        session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
+        session_id=DEFAULT_SESSION_ID, interaction_id="form-1", interaction_type="question",
     )
     channel.update_card.assert_awaited_once_with(
         "om_question", build_feishu_interaction_card(
@@ -764,7 +764,7 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
         '2. 请选择多项？ → {"choices":["A-B 带空格","中文&符号"],"supplement":"第一行\\n第二行"}',
         "http://backend.test",
         "feishu",
-        session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
+        session_id=DEFAULT_SESSION_ID, interaction_id="form-1", interaction_type="question",
     )
     bridge.inbound.get_user_identity.assert_awaited_once_with("ou_sender")
     update_card.assert_awaited_once_with(
@@ -802,7 +802,8 @@ async def test_confirmation_button_callback_submits_decision(monkeypatch, decisi
     )
     await bridge.interactions.handle_action(event)
     deliver_answer.assert_awaited_once_with(
-        "E1001", decision, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
+        "E1001", decision, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID,
+        interaction_id="form-1", interaction_type="execution_confirmation",
     )
     update_card.assert_awaited_once_with(
         "om_message", build_feishu_interaction_card(confirmation_card.context, disabled=True, confirmation=True),
@@ -881,7 +882,8 @@ async def test_card_update_failure_does_not_block_answer_submission(monkeypatch,
     await bridge.interactions.handle_action(event)
 
     notify.assert_awaited_once_with(
-        "E1001", "confirm", bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID, interaction_id="form-1",
+        "E1001", "confirm", bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID,
+        interaction_id="form-1", interaction_type="execution_confirmation",
     )
     assert card.disabled is True
     assert update_card.await_count == 1

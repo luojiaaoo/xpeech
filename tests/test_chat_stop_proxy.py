@@ -14,7 +14,7 @@ from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 
 
-def test_answer_proxy_requires_and_forwards_interaction_id(tmp_path, monkeypatch):
+def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, monkeypatch):
     def current_user():
         return User(user_id="alice", username="Alice", password_hash="unused")
 
@@ -27,7 +27,7 @@ def test_answer_proxy_requires_and_forwards_interaction_id(tmp_path, monkeypatch
     def respond(request):
         assert request.url.path == "/answer"
         assert request.headers["x-session-id"] == SESSION_ID
-        assert request.content == b"answer=confirm&interaction_id=form-1"
+        assert request.content == b"answer=confirm&interaction_id=form-1&interaction_type=execution_confirmation"
         return httpx.Response(409, json={"detail": "expired"})
 
     client_class = httpx.AsyncClient
@@ -35,8 +35,13 @@ def test_answer_proxy_requires_and_forwards_interaction_id(tmp_path, monkeypatch
         transport=httpx.MockTransport(respond), **kwargs,
     ))
     client = TestClient(app, headers={"x-session-id": SESSION_ID})
-    assert client.post("/api/answer", data={"answer": "confirm"}).status_code == 422
-    response = client.post("/api/answer", data={"answer": "confirm", "interaction_id": "form-1"})
+    data = {"answer": "confirm", "interaction_id": "form-1"}
+    assert client.post("/api/answer", data=data).status_code == 422
+    assert client.post("/api/answer", data={**data, "interaction_type": "unknown"}).status_code == 422
+    assert client.post(
+        "/api/answer", data={"answer": "confirm", "interaction_type": "execution_confirmation"},
+    ).status_code == 422
+    response = client.post("/api/answer", data={**data, "interaction_type": "execution_confirmation"})
     assert response.status_code == 409
     assert response.json() == {"detail": "expired"}
 
@@ -100,6 +105,8 @@ def test_chat_control_proxy_forwards_verified_identity_session_and_response(
         assert session_header["required"] is True
         for invalid_id in (None, "", "default", "not-a-uuid", SESSION_ID.upper()):
             headers = {} if invalid_id is None else {"x-session-id": invalid_id}
-            invalid = client.post(path, headers=headers, data={"content": "[]", "answer": "yes", "interaction_id": "form-1"})
+            invalid = client.post(path, headers=headers, data={
+                "content": "[]", "answer": "yes", "interaction_id": "form-1", "interaction_type": "question",
+            })
             assert invalid.status_code == 422
         assert len(requests) == 1

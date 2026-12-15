@@ -277,7 +277,8 @@ def test_custom_channel_is_used_for_http_websocket_jwt_and_isolated_history(chan
     login(client)
     assert client.get("/api/files", params={"path": "report.txt"}).content == b"report"
     assert client.post(
-        "/api/answer", data={"answer": "yes", "interaction_id": "form-1"}, headers={"x-session-id": SESSION_ID},
+        "/api/answer", data={"answer": "yes", "interaction_id": "form-1", "interaction_type": "question"},
+        headers={"x-session-id": SESSION_ID},
     ).status_code == 200
     with client.websocket_connect("/api/chat/ws") as socket:
         socket.send_json({"type": "start", "session_id": SESSION_ID, "content": "[]"})

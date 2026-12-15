@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import type { ToolCallInfo } from '../src/types.ts';
+import type { InteractionType, ToolCallInfo } from '../src/types.ts';
 
 interface InteractionCardProps {
   context: string;
@@ -17,7 +17,10 @@ interface InteractionCardProps {
 
 const sessionId = '018f0000-0000-7000-8000-000000000001';
 
-type Interaction = { useState: Function; submitAnswer: (answer: string, session: string, interactionId: string) => Promise<void> };
+type Interaction = {
+  useState: Function;
+  submitAnswer: (answer: string, session: string, interactionId: string, interactionType: InteractionType) => Promise<void>;
+};
 
 function loadInteractionCard(interaction?: Interaction) {
   return loadCard<InteractionCardProps>('InteractionCard', interaction);
@@ -112,9 +115,10 @@ test('pagination preserves choices and custom answers and submits them once on t
         states[slot] = typeof value === 'function' ? value(states[slot]) : value;
       }];
     },
-    submitAnswer: async (answer, session, interactionId) => {
+    submitAnswer: async (answer, session, interactionId, interactionType) => {
       assert.equal(session, sessionId);
       assert.equal(interactionId, 'form-1');
+      assert.equal(interactionType, 'question');
       submissions.push(answer);
     },
   });
@@ -208,9 +212,10 @@ test('confirmation buttons submit plain text decisions', async () => {
   const submissions: string[] = [];
   const InteractionCard = await loadInteractionCard({
     useState: (initial: unknown) => [initial, () => {}],
-    submitAnswer: async (answer, session, interactionId) => {
+    submitAnswer: async (answer, session, interactionId, interactionType) => {
       assert.equal(session, sessionId);
       assert.equal(interactionId, 'form-1');
+      assert.equal(interactionType, 'execution_confirmation');
       submissions.push(answer);
     },
   });

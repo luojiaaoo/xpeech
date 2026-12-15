@@ -27,6 +27,7 @@ from yarl import URL
 
 from .....config.settings import settings
 from .....exceptions import PathProtectionError
+from .....utils.answer import InteractionType
 from .....utils.channel_jwt import UserJWTAuth
 from .....utils.command_template import CommandTemplateError
 from .....utils.ids import validate_session_id
@@ -376,6 +377,7 @@ def create_proxy_router(
     async def proxy_answer(
         answer: Annotated[str, Form()],
         interaction_id: Annotated[str, Form(min_length=1)],
+        interaction_type: Annotated[InteractionType, Form()],
         session_id: ChatSessionId,
         backend_auth: RequestBackendAuth,
     ):
@@ -385,6 +387,7 @@ def create_proxy_router(
             backend_url,
             session_id=session_id,
             interaction_id=interaction_id,
+            interaction_type=interaction_type,
         )
         return Response(
             upstream.content,

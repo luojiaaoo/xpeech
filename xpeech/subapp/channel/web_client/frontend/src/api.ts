@@ -5,6 +5,7 @@ import type {
   ChatEvent,
   ChatHistory,
   ChatHistorySession,
+  InteractionType,
   StatisticsLatestRecords,
   StatisticsOverview,
   StatisticsRecords,
@@ -411,10 +412,13 @@ export async function streamChat(
   await streaming;
 }
 
-export async function submitAnswer(answer: string, sessionId: string, interactionId: string) {
+export async function submitAnswer(
+  answer: string, sessionId: string, interactionId: string, interactionType: InteractionType,
+) {
   const form = new FormData();
   form.set('answer', answer);
   form.set('interaction_id', interactionId);
+  form.set('interaction_type', interactionType);
   const headers = chatHeaders(sessionId);
   const response = await fetch('/api/answer', {
     method: 'POST', body: form,

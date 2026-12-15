@@ -6,6 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.sse import EventSourceResponse
 
+from ....utils.answer import InteractionType
 from ....utils.channel_jwt import UserJWTAuth
 from ...execute import execute_chat, execute_chat_stream
 from ...loop import AgentLoop, PendingAnswer
@@ -57,6 +58,7 @@ async def submit_answer(
     session_id: Annotated[str, Depends(session_id_header)],
     answer: Annotated[str, Form(description="表单回答的 Markdown 原文，或执行确认的纯文本 confirm / cancel")],
     interaction_id: Annotated[str, Form(min_length=1, description="交互事件 context 中的 interaction_id")],
+    interaction_type: Annotated[InteractionType, Form(description="原交互事件的 event 字段值")],
 ):
     """提交用户答复并唤醒正在等待的 Agent 循环。"""
     pending_answer: PendingAnswer | None = AgentLoop.PENDING_ANSWERS.get(
@@ -65,6 +67,7 @@ async def submit_answer(
     if (
         pending_answer is None
         or pending_answer.interaction_id != interaction_id
+        or pending_answer.interaction_type != interaction_type
         or pending_answer.event.is_set()
     ):
         raise HTTPException(status_code=409, detail="该交互已结束或与当前等待的交互不匹配")

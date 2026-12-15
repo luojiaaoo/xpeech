@@ -69,7 +69,9 @@ def send(client, path, headers):
     if path == "/api/chat_sync":
         return client.post(path, headers=headers, data={"content": "[]"})
     if path == "/api/answer":
-        return client.post(path, headers=headers, data={"answer": "yes", "interaction_id": "form-1"})
+        return client.post(path, headers=headers, data={
+            "answer": "yes", "interaction_id": "form-1", "interaction_type": "question",
+        })
     return client.get(path, headers=headers, params={"path": "report.txt"} if path == "/api/files" else {})
 
 
@@ -203,7 +205,7 @@ def test_business_jwt_is_forwarded_unchanged_for_chat_answers_and_files(client, 
         assert send(client, path, headers).status_code == 200
     assert [request.url.path for request in calls] == ["/chat_sync", "/answer", "/files"]
     assert unquote(calls[0].headers["x-sender-name"]) == "张三"
-    assert calls[1].content == b"answer=yes&interaction_id=form-1"
+    assert calls[1].content == b"answer=yes&interaction_id=form-1&interaction_type=question"
 
 
 @pytest.mark.parametrize("path", ["/api/chat_sync", "/api/answer"])

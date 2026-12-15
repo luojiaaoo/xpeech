@@ -72,7 +72,9 @@ def stream_for(tmp_path, current_provider, calls, history, *, tool_timeout=1, no
 
 
 async def answer(event, value):
-    result = await submit_answer("approval-user", "approval-session", value, json.loads(event["context"])["interaction_id"])
+    result = await submit_answer(
+        "approval-user", "approval-session", value, json.loads(event["context"])["interaction_id"], event["event"],
+    )
     assert result == {"message": "Answer received"}
 
 
