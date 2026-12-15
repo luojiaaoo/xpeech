@@ -30,7 +30,7 @@
 lark-cli-auth login --scope "scope.one scope.two"
 ```
 
-bot 身份缺少权限时，不执行用户授权；使用错误中的 `console_url` 引导管理员在飞书开发者后台开通应用权限。
+CLI 错误中的 `missing_scopes` 用来确定所需 scope。bot 身份缺少权限时，使用错误中的 `console_url` 引导管理员在飞书开发者后台开通应用权限。
 
 ## 输出安全
 

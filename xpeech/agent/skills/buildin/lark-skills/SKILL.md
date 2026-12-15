@@ -24,7 +24,7 @@ lark-skills/
 ├── SKILL.md                        ← 本路由文件
 ├── lark-shared/                    共享底座：认证、身份、权限、输出契约、高风险操作（各业务文档共用）
 ├── lark-approval/                  审批：待办/已办/实例查询、搜索并发起审批
-├── lark-apps/                      妙搭（Spark/Miaoda）应用：创建/开发/部署/发布、创意设计、环境变量、自动化触发器
+├── lark-apps/                      妙搭（Spark/Miaoda）应用：创建/开发/部署/发布、创意设计、飞书应用集成
 ├── lark-attendance/                考勤：打卡记录查询
 ├── lark-base/                      多维表格 Base：表/字段/记录/视图/统计/公式/表单/仪表盘/AppMode/模板中心
 ├── lark-calendar/                  日历：日程管理、会议室预订、忙闲/推荐时段
@@ -36,16 +36,12 @@ lark-skills/
 ├── lark-mail/                      邮箱：草稿/发送/回复/转发/搜索/文件夹/标签/联系人/收信规则
 ├── lark-markdown/                  Markdown：查看/创建/上传/编辑/比较 Markdown 文件
 ├── lark-meeting/                   视频会议：会议记录、纪要/逐字稿/妙记、实时会议问答、会中聊天
-├── lark-minutes/                   兼容入口：统一交由 lark-meeting 处理
-├── lark-note/                      兼容入口：统一交由 lark-meeting 处理
-├── lark-okr/                       OKR：周期/目标/关键结果/对齐/进展管理
+├── lark-okr/                       OKR：周期/目标/关键结果/对齐/进展管理、草稿与评论
 ├── lark-openapi-explorer/          原生 OpenAPI：挖掘未经 CLI 封装的原生接口
 ├── lark-sheets/                    电子表格：创建/编辑表格、单元格、公式、图表、透视表、条件格式等
 ├── lark-skill-maker/               Skill 制作器：把飞书 API 操作封装为可复用 Skill
 ├── lark-slides/                    幻灯片：创建/编辑演示文稿、页面管理
 ├── lark-task/                      任务：待办、清单、子任务、协作、附件、任务智能体
-├── lark-vc/                        兼容入口：统一交由 lark-meeting 处理
-├── lark-vc-agent/                  兼容入口：统一交由 lark-meeting 处理
 ├── lark-whiteboard/                画板：查询/导出/更新文档中的画板
 ├── lark-wiki/                      知识库：空间/成员/节点管理
 ├── lark-workflow-meeting-summary/  工作流：汇总指定时间范围的会议纪要并生成报告
@@ -68,11 +64,11 @@ lark-skills/
 | 演示文稿 | `lark-slides/SKILL.md` |
 | 知识库结构 / 成员 | `lark-wiki/SKILL.md` |
 | 考勤打卡记录 | `lark-attendance/SKILL.md` |
-| OKR 目标与进展 | `lark-okr/SKILL.md` |
+| OKR 目标、进展、草稿与评论 | `lark-okr/SKILL.md` |
 | 通讯录找人 / open_id 反查 | `lark-contact/SKILL.md` |
 | 邮箱 | `lark-mail/SKILL.md` |
 | Markdown 文件 | `lark-markdown/SKILL.md` |
-| 开发 / 部署妙搭应用、创意设计 | `lark-apps/SKILL.md` |
+| 开发 / 部署妙搭应用、创意设计、绑定飞书应用 | `lark-apps/SKILL.md` |
 | 实时事件流 / 机器人回调 | `lark-event/SKILL.md` |
 | 现有 CLI 覆盖不了的接口 | `lark-openapi-explorer/SKILL.md` |
 | 封装新的飞书 Skill | `lark-skill-maker/SKILL.md` |

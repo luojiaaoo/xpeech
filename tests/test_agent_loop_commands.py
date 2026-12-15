@@ -183,6 +183,10 @@ async def test_feishu_auth_uses_standard_assistant_sse(
     if manager_status is None:
         manager_post.assert_not_awaited()
     else:
+        assert len(FEISHU_AUTH_SCOPES) == len(set(FEISHU_AUTH_SCOPES))
+        assert "task:comment:read" in FEISHU_AUTH_SCOPES
+        assert "vc:meeting.bot.join:write" not in FEISHU_AUTH_SCOPES
+        assert "vc:meeting.realtime:read" not in FEISHU_AUTH_SCOPES
         assert "offline_access" not in FEISHU_AUTH_SCOPES
         manager_post.assert_awaited_once()
         assert manager_post.await_args.args == (manager_url,)

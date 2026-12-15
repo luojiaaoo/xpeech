@@ -1,33 +1,25 @@
 # 读取会中事件与会中互动
 
-围绕一场正在进行的会议执行只读查询或用户明确授权的发送操作。真实入会/离会使用应用机器人入会场景；已结束会议和会后产物使用会议查询场景。
-
-如果任务包含“应用机器人入会后继续拉取事件或互动”，只读取并执行 [应用机器人参会与会中互动](live-meeting-attend.md) 的完整流程，不要在两个场景之间来回切换。
+使用当前用户令牌查询正在进行的会议，或执行用户明确授权的会中写操作。已结束会议和会后产物使用[会议查询场景](query-meeting-and-artifacts.md)。
 
 ## 发现进行中的会议
 
-没有 `meeting_id` 时，按用户需要的视角查询：
+没有 `meeting_id` 时，查询当前用户正在参加的会议：
 
 ```bash
-# 当前登录用户正在参加的会议
 lark-cli vc +meeting-list-active --as user --format json
-
-# 目标用户正在参加、且应用机器人也在会中的会议
-lark-cli vc +meeting-list-active --as bot --user-id <open_id> --format json
 ```
 
-- `--user-id` 必须是目标用户的 `ou_` open_id。
-- 应用身份返回空不代表目标用户没有在开会，只代表没有找到目标用户与应用机器人同时在会中的会议。
 - 返回多个会议时，展示标题、会议号和 `meeting_id` 让用户选择，不按“最近”擅选。
 - 用户只给 9 位会议号时，在活跃会议结果中按 `meeting_no` 匹配；匹配失败时不要自动入会。
-- `meeting_id` 从哪种身份取得，后续读取事件和发送消息就沿用哪种身份。
+- `meeting_id` 从哪种身份取得，后续读取事件、发送消息和操作倒计时就沿用哪种身份。
 
 身份可见范围和会议号匹配见 [`lark-vc-meeting-list-active`](../references/lark-vc-meeting-list-active.md)。
 
 ## 读取最新会中事件
 
 ```bash
-lark-cli vc +meeting-events --as <same_identity> --meeting-id <meeting_id> --page-all --format pretty
+lark-cli vc +meeting-events --as user --meeting-id <meeting_id> --page-all --format pretty
 ```
 
 - 默认使用 `--page-all` 获取当前完整事件流，并保留返回的 `page_token` 供下次增量查询。
@@ -35,7 +27,7 @@ lark-cli vc +meeting-events --as <same_identity> --meeting-id <meeting_id> --pag
 - 默认用 pretty 理解时间线；需要精确结构化字段、文档上下文或转发到 IM 时使用 JSON。
 - 不要用会中事件代替已结束会议的参会人快照或会后复盘。
 
-事件类型、分页、五分钟窗口和错误码见 [`lark-vc-meeting-events`](../references/lark-vc-meeting-events.md)。
+事件类型、分页、会后产物替代路径和错误码见 [`lark-vc-meeting-events`](../references/lark-vc-meeting-events.md)。
 
 ## 读取共享内容和文档上下文
 
@@ -53,7 +45,7 @@ lark-cli vc +meeting-events --as <same_identity> --meeting-id <meeting_id> --pag
 只有用户明确要求发送并确认目标会议与内容时执行：
 
 ```bash
-lark-cli vc +meeting-message-send --as <same_identity> --meeting-id <meeting_id> --msg-type text --text <message>
+lark-cli vc +meeting-message-send --as user --meeting-id <meeting_id> --msg-type text --text <message>
 ```
 
 - 发送沿用 `meeting_id` 的来源身份；不要为了发送自动入会或先查会议详情。
@@ -63,10 +55,22 @@ lark-cli vc +meeting-message-send --as <same_identity> --meeting-id <meeting_id>
 
 文本、reaction 和权限规则见 [`lark-vc-meeting-message-send`](../references/lark-vc-meeting-message-send.md)。
 
+## 操作会中倒计时
+
+只有用户明确要求设置、延长、提前结束或关闭倒计时时执行：
+
+```bash
+lark-cli vc +meeting-countdown --as user --meeting-id <meeting_id> --action set --duration <minutes>
+```
+
+- 这是会中可见的写操作；执行前确认目标会议和动作。
+- 操作沿用 `meeting_id` 的来源身份；不要为了倒计时自动入会或切换身份。
+- 用户只给 9 位会议号时，先用当前身份执行 `+meeting-list-active` 并按 `meeting_no` 匹配。
+- `set` 和 `prolong` 需要 `--duration`；提前结束或关闭时不要携带时长、提醒点或结束音频参数。
+
+动作、提醒点和权限规则见 [`lark-vc-meeting-countdown`](../references/lark-vc-meeting-countdown.md)。
+
 ## 处理未发现会议或权限错误
 
 - 用户身份未发现活跃会议时，可以查询当天最近结束的会议；仍无结果再询问时间、主题或会议号，不自行扩大时间范围。
-- 应用身份未发现活跃会议时，只解释当前身份的空结果，不自动查询历史会议或真实入会。
-- 用户身份调用活跃会议或事件查询时，普通 scope 缺失按 CLI hint 申请 `vc:meeting.meetingevent:read`；普通 scope 缺失不表示接口不支持用户身份，只有 CLI 明确说明不支持时才切到应用身份流程。
-- 应用身份缺少权限时不要执行 `auth login`。按 CLI `hint` 和 `console_url` 配置 `vc:meeting.bot.join:write`，并依次检查应用发布、租户安装和“权限可访问的数据范围”；数据范围应为“按条件筛选”，条件为“会议的归属者 包含 与应用的可用范围一致”。
-- scope、安装和数据范围都正确后仍失败时，保留 CLI 返回的错误码和 `log_id`，按服务端权限异常排查；不要反复登录或改用其他身份重试。
+- 权限不足时，报告 CLI 返回的 `missing_scopes`，由调用方补充。活跃会议和事件查询需要 `vc:meeting.meetingevent:read`，会中消息需要 `vc:meeting.message:write`，倒计时需要 `vc:meeting.interaction:write`。

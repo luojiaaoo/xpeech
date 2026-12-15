@@ -67,8 +67,8 @@ lark-cli minutes +search --query "预算复盘" --format json
 | 参数                        | 必填 | 说明                                   |
 | ------------------------- | -- | ------------------------------------ |
 | `--query <text>`          | 否  | 搜索关键词                                |
-| `--owner-ids <ids>`       | 否  | 所有者 open\_id 列表，逗号分隔；支持传 `me` 表示当前用户 |
-| `--participant-ids <ids>` | 否  | 参与者 open\_id 列表，逗号分隔；支持传 `me` 表示当前用户 |
+| `--owner-ids <ids>`       | 否  | 所有者 open\_id 列表，逗号分隔；多值为 OR 语义；支持传 `me` 表示当前用户 |
+| `--participant-ids <ids>` | 否  | 参与者 open\_id 列表，逗号分隔；多值为 OR 语义；支持传 `me` 表示当前用户 |
 | `--start <time>`          | 否  | 开始时间（ISO 8601 或仅日期）                  |
 | `--end <time>`            | 否  | 结束时间（ISO 8601 或仅日期）                  |
 | `--page-size <n>`         | 否  | 每页数量，默认 `15`，最大 `30`                 |
@@ -88,7 +88,7 @@ lark-cli minutes +search --query "预算复盘" --format json
 ### 3. `me` 表示当前用户
 
 在 `--owner-ids` 和 `--participant-ids` 中可使用 `me`，表示当前登录用户。该值会在本地解析为当前用户的 `open_id`，无需手动先查询自己的用户 ID。`me` 只适合 user 身份；bot 身份没有“当前用户”，请直接传 `ou_` open_id。
-若当前环境尚未完成用户登录，或 CLI 无法解析出当前用户的 `open_id`，则应先执行 `lark-cli-auth login --scope "minutes:minutes.search:read"`，再重新执行搜索。该恢复方式只适用于 user 身份和 `me` 解析；bot 身份应检查 tenant access token 与应用 scope，不应通过 `auth login` 修复。
+若当前环境尚未完成用户登录，或 CLI 无法解析出当前用户的 `open_id`，则应先执行 `lark-cli-auth login --scope "minutes:minutes.search:read"`，再重新执行搜索。该恢复方式只适用于 user 身份和 `me` 解析；bot 身份应检查 tenant access token 与应用 scope。
 
 ### 4. 自然语言中的“参与的妙记”默认按并集理解
 
@@ -153,9 +153,9 @@ lark-cli minutes +search --query "预算复盘" --page-size 20 --page-token '<PA
 | ---------------------- | ----------------------------------------------------- | -------------------------------------------- |
 | 命令直接报错，要求提供过滤条件        | 没有传入 `--query`、时间范围或任何过滤 ID                           | 至少补充一个过滤条件后重试                                |
 | 时间参数校验失败               | `--start` 或 `--end` 格式不合法                             | 改用 ISO 8601 或 `YYYY-MM-DD`                   |
-| `owner-ids` 校验失败       | 传入的不是 open\_id，且也不是 `me`；或传了 `me` 但当前用户 open\_id 不可解析 | 改为 `ou_` 开头的用户 ID，或先完成 `auth login` 后再传 `me` |
-| `participant-ids` 校验失败 | 传入的不是 open\_id，且也不是 `me`；或传了 `me` 但当前用户 open\_id 不可解析 | 改为 `ou_` 开头的用户 ID，或先完成 `auth login` 后再传 `me` |
-| 权限不足                   | 未授权 `minutes:minutes.search:read`                     | user 身份使用 `auth login` 完成用户授权；bot 身份检查 tenant access token 和应用 scope |
+| `owner-ids` 校验失败       | 传入的不是 open\_id，且也不是 `me`；或传了 `me` 但当前用户 open\_id 不可解析 | 改为 `ou_` 开头的用户 ID，或先完成 `lark-cli-auth login --scope "minutes:minutes.search:read"` 后再传 `me` |
+| `participant-ids` 校验失败 | 传入的不是 open\_id，且也不是 `me`；或传了 `me` 但当前用户 open\_id 不可解析 | 改为 `ou_` 开头的用户 ID，或先完成 `lark-cli-auth login --scope "minutes:minutes.search:read"` 后再传 `me` |
+| 权限不足                   | 未授权 `minutes:minutes.search:read`                     | user 身份使用 `lark-cli-auth login --scope "minutes:minutes.search:read"` 完成用户授权；bot 身份检查 tenant access token 和应用 scope |
 
 ## 提示
 
