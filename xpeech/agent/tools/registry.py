@@ -72,7 +72,8 @@ async def register_tools(
         ),
     )
 
-    for tool in (web_fetch, baidu_search, bing_search, *build_research_tools(workspace=workspace)):
+    register(web_fetch)
+    for tool in (baidu_search, bing_search, *build_research_tools(workspace=workspace)):
         register(tool, background=True)
 
     # 工作区内容的预览、文档读取和文件发送。
@@ -84,7 +85,7 @@ async def register_tools(
             browser_preview_base_url=browser_preview.browser_preview_base_url,
         )
     )
-    register(build_document_tool(workspace=workspace), background=True)
+    register(build_document_tool(workspace=workspace))
     register(build_file_message_tools(workspace=workspace))
     register(sleep)
     register(wait_tool)

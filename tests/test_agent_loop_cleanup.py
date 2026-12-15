@@ -95,7 +95,7 @@ async def test_noninteractive_turn_rejects_user_input_without_waiting(turn, requ
 
     if request_kind == "confirmation":
         tool = wrap_tool(restricted, background=True, requires_confirmation=ExecutionConfirmationParam())
-        arguments = {"execution_description": "测试", "yield_time_seconds": 1}
+        arguments = {"execution_description": "测试", "yield_time_ms": 1000}
     else:
         tool = wrap_tool(ask_user_question, background=True) if request_kind == "background_question" else ask_user_question
         arguments = QUESTION_FORM.model_dump()
@@ -145,7 +145,7 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
         if len(contexts) == 1:
             return response(("tool_calls", ToolCallChunk(
                 index=0, id="start", name="slow",
-                arguments=json.dumps({"execution_description": "test", "yield_time_seconds": 1}),
+                arguments=json.dumps({"execution_description": "test", "yield_time_ms": 1000}),
             )), tool_call_funcs={"slow": tool})
         if should_run and len(contexts) == 2:
             release.set()
@@ -169,7 +169,7 @@ async def test_yield_only_after_approval_and_collect_with_wait_tool(turn, rule_d
 
     saved = await saved_turn(agent, message)
     assert not any("<task-notification>" in str(m) for m in saved)
-    assert checks == [{"execution_description": "test", "yield_time_seconds": 1}]
+    assert checks == [{"execution_description": "test", "yield_time_ms": 1000}]
     assert len(confirmations) == (1 if user_answer is not None else 0)
     tool_ids = [m["tool_call_id"] for m in saved if m["role"] == "tool"]
     if should_run:
@@ -204,7 +204,7 @@ async def test_next_turn_collects_background_task_from_history(turn, stop, not_i
                 await asyncio.Event().wait()
             return response(("content", "running"))
         return response(("tool_calls", ToolCallChunk(
-            index=0, id="start", name="slow", arguments='{"yield_time_seconds":1}',
+            index=0, id="start", name="slow", arguments='{"yield_time_ms":1000}',
         )), tool_call_funcs={"slow": wrap_tool(slow, background=True)})
 
     async def run_first_turn():
@@ -274,7 +274,7 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
                 index=0, id="ask", name="ask", arguments=json.dumps({EXECUTION_DESCRIPTION: "确认执行"}),
             )),
             ("tool_calls", ToolCallChunk(index=1, id="file", name="export", arguments="{}")),
-            ("tool_calls", ToolCallChunk(index=2, id="slow", name="slow", arguments='{"yield_time_seconds":1}')),
+            ("tool_calls", ToolCallChunk(index=2, id="slow", name="slow", arguments='{"yield_time_ms":1000}')),
             tool_call_funcs={"ask": ask, "export": export, "slow": wrap_tool(slow, background=True)},
         ),
         response(("content", "finished")),
@@ -367,7 +367,7 @@ async def test_context_reset_preserves_running_and_completed_tools(turn, command
         return SimpleNamespace(succeeded=True, value="finished")
 
     async def read(task_id):
-        return await wait_for_task(WaitToolArgs(task_id=task_id, yield_time_seconds=1), user_id=key[0], session_id=key[1])
+        return await wait_for_task(WaitToolArgs(task_id=task_id, yield_time_ms=1000), user_id=key[0], session_id=key[1])
 
     release.set()
     completed = await background.save_background_task(*key, asyncio.create_task(run()))

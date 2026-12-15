@@ -1101,16 +1101,18 @@ Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指�
 `wait_tool` 返回 `WaitRequest`，主循环在独立协程中使用当前 `user_id` 和 `session_id` 调用 `wait_for_task` 查询状态文件。
 模型只需提供任务 ID 和可选的等待时间。首次登记成功和后续等待时任务尚未完成，均由主循环调用 `running_receipt(task_id)` 生成 JSON 文本，并在执行结果中设置 `background_task_id`。
 
-Shell、网页抓取与搜索、arXiv 检索与下载、文档读取工具支持 `yield_time_seconds`。
-它控制本次最多等待的秒数，初次调用默认 10 秒。初次调用和 `wait_tool` 均只接受正整数，上限取 `[tool].max_tool_timeout` 的整秒数（至少 1 秒），默认等待时间也受此上限约束。
+网页抓取（`web_fetch`）和文档读取（`read_doc_file`）只在前台执行，直接等待结果。
+Shell、百度搜索、必应搜索、arXiv 搜索和下载支持 `yield_time_ms`，指定本次最多等待的毫秒数，初次调用默认 10,000 毫秒。
+初次调用和 `wait_tool` 均只接受整数，最小值为 1,000 毫秒（1 秒）。上限为 `[tool].max_tool_timeout` 换算成毫秒后向下取整的值，默认等待时间也受此上限约束。
+全局超时不足 1 秒时，等待参数只允许 1,000 毫秒，执行器仍按实际配置提前终止调用。
 需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`，后台执行时将该错误保存为失败结果。
 等待时间不改变 Shell 的 `timeout_ms` 或全局执行上限。
-MCP 工具直接等待调用完成，受服务的 `tool_timeout` 和全局执行上限约束。平台不向 MCP 工具注入 `yield_time_seconds`，也不将调用转入后台。
+MCP 工具直接等待调用完成，受服务的 `tool_timeout` 和全局执行上限约束。平台不向 MCP 工具注入 `yield_time_ms`，也不将调用转入后台。
 
 工具在等待窗口内结束就直接返回结果。否则返回包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
 此时 `tool_call_result` 额外包含 `background_task_id`，其值为同一任务 ID。`success: true` 表示回执已返回。
 Web 和飞书根据该字段显示“已转入后台执行”或“仍在后台执行”。最终结果不带该字段，按 `success` 展示。
-模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_seconds=30)`。该工具默认等待 30 秒，
+模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_ms=30000)`。该工具默认等待 30,000 毫秒，
 任务已完成时立即返回。等待窗口结束时，仍在运行的任务沿用原 ID。若本次查询先触发全局工具超时，可用原 ID 再次查询，原任务的截止时间保持不变。
 任务结束后返回原工具结果或错误，不重复截断结果。可在同一批中并行等待不同任务。
 已登记的后台任务在本轮结束、异常、停止或断开后继续执行，尚未登记的调用随本轮取消。
@@ -1122,8 +1124,8 @@ Compose 默认不挂载缓存目录，各 backend 副本使用各自的缓存。
 原任务 ID 可能无法查询。升级后不再读取旧会话目录中的后台结果。
 
 backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文件，再返回任务 ID。创建失败时继续在前台等待原调用。
-任务完成后将成功状态和工具输出或错误原子写回同一文件。`wait_tool` 只查询文件，等待期间以 10 毫秒为初始间隔，
-逐步延长至最多 500 毫秒。
+任务完成后将成功状态和工具输出或错误原子写回同一文件。`wait_tool` 立即读取一次状态文件，
+任务仍在运行时，轮询间隔依次为 160、320、640、1,000 毫秒，之后保持 1,000 毫秒，且不超过本次剩余等待时间。
 进程异常退出留下的 `running` 状态超过截止时间后，查询返回错误。截止时间从创建状态文件起按 `max_tool_timeout` 计算，
 仅用于识别过期状态，不延长原工具的执行时间，也不限制已完成结果的保留时间。
 
@@ -1140,13 +1142,13 @@ backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文�
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
 注册前检查原工具的返回类型注解。如果声明返回 `PostProcessRequest` 或其子类（含联合类型中的分支），
 注册时会抛出 `ValueError`。缺少注解或注解与实际结果不符时，后台写入前仍会检查实际返回值。
-启用后，模型可在每次调用时通过 `yield_time_seconds` 指定等待时长，省略时默认等待 10 秒。
+启用后，模型可在每次调用时通过 `yield_time_ms` 指定等待时长，省略时默认等待 10,000 毫秒。
 `register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
 MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。
 工具参数模型及其嵌套的 Pydantic 模型统一使用字段名，禁止设置 `alias`、`validation_alias`、
 `serialization_alias` 或 `alias_generator`。`register_tool()` 在入口统一检查一次，发现上述配置会抛出 `ValueError`。
 直接调用 `wrap_tool()`、`as_tool()` 或底层 Provider 注册方法会跳过别名检查。
-开启后台等待时已有 `yield_time_seconds`、
+开启后台等待时已有 `yield_time_ms`、
 开启确认时已有 `execution_description`、`execution_title` 或 `request_user_confirmation`，均在注册时抛出
 `ValueError`，指出工具名和冲突参数。内置工具与 MCP 工具使用相同规则。
 

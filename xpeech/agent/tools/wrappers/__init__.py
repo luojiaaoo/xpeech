@@ -50,14 +50,14 @@ def wrap_tool(
 
     excluded = set(EXECUTION_PARAMETERS) if requires_confirmation is not None else set()
     if background:
-        excluded.add("yield_time_seconds")
+        excluded.add("yield_time_ms")
 
     async def run(args: execution_model) -> Any:
         values = args.model_dump(exclude=excluded, exclude_unset=True)
         original = (info.model_cls(**values),) if info.has_pydantic_param else ()
         if background:
             # 参数校验和确认通过后才开始计时，原工具继续在当前任务中执行。
-            yield_after(args.yield_time_seconds)
+            yield_after(args.yield_time_ms)
         return await execute(*original)
 
     run.__name__ = function.__name__
@@ -92,7 +92,7 @@ def register_tool(
     mcp_schema: dict[str, Any] | None = None,
     defer_loading: bool = False,
 ) -> None:
-    """默认直接注册。background=True 时，模型可在每次调用时通过 yield_time_seconds 指定等待时间。
+    """默认直接注册。background=True 时，模型可在每次调用时通过 yield_time_ms 指定等待时间。
 
     传入空的 ExecutionConfirmationParam() 表示每次调用都需要用户确认。
     MCP 工具仅扩展确认参数，保留远端工具定义中的等待参数。

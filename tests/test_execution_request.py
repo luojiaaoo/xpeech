@@ -940,7 +940,7 @@ async def test_confirmed_execution_rejects_wait_request_when_registration_fails(
         run, background=True, requires_confirmation=ExecutionConfirmationParam(),
     ))
     call = ToolCallRequest(id="1", name="run", arguments={
-        "execution_description": "测试确认", "yield_time_seconds": 1,
+        "execution_description": "测试确认", "yield_time_ms": 1000,
     })
     stream = stream_for(tmp_path, current_provider, [call], [], tool_timeout=5, not_interactive=False)
     assert (await anext(stream))["event"] == "tool_call"

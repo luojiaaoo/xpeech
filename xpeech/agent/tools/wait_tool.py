@@ -14,18 +14,17 @@ from ...utils.file_io import LockedFile
 from ...utils.ids import validate_user_id
 from .postprocess import WaitRequest
 
-# 等待参数只接受整秒。全局超时不足一秒时，执行器仍按实际配置提前终止调用。
-YieldTime = Annotated[int, Field(strict=True, ge=1, le=max(1, int(settings.tool.max_tool_timeout)))]
-
-
-def yield_default(seconds: int) -> int:
-    return max(1, min(seconds, int(settings.tool.max_tool_timeout)))
+# 全局超时不足一秒时，执行器仍按实际配置提前终止调用。
+MIN_YIELD_MS = 1000
+MAX_YIELD_MS = max(MIN_YIELD_MS, int(settings.tool.max_tool_timeout * 1000))
+YieldTimeMs = Annotated[int, Field(strict=True, ge=MIN_YIELD_MS, le=MAX_YIELD_MS)]
 
 
 class WaitToolArgs(BaseModel):
     task_id: str = Field(pattern=r"^[0-9a-f]{32}$", description="Task ID returned by a tool in this session")
-    yield_time_seconds: YieldTime = Field(
-        default=yield_default(30), description="Wait up to this many seconds for completion. Return sooner if ready.",
+    yield_time_ms: YieldTimeMs = Field(
+        default=min(30_000, MAX_YIELD_MS),
+        description="Wait up to this many milliseconds for completion. Return sooner if ready.",
     )
 
 
@@ -79,8 +78,8 @@ async def wait_for_task(
         raise ToolTaskError("Waiting for a tool requires a user and session.")
     path = result_dir(user_id, session_id) / f"{args.task_id}.json"
     file = LockedFile(path)
-    wait_until = time.monotonic() + args.yield_time_seconds
-    delay = 0.01
+    wait_until = time.monotonic() + args.yield_time_ms / 1000
+    delay = 0.16
     while True:
         try:
             state = _STATE.validate_json(await file.read_bytes())
@@ -97,7 +96,7 @@ async def wait_for_task(
         if remaining <= 0:
             return state
         await asyncio.sleep(min(delay, remaining))
-        delay = min(delay * 2, 0.5)
+        delay = min(delay * 2, 1.0)
 
     if not state.succeeded:
         raise ToolTaskError(state.value)

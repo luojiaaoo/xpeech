@@ -18,11 +18,11 @@ from ....provider.schema import ToolCallRequest
 from ....utils.file_io import LockedFile, ensure_path_async
 from ....utils.helper import format_exception2llm
 from ..postprocess import PostProcessRequest, ToolExecutionResult, YieldRequest
-from ..wait_tool import RunningTask, StoredResult, YieldTime, result_dir, yield_default
+from ..wait_tool import MAX_YIELD_MS, RunningTask, StoredResult, YieldTimeMs, result_dir
 
-DEFAULT_YIELD_SECONDS = yield_default(10)
+DEFAULT_YIELD_MS = min(10_000, MAX_YIELD_MS)
 _YIELD_DESCRIPTION = (
-    f"Wait up to this many seconds (default {DEFAULT_YIELD_SECONDS}). Return a task_id if still running. "
+    f"Wait up to this many milliseconds (default {DEFAULT_YIELD_MS}). Return a task_id if still running. "
     "Retrieve the result with wait_tool in this session. Does not change the execution timeout."
 )
 
@@ -83,7 +83,7 @@ async def cancel_tool_calls(*tasks: asyncio.Task[ToolExecutionResult]) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def yield_after(seconds: int) -> None:
+def yield_after(milliseconds: int) -> None:
     """参数校验和确认通过后才开始计时。直接调用时等待原工具完成。"""
     first = _first_response.get()
     task = asyncio.current_task()
@@ -99,7 +99,7 @@ def yield_after(seconds: int) -> None:
         if not response.done() and not task.done():
             response.set_result(ToolExecutionResult(call, YieldRequest(task), True, loop.time() - start, started_at))
 
-    timer = loop.call_later(seconds, elapsed)
+    timer = loop.call_later(milliseconds / 1000, elapsed)
     task.add_done_callback(lambda _: timer.cancel())
 
 
@@ -146,4 +146,4 @@ async def save_background_task(
 
 
 def yield_tool_fields() -> dict:
-    return {"yield_time_seconds": (YieldTime, Field(default=DEFAULT_YIELD_SECONDS, description=_YIELD_DESCRIPTION))}
+    return {"yield_time_ms": (YieldTimeMs, Field(default=DEFAULT_YIELD_MS, description=_YIELD_DESCRIPTION))}
