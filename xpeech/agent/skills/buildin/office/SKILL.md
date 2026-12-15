@@ -1,6 +1,7 @@
 ---
 name: office
 description: 制作、编辑和检查 Word 文档、PowerPoint 演示文稿及 Excel 工作簿，支持 Office 格式转换、公式重算和 Office 或 PDF 页面预览。只需提取现有文件内容时可直接使用 read_doc_file。
+always: true
 license: MIT
 ---
 
