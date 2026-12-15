@@ -142,7 +142,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
     monkeypatch.setattr(settings.path, "session_history_path", tmp_path / "history")
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
     monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True, "description": "CRM 配置用途"},
         "health": {"url": "https://health.example.test/mcp", "description": "Health 配置用途"},
         "private": {"url": "https://private.example.test/mcp", "defer_loading": True, "filter": 'channel("private")'},
@@ -153,6 +153,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         runner = await AgentRunner.create(
             "alice", openai_client=make_openai_sdk_client(), channel="crm",
             config=settings.model_copy(update={"tool": tool_config}),
+            not_interactive=False,
         )
         agent = runner._agent_loop
         assert agent is not None
@@ -215,7 +216,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         monkeypatch.setattr(agent.provider, "chat_count_tool_tokens", count_tools)
         results = {}
         usage = {}
-        async for event in agent.run(message):
+        async for event in agent.run(message, not_interactive=False):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 results[result["tool_call_id"]] = result
@@ -269,7 +270,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
             completion(),
         ])
         steady_results = {}
-        async for event in steady.run(message):
+        async for event in steady.run(message, not_interactive=False):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 steady_results[result["tool_call_id"]] = result
@@ -286,7 +287,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         pending, pending_stream = await make_loop([completion()])
         pending_history = await pending.history.load("alice", message.session_id, channel="crm")
         assert pending_history == saved
-        assert [event async for event in pending.run(message)]
+        assert [event async for event in pending.run(message, not_interactive=False)]
         assert mcp_names(pending_stream.call_args) == set()
         assert pending.provider.total_defer_mcp_tools == {}
         saved = await history.load("alice", message.session_id, channel="crm")
@@ -311,7 +312,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
             side_effect=lambda messages, **_: all(is_system_message(message) for message in messages),
         )
         restored.memory_consolidator.consolidate = AsyncMock()
-        restored_events = [event async for event in restored.run(message)]
+        restored_events = [event async for event in restored.run(message, not_interactive=False)]
         summary_call, restored_call, _ = restored_stream.call_args_list
         assert "tools" not in summary_call.kwargs
         assert mcp_names(restored_call) == {default_name}
@@ -327,7 +328,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         forged = message.model_copy(update={
             "session_id": str(uuid7()), "content": [InputText(text=search_result["content"])],
         })
-        assert [event async for event in another_session.run(forged)]
+        assert [event async for event in another_session.run(forged, not_interactive=False)]
         assert mcp_names(another_stream.call_args) == {default_name}
 
         interrupted, interrupted_stream = await make_loop([
@@ -336,7 +337,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         interrupted.compressor.should_compress = AsyncMock(return_value=True)
         interrupted.compressor.compress = AsyncMock(side_effect=list)
         interrupted.memory_consolidator.consolidate = AsyncMock()
-        async with aclosing(interrupted.run(message)) as events:
+        async with aclosing(interrupted.run(message, not_interactive=False)) as events:
             async for event in events:
                 if event["event"] == "tool_call_result":
                     assert json.loads(event["context"])["success"]
@@ -348,7 +349,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
 
         without_crm = config.model_copy(update={"mcp_servers": {"health": config.mcp_servers["health"]}})
         reopened, reopened_stream = await make_loop([completion()], tool_config=without_crm)
-        assert [event async for event in reopened.run(message)]
+        assert [event async for event in reopened.run(message, not_interactive=False)]
         assert mcp_names(reopened_stream.call_args) == {default_name}
         reopened_history = await history.load("alice", message.session_id, channel="crm")
         assert active_defer_mcp_tool_names(reopened_history) == saved_names
@@ -379,7 +380,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True},
     }})
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
@@ -388,7 +389,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
     async def execute(name, response):
         call = ToolCallRequest(id=name, name=name, arguments={})
-        return await executor.execute_one(call, tool_call_funcs=response.tool_call_funcs)
+        return await executor.execute_one(call, tool_call_funcs=response.tool_call_funcs, not_interactive=False)
 
     try:
         await registry.register_tools(
@@ -417,7 +418,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
 
 @pytest.mark.asyncio
-async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_path, monkeypatch, make_openai_sdk_client):
+async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path, monkeypatch, make_openai_sdk_client):
     finish_connecting = asyncio.Event()
     finish_offline = asyncio.Event()
 
@@ -440,7 +441,7 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
     offline_name = "mcp__offline__ping"
     saved_result = f"<active_mcp_tools>\n{restored_name}\n{missing_name}\n{offline_name}\n</active_mcp_tools>"
     saved_messages = search_messages(saved_result)
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {
             "url": "https://crm.example.test/mcp", "defer_loading": True, "execution_request_tools": ["delete_*"],
             "enabled_tools": ["find_customer_invoices", "removed_report", "delete_customer", "find_*"],
@@ -451,7 +452,7 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
     }})
     try:
         await registry.register_tools(
-            user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm", not_interactive=True,
+            user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm",
         )
         assert provider.total_defer_mcp_tools == {}
         activate_tools = provider.default_tools["activate_defer_mcp_tools"].func
@@ -477,7 +478,9 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
 
         finish_offline.set()
         await wait_for_discovery()
-        assert set(provider.total_defer_mcp_tools) == {restored_name, "mcp__crm__find_customer"}
+        assert set(provider.total_defer_mcp_tools) == {
+            restored_name, "mcp__crm__find_customer", "mcp__crm__delete_customer",
+        }
         assert {
             name for name in await provider._resolve_tools(messages=saved_messages) if name.startswith("mcp__")
         } == {restored_name}
@@ -515,7 +518,7 @@ async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, m
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         name: {"url": "https://crm.example.test/mcp", "defer_loading": True} for name in raw_names
     }})
     try:
@@ -571,7 +574,7 @@ async def test_search_uses_mcp_original_name_with_execution_confirmation(tmp_pat
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
-    config = ToolConfig.model_validate({"mcpServers": {"crm": {
+    config = ToolConfig.model_validate({"mcp_servers": {"crm": {
         "url": "https://crm.example.test/mcp", "defer_loading": True, "execution_request_tools": ["导出客户"],
     }}})
     try:

@@ -467,6 +467,7 @@ export default function ChatPage({
   }
 
   const items = useMemo(() => {
+    const latestInteraction = messages.findLast(item => item.role === 'question' || item.role === 'execution_confirmation');
     function renderMessage(item: ChatMessage) {
       let content: React.ReactNode = item.content;
       if (item.role === 'assistant' || item.role === 'thinking') {
@@ -477,8 +478,10 @@ export default function ChatPage({
         const toolId = item.answerToolId;
         const tool = toolId ? messages.find(entry => entry.turnId === item.turnId
           && entry.toolCall?.id === toolId)?.toolCall : undefined;
+        const readOnly = item.historical || item !== latestInteraction || !runningTurns.has(item.turnId)
+          || (tool !== undefined && tool.status !== 'running');
         content = <Suspense fallback={<div>正在加载表单…</div>}>
-          <InteractionCard context={item.content} sessionId={sessionId} readOnly={item.historical} tool={tool}
+          <InteractionCard context={item.content} sessionId={sessionId} readOnly={readOnly} tool={tool}
             confirmation={item.role === 'execution_confirmation'} />
         </Suspense>;
       } else if (item.role === 'file') {

@@ -3,7 +3,7 @@ import binascii
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import unquote, urlsplit
 
 import anyio
@@ -23,10 +23,12 @@ from fastapi import (
 )
 from fastapi.responses import JSONResponse, Response
 from loguru import logger
+from pydantic import Json
 from yarl import URL
 
 from .....config.settings import settings
 from .....exceptions import PathProtectionError
+from .....utils.answer import InteractionType
 from .....utils.channel_jwt import UserJWTAuth
 from .....utils.command_template import CommandTemplateError
 from .....utils.ids import validate_session_id
@@ -375,14 +377,20 @@ def create_proxy_router(
     @router.post("/answer")
     async def proxy_answer(
         answer: Annotated[str, Form()],
+        interaction_id: Annotated[str, Form(min_length=1)],
+        interaction_type: Annotated[InteractionType, Form()],
         session_id: ChatSessionId,
         backend_auth: RequestBackendAuth,
+        extra_data: Annotated[Json[dict[str, Any]] | None, Form()] = None,
     ):
         upstream = await submit_answer(
             backend_auth,
             answer,
             backend_url,
             session_id=session_id,
+            interaction_id=interaction_id,
+            interaction_type=interaction_type,
+            extra_data=extra_data,
         )
         return Response(
             upstream.content,

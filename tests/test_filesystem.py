@@ -147,7 +147,7 @@ async def test_edit_file_ambiguous_match_reports_failure_unless_replace_all(tmp_
     result = await executor.execute_one(ToolCallRequest(
         id="edit", name="edit_file",
         arguments={"path": path.name, "old_text": "old", "new_text": "new", "replace_all": replace_all},
-    ), tool_call_funcs={"edit_file": edit}, channel="web_client")
+    ), tool_call_funcs={"edit_file": edit}, channel="web_client", not_interactive=False)
     assert result.succeeded is replace_all
     assert path.read_text() == ("new\nnew\n" if replace_all else "old\nold\n")
     if not replace_all:

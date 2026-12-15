@@ -4,6 +4,7 @@ session_history_path = "data/session/history"
 session_record_yaml_path = "data/session/record"
 workspace_base_path = "data/workspace_base"
 sandbox_home_path = "assets/sandbox-home"
+# 沙盒临时目录和后台工具结果按用户分别存放在 tmp/ 和 background-tool-results/ 下，Compose 默认不挂载此目录
 cache_path = "data/cache"
 log_path = "data/logs"
 

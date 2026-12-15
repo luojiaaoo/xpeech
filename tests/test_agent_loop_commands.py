@@ -105,7 +105,7 @@ async def test_context_commands_continue_with_trailing_prompt(
         files=[],
     )
 
-    events = [event async for event in agent_loop.run(message)]
+    events = [event async for event in agent_loop.run(message, not_interactive=False)]
 
     assert events[0]["event"] == "command"
     assert json.loads(events[0]["context"]) == {"type": "raw", "content": command_result}

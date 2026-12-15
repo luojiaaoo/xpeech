@@ -3,19 +3,23 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Annotated, Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, create_model
 
 from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
-from xpeech.agent.tools import mcp_client, registry
-from xpeech.agent.tools.execution_request import EXECUTION_REQUEST, ExecutionDecision
+from xpeech.agent.tools import mcp_client, registry, wrappers
+from xpeech.agent.tools.ask_user_question import ask_user_question
+from xpeech.agent.tools.file_message import build_file_message_tools
 from xpeech.agent.tools.helper import as_tool, get_tool_model_cls
+from xpeech.agent.tools.postprocess import ExecutionRequest, PostProcessRequest, SendFileRequest
 from xpeech.agent.tools.shell import ShellArgs
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -75,6 +79,213 @@ class FakeProvider:
 
 
 @pytest.mark.asyncio
+async def test_register_tool_combines_background_and_confirmation():
+    provider = FakeProvider()
+    tool = named_tool("lookup")
+    register_tool(provider, tool, background=True, requires_confirmation=ExecutionConfirmationParam())
+    wrapped = provider.function_tools["lookup"]
+    assert "每次调用都需要用户确认，非交互模式下不可用" in as_tool(wrapped)["function"]["description"]
+    model = get_tool_model_cls(wrapped).model_cls
+    assert set(model.model_fields) == {"yield_time_ms", "execution_description", "execution_title"}
+    args = model(execution_description="查询", yield_time_ms=1000)
+    call = ToolCallRequest(id="lookup-1", name="lookup", arguments=args.model_dump(exclude_unset=True))
+    request = await wrapped(args, tool_call=call)
+    assert isinstance(request, ExecutionRequest)
+    assert request.confirmation.arguments == {"yield_time_ms": 1000}
+    assert request.confirmation.tool_call_id == call.id
+    execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
+    assert set(execution_model.model_fields) == {"yield_time_ms"}
+    assert await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms)) == "lookup"
+
+
+def test_register_tool_defaults_to_direct_execution():
+    provider = FakeProvider()
+    tool = named_tool("lookup")
+    register_tool(provider, tool)
+    assert provider.function_tools["lookup"] is tool
+    assert "yield_time_ms" not in get_tool_model_cls(tool).model_cls.model_fields
+
+
+def test_register_tool_keeps_file_and_question_tools_in_foreground(tmp_path):
+    provider = FakeProvider()
+    for tool in (build_file_message_tools(tmp_path), ask_user_question):
+        with pytest.raises(ValueError, match=rf"{tool.__name__}.*background.*Request"):
+            register_tool(provider, tool, background=True)
+        assert tool.__name__ not in provider.registered
+        register_tool(provider, tool)
+        assert provider.function_tools[tool.__name__] is tool
+
+
+def test_register_tool_checks_background_return_before_confirmation_wrapper():
+    type Output = str | Annotated[SendFileRequest, "file"]
+
+    async def export() -> Output:
+        return "done"
+
+    async def action() -> PostProcessRequest:
+        return SendFileRequest(source="report.pdf")
+
+    provider = FakeProvider()
+    for tool in (export, action):
+        with pytest.raises(ValueError, match=rf"{tool.__name__}.*background.*Request"):
+            register_tool(provider, tool, background=True, requires_confirmation=ExecutionConfirmationParam())
+    assert not provider.registered
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"background": True},
+    {"requires_confirmation": ExecutionConfirmationParam()},
+    {"mcp_schema": {"function": {"name": "lookup"}}},
+])
+@pytest.mark.parametrize("field", [
+    Field(alias="queryText"),
+    Field(validation_alias="queryText"),
+    Field(serialization_alias="queryText"),
+])
+def test_register_tool_rejects_field_aliases(options, field):
+    class LookupArgs(BaseModel):
+        query: str = field
+
+    async def lookup(args: LookupArgs):
+        return args.query
+
+    provider = FakeProvider()
+    with pytest.raises(ValueError, match=r"lookup.*LookupArgs.query.*alias"):
+        register_tool(provider, lookup, **options)
+    assert not provider.registered
+
+
+def test_register_tool_rejects_nested_alias_generator():
+    class Filters(BaseModel):
+        model_config = ConfigDict(alias_generator=str.upper)
+        limit: int
+
+    class LookupArgs(BaseModel):
+        filters: list[Filters] | None = None
+
+    async def lookup(args: LookupArgs):
+        return "lookup"
+
+    with pytest.raises(ValueError, match="lookup.*Filters.*alias_generator"):
+        register_tool(FakeProvider(), lookup)
+
+
+def test_only_register_tool_rejects_nested_aliases(make_openai_sdk_client):
+    class Filters(BaseModel):
+        limit: int = Field(alias="count")
+
+    type FilterList = list[Filters]
+
+    class LookupArgs(BaseModel):
+        filters: FilterList
+
+    async def lookup(args: LookupArgs):
+        """Find matches."""
+        return "lookup"
+
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    schema = {"function": {"name": "lookup"}}
+    with pytest.raises(ValueError, match=r"lookup.*Filters.limit.*alias"):
+        register_tool(provider, lookup)
+    with pytest.raises(ValueError, match=r"lookup.*Filters.limit.*alias"):
+        register_tool(provider, lookup, mcp_schema=schema, defer_loading=True)
+    assert not provider.default_tools and not provider.total_defer_mcp_tools
+
+    provider.register_function_tool(wrappers.wrap_tool(lookup, background=True))
+    provider.register_mcp_tool(lookup, tool_json=schema, defer_loading=True)
+    assert "lookup" in provider.default_tools and "lookup" in provider.total_defer_mcp_tools
+
+
+@pytest.mark.parametrize("mcp", [False, True])
+def test_register_tool_validates_original_parameters_once(monkeypatch, make_openai_sdk_client, mcp):
+    async def lookup():
+        """Find matches."""
+        return "lookup"
+
+    lookup.mcp_original_name = "lookup"
+    validate = Mock(wraps=wrappers.validate_tool_parameters)
+    monkeypatch.setattr(wrappers, "validate_tool_parameters", validate)
+    provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
+    register_tool(
+        provider, lookup, background=not mcp, requires_confirmation=ExecutionConfirmationParam(),
+        mcp_schema={"function": {"name": "lookup"}} if mcp else None,
+    )
+    validate.assert_called_once_with(lookup)
+
+
+def test_register_tool_checks_recursive_models_for_aliases():
+    class Node(BaseModel):
+        children: list["Node"]
+        value: str = Field(validation_alias=AliasPath("nested", "value"))
+
+    class LookupArgs(BaseModel):
+        roots: dict[str, Node]
+
+    async def lookup(args: LookupArgs):
+        return "lookup"
+
+    with pytest.raises(ValueError, match=r"lookup.*Node.value.*validation_alias"):
+        register_tool(FakeProvider(), lookup, background=True)
+
+
+@pytest.mark.parametrize("alias", [
+    "yield_time_ms", AliasChoices("duration", AliasPath("yield_time_ms", "value")),
+])
+def test_wrapper_rejects_injected_parameter_alias(alias):
+    class LookupArgs(BaseModel):
+        duration: int = Field(validation_alias=alias)
+
+    async def lookup(args: LookupArgs):
+        return str(args.duration)
+
+    with pytest.raises(ValueError, match="lookup.*yield_time_ms"):
+        register_tool(FakeProvider(), lookup, background=True)
+
+
+@pytest.mark.parametrize("parameter", [
+    "yield_time_ms", "execution_description", "execution_title", "request_user_confirmation",
+])
+def test_register_tool_rejects_injected_parameter_collision(parameter):
+    model = create_model("LookupArgs", **{parameter: (str, ...)})
+
+    async def lookup(args: model):
+        return "lookup"
+
+    with pytest.raises(ValueError, match=f"lookup.*{parameter}"):
+        register_tool(FakeProvider(), lookup, background=True, requires_confirmation=ExecutionConfirmationParam(prompt="检查操作"))
+
+
+@pytest.mark.parametrize("parameter", ["execution_description", "execution_title", "request_user_confirmation"])
+def test_mcp_rejects_confirmation_parameter_collision(parameter):
+    tool = named_tool("mcp__demo__lookup")
+    tool.mcp_original_name = "lookup"
+    parameters = {"type": "object", "properties": {parameter: {"type": "string"}}}
+    schema = {"function": {"name": tool.__name__, "parameters": parameters}}
+    with pytest.raises(ValueError, match=f"{tool.__name__}.*{parameter}"):
+        register_tool(FakeProvider(), tool, mcp_schema=schema, requires_confirmation=ExecutionConfirmationParam(prompt="检查操作"))
+    assert parameters == {"type": "object", "properties": {parameter: {"type": "string"}}}
+
+
+def test_register_tool_preserves_mcp_business_wait_parameter():
+    provider = FakeProvider()
+    tool = named_tool("mcp__demo__lookup")
+    tool.mcp_original_name = "lookup"
+    parameters = {"type": "object", "properties": {"yield_time_ms": {"type": "string"}}}
+    schema = {"function": {"name": tool.__name__, "parameters": parameters}}
+    register_tool(
+        provider, tool, mcp_schema=schema, requires_confirmation=ExecutionConfirmationParam(),
+    )
+    [(registered, wrapped)] = provider.mcp_tools
+    assert wrapped.mcp_original_name == "lookup"
+    assert wrapped.execution_function is tool
+    fields = registered["function"]["parameters"]["properties"]
+    assert fields["yield_time_ms"] == {"type": "string"}
+    assert "execution_description" in fields
+    assert "execution_description" not in parameters["properties"]
+
+
+@pytest.mark.asyncio
 async def test_read_skill_loads_available_instructions_through_the_tool_executor(tmp_path, monkeypatch):
     builtin_root = tmp_path / "builtin"
     workspace = tmp_path / "workspace"
@@ -98,7 +309,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     provider = FakeProvider()
     config = ToolConfig(max_result_chars=1000)
     await registry.register_tools(
-        user_id="alice", channel="web_client", not_interactive=True,
+        user_id="alice", channel="web_client",
         provider=provider, workspace=workspace, config=config,
     )
     executor = ToolExecutor(
@@ -113,6 +324,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
             ToolCallRequest(id="skill", name="read_skill", arguments=arguments),
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            not_interactive=False,
         )
 
     result = await read_skill(name="custom")
@@ -121,6 +333,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     assert result.value == f"Base directory for this skill: {custom_dir}\n\n{long_body}\n"
     assert not (workspace / "tool-results").exists()
 
+    assert (await read_skill(name="ask-user-question")).succeeded
     parent = await read_skill(name="parent")
     assert parent.succeeded
     parent_dir = workspace / "skills" / "parent-folder"
@@ -132,20 +345,20 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     ):
         reference = await executor.execute_one(ToolCallRequest(
             id="reference", name="read_file", arguments={"path": str(path)},
-        ), tool_call_funcs=provider.function_tools, channel="web_client")
+        ), tool_call_funcs=provider.function_tools, channel="web_client", not_interactive=False)
         assert reference.succeeded
         assert instructions in reference.value
 
     write = await executor.execute_one(ToolCallRequest(
         id="write-reference", name="write_file",
         arguments={"path": str(parent_dir / "child-folder" / "SKILL.md"), "content": "changed"},
-    ), tool_call_funcs=provider.function_tools, channel="web_client")
+    ), tool_call_funcs=provider.function_tools, channel="web_client", not_interactive=False)
     assert not write.succeeded
     assert "Built-in skills are read-only" in write.value
 
     for name in (
         "workspace-folder", "child", "child-folder", "workspace-reference", "private", "private-child", "hidden-by-parent",
-        "ask-user-question", "../private",
+        "../private",
     ):
         assert not (await read_skill(name=name)).succeeded
 
@@ -317,7 +530,6 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         provider=provider,
         workspace=tmp_path,
         config=ToolConfig(),
-        not_interactive=not_interactive,
     )
     command = {"allow": "pwd", "ask": "rm -rf ./build", "deny": "init 6"}[decision]
     [result] = [
@@ -330,6 +542,8 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
                     id="1", name="shell", arguments={"command": command, "execution_description": "测试检查"}
                 )
             ], tool_call_funcs=provider.function_tools, channel="web_client",
+            not_interactive=not_interactive,
+            allow_background=False,
         )
     ]
     process.communicate.assert_awaited_once_with(command.encode())
@@ -346,7 +560,7 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         elif not_interactive:
             assert not result.succeeded and "拒绝执行" in result.value
         else:
-            assert result.succeeded and result.value == EXECUTION_REQUEST
+            assert result.succeeded and isinstance(result.value, ExecutionRequest)
 
 
 @pytest.mark.asyncio
@@ -371,7 +585,6 @@ async def test_registers_supported_default_and_mcp_tools(
         monkeypatch.setattr(registry, name, named_tool(name))
     monkeypatch.setattr(registry, "build_browser_preview_tool", lambda **_kwargs: named_tool("browser_preview"))
     monkeypatch.setattr(registry, "build_file_message_tools", lambda **_kwargs: named_tool("send_file"))
-    monkeypatch.setattr(registry, "ask_user_question", named_tool("ask_user_question"))
 
     registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     registration_calls = []
@@ -395,14 +608,13 @@ async def test_registers_supported_default_and_mcp_tools(
 
     monkeypatch.setattr(registration, "_get_tool_bindings", collect_tools)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp_servers": {"demo": {"command": "demo"}}})
 
     await registry.register_tools(
         user_id="session-1",
         provider=provider,
         workspace=tmp_path,
         config=config,
-        not_interactive=not_interactive,
         channel=channel,
     )
     await registration.start_tool_discovery()
@@ -424,37 +636,45 @@ async def test_registers_supported_default_and_mcp_tools(
         "read_doc_file",
         "send_file",
         "sleep",
+        "wait_tool",
         "fragment",
         "ask_user_question",
         "list_sessions",
         "read_session",
         "query_unloaded_mcp_servers",
     ]
-    if channel == "feishu" and not not_interactive:
+    if channel == "feishu":
         expected_tools[-1:-1] = [
             "feishu_schedule_cron", "feishu_schedule_once", "feishu_schedule_list", "feishu_schedule_cancel",
         ]
-    if not_interactive:
-        interactive_names = {
-            "ask_user_question",
-            "feishu_schedule_cron",
-            "feishu_schedule_once",
-            "feishu_schedule_list",
-            "feishu_schedule_cancel",
-        }
-        expected_tools = [name for name in expected_tools if name not in interactive_names]
     assert provider.registered == expected_tools + [tool.__name__ for _, tool in mcp_tools]
-    assert "execution_description" in get_tool_model_cls(provider.function_tools["shell"]).model_cls.model_fields
-    for name in ("baidu_search", "bing_search"):
-        assert "execution_description" not in get_tool_model_cls(provider.function_tools[name]).model_cls.model_fields
+    question = as_tool(provider.function_tools["ask_user_question"])["function"]
+    shell = as_tool(provider.function_tools["shell"])["function"]
+    assert "非交互模式下不可用" in question["description"]
+    assert "非交互模式下只能执行无需用户确认的操作" in shell["description"]
+    shell_fields = get_tool_model_cls(provider.function_tools["shell"]).model_cls.model_fields
+    assert {"execution_description", "yield_time_ms"} <= set(shell_fields)
+    assert set(as_tool(provider.function_tools["wait_tool"])["function"]["parameters"]["properties"]) == {
+        "task_id", "yield_time_ms",
+    }
+    for name in ("web_fetch", "read_doc_file"):
+        fields = get_tool_model_cls(provider.function_tools[name]).model_cls.model_fields
+        assert "execution_description" not in fields
+        assert "yield_time_ms" not in fields
+    for name in ("baidu_search", "bing_search", "arxiv_search", "arxiv_download"):
+        fields = get_tool_model_cls(provider.function_tools[name]).model_cls.model_fields
+        assert "execution_description" not in fields
+        assert "yield_time_ms" in fields
     [result] = [
         result
         async for result in ToolExecutor(
             workspace=tmp_path, max_result_chars=10_000
         ).execute(
             [ToolCallRequest(id="shell-1", name="shell", arguments={"execution_description": "测试"})],
+            not_interactive=not_interactive,
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            allow_background=False,
         )
     ]
     if not_interactive:
@@ -462,14 +682,13 @@ async def test_registers_supported_default_and_mcp_tools(
         assert "拒绝执行" in result.value
     else:
         assert result.succeeded
-        assert result.value == EXECUTION_REQUEST
+        assert isinstance(result.value, ExecutionRequest)
     assert provider.mcp_tools == mcp_tools
     [(registration_args, registration_kwargs)] = registration_calls
     assert registration_args == ("session-1", "demo", config.mcp_servers["demo"])
     assert registration_kwargs["workspace"] == tmp_path
     loader = registration_kwargs["skills_loader"]
     assert loader.workspace_skills == tmp_path / "skills"
-    assert loader.not_interactive is not_interactive
 
 
 @pytest.mark.asyncio
@@ -493,6 +712,7 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
         ToolCallRequest(id="fragment-1", name="fragment", arguments={"text": "这段文本不会被回显"}),
         tool_call_funcs=provider.function_tools,
         channel="web_client",
+        not_interactive=False,
     )
     assert result.succeeded
     assert result.value == ""
@@ -523,7 +743,9 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
             return SimpleNamespace(
                 tools=[
                     {"name": "echo", "description": "Echo text", "inputSchema": echo_schema},
-                    {"name": "ping", "inputSchema": {"type": "object", "properties": {}}},
+                    {"name": "ping", "inputSchema": {
+                        "type": "object", "properties": {"yield_time_ms": {"type": "string"}},
+                    }},
                     {"name": "disabled"},
                 ]
             )
@@ -543,7 +765,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
     )
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "alpha": {"command": "demo", "enabled_tools": ["echo", "ping"]},
                 "beta": {"command": "demo", "enabled_tools": ["echo"]},
             }
@@ -565,8 +787,8 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
 
         mcp_tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp__")}
         assert set(mcp_tools) == {"mcp__alpha__echo", "mcp__alpha__ping", "mcp__beta__echo"}
-        assert mcp_tools["mcp__alpha__echo"].tool_json["function"]["parameters"] == echo_schema
-        assert mcp_tools["mcp__beta__echo"].tool_json["function"]["parameters"] == echo_schema
+        for name in ("mcp__alpha__echo", "mcp__beta__echo"):
+            assert mcp_tools[name].tool_json["function"]["parameters"] == echo_schema
         results = [
             result
             async for result in ToolExecutor(
@@ -574,10 +796,13 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
                 max_result_chars=10_000,
             ).execute(
                 [
-                    ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={"text": "hello", "extra": 1}),
-                    ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={}),
+                    ToolCallRequest(id="1", name="mcp__alpha__echo", arguments={
+                        "text": "hello", "extra": 1,
+                    }),
+                    ToolCallRequest(id="2", name="mcp__alpha__ping", arguments={"yield_time_ms": "remote"}),
                     ToolCallRequest(id="3", name="mcp__beta__echo", arguments={"text": "world", "style": None}),
                 ], tool_call_funcs={name: tool.func for name, tool in mcp_tools.items()}, channel="web_client",
+                not_interactive=False, allow_background=False,
             )
         ]
 
@@ -589,7 +814,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
         }
         assert sorted(calls) == [
             ("alpha", "echo", {"text": "hello", "extra": 1}),
-            ("alpha", "ping", {}),
+            ("alpha", "ping", {"yield_time_ms": "remote"}),
             ("beta", "echo", {"text": "world", "style": None}),
         ]
     finally:
@@ -661,7 +886,7 @@ async def test_mcp_confirmation_selection_at_registration(
     )
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "demo": {
                     "command": "demo",
                     "enabled_tools": ["e*", "p?ng", "update.record-*"],
@@ -677,17 +902,18 @@ async def test_mcp_confirmation_selection_at_registration(
             provider=provider,
             workspace=tmp_path,
             config=config,
-            not_interactive=not_interactive,
         )
         [registration] = pooled_mcp_registrations()
         bindings = await registration.start_tool_discovery()
         tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp__")}
-        registered_names = enabled_names - expected_confirmation if not_interactive else enabled_names
-        assert set(tools) == {mcp_client._mcp_tool_name("demo", name) for name in registered_names}
-        for name in sorted(registered_names):
+        assert set(tools) == {mcp_client._mcp_tool_name("demo", name) for name in enabled_names}
+        for name in sorted(enabled_names):
             tool_name = mcp_client._mcp_tool_name("demo", name)
             needs_confirmation = name in expected_confirmation
+            description = tools[tool_name].tool_json["function"]["description"]
+            assert ("非交互模式下不可用" in description) is needs_confirmation
             parameters = tools[tool_name].tool_json["function"]["parameters"]
+            assert "yield_time_ms" not in parameters["properties"]
             assert ("execution_description" in parameters["properties"]) is needs_confirmation
             arguments = {"execution_description": f"调用 {name}"} if needs_confirmation else {}
             previous_calls = len(calls)
@@ -698,8 +924,10 @@ async def test_mcp_confirmation_selection_at_registration(
                     max_result_chars=10_000,
                 ).execute(
                     [ToolCallRequest(id="1", name=tool_name, arguments=arguments)],
+                    not_interactive=not_interactive,
                     tool_call_funcs={tool_name: tools[tool_name].func},
                     channel="web_client",
+                    allow_background=False,
                 )
             ]
             if needs_confirmation:
@@ -708,7 +936,7 @@ async def test_mcp_confirmation_selection_at_registration(
                     assert "拒绝执行" in result.value
                 else:
                     assert result.succeeded
-                    assert result.value == EXECUTION_REQUEST
+                    assert isinstance(result.value, ExecutionRequest)
                 assert len(calls) == previous_calls
                 assert "execution_description" in parameters["required"]
             else:
@@ -754,25 +982,25 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
         if prompt_source == "config":
             get_registration = AsyncMock(return_value=registration)
             monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
-            config = ToolConfig.model_validate({"mcpServers": {"demo": {
+            config = ToolConfig.model_validate({"mcp_servers": {"demo": {
                 "command": "demo", "execution_request_tools": ["e*"],
                 "execution_request_tool_prompts": {"e?ho": prompt},
             }}})
             await registry.register_tools(
                 channel="web_client",
                 user_id="prompt-test", provider=provider, workspace=tmp_path, config=config,
-                not_interactive=not_interactive,
             )
             await registration._discovery_task
         else:
             mcp_client.register_mcp_bindings(
                 task, registration=registration, provider=provider, execution_request_tools=["echo"],
                 execution_request_tool_prompts={"e*": prompt},
-                not_interactive=not_interactive,
             )
         [(schema, tool)] = provider.mcp_tools
+        assert tool.execution_function is binding.func
         assert binding.schema == original_schema
         assert prompt in schema["function"]["description"]
+        assert "非交互模式下只能执行无需用户确认的操作" in schema["function"]["description"]
         parameters = schema["function"]["parameters"]
         assert parameters["properties"]["request_user_confirmation"]["default"] is False
         assert parameters["properties"]["request_user_confirmation"]["type"] == "boolean"
@@ -785,6 +1013,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
             workspace=tmp_path, max_result_chars=10_000
         ).execute_one(
             ToolCallRequest(id="prompt", name=tool.__name__, arguments=arguments),
+            not_interactive=not_interactive,
             tool_call_funcs={tool.__name__: tool},
             channel="web_client",
         )
@@ -793,7 +1022,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
             if not_interactive:
                 assert not result.succeeded and "拒绝执行" in result.value
             else:
-                assert result.succeeded and result.value == EXECUTION_REQUEST
+                assert result.succeeded and isinstance(result.value, ExecutionRequest)
         else:
             assert result.succeeded and result.value == "echo result"
             session.call_tool.assert_awaited_once_with("echo", arguments={"text": "hello", "extra": 1})
@@ -803,7 +1032,6 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("mcp_sandbox_context")
-@pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize(("prompts", "expected_prompts"), [
     ({}, {}),
     ({"echo": "第一条"}, {"echo": "第一条"}),
@@ -817,7 +1045,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
     ({"disabled": "第一条", "plain": "第二条"}, {}),
 ])
 async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
-    tmp_path, monkeypatch, not_interactive, prompts, expected_prompts,
+    tmp_path, monkeypatch, prompts, expected_prompts,
 ):
     session = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=[
         {"name": name, "description": name, "inputSchema": {"type": "object", "properties": {}}}
@@ -829,7 +1057,7 @@ async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {
+    config = ToolConfig.model_validate({"mcp_servers": {"demo": {
         "command": "demo", "enabled_tools": ["echo", "ping", "plain"],
         "execution_request_tools": ["e*", "p?ng"],
         "execution_request_tool_prompts": prompts,
@@ -838,13 +1066,12 @@ async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
         await registry.register_tools(
             channel="web_client",
             user_id="prompt-selection", provider=provider, workspace=tmp_path, config=config,
-            not_interactive=not_interactive,
         )
         await asyncio.gather(*(
             registration.start_tool_discovery() for registration in pooled_mcp_registrations()
         ))
         tools = {tool.__name__: (schema, tool) for schema, tool in provider.mcp_tools}
-        expected_names = {"plain", *expected_prompts} if not_interactive else {"echo", "ping", "plain"}
+        expected_names = {"echo", "ping", "plain"}
         assert set(tools) == {f"mcp__demo__{name}" for name in expected_names}
         for name in expected_names:
             schema, tool = tools[f"mcp__demo__{name}"]
@@ -884,7 +1111,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "slow": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询客户订单"},
         "fast": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询商品信息"},
         "private": {"url": "https://example.test/mcp", "filter": 'channel("private")', "description": "查询内部薪资"},
@@ -907,6 +1134,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             [ToolCallRequest(id="status", name="query_unloaded_mcp_servers", arguments={})],
             tool_call_funcs=providers[0].function_tools,
             channel="web_client",
+            not_interactive=False, allow_background=False,
         )]
         assert result.succeeded
         connecting_status = "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
@@ -978,7 +1206,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
                 registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp_servers": {"demo": {"command": "demo"}}})
     try:
         first = FakeProvider()
         await registry.register_tools(channel="web_client", user_id="retry-test", provider=first, workspace=tmp_path, config=config)
@@ -1048,7 +1276,7 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
             chats_scheduled_mid_registration.append(asyncio.create_task(provider.chat(messages=[])))
 
     monkeypatch.setattr(provider, "register_mcp_tool", register_and_schedule_chat)
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "demo": {"url": "https://example.test/mcp", "description": "查询模型评测、对比模型能力和成本"},
     }})
     try:
@@ -1087,6 +1315,7 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
         result = await executor.execute_one(
             ToolCallRequest(id="late", name="mcp__demo__echo", arguments={}),
             tool_call_funcs=first.tool_call_funcs,
+            not_interactive=False,
         )
         assert not result.succeeded
         assert "Tool is not registered for this request" in result.value

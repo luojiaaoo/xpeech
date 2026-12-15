@@ -1,11 +1,13 @@
 """提问表单、执行确认提示及等待回答的时限。"""
 
 from math import ceil
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..provider.schema import ToolCallRequest
+
+type InteractionType = Literal["question", "execution_confirmation"]
 
 USER_TIMEOUT = 5 * 60
 EXECUTION_DESCRIPTION = "execution_description"
@@ -36,7 +38,7 @@ class ChoiceQuestion(_StrictModel):
     header: str = Field(min_length=1, max_length=12, description="概括题干的简短标签，最多 12 个字符。")
     options: list[QuestionOption] = Field(min_length=2, max_length=4, description="供用户选择的 2 到 4 个选项。")
     multi_select: bool = Field(
-        default=False, alias="multiSelect", description="允许同时选择多个选项时设为 true，默认单选。",
+        default=False, description="允许同时选择多个选项时设为 true，默认单选。",
     )
 
     @field_validator("options")
@@ -62,9 +64,15 @@ class ExecutionConfirmation(_StrictModel):
     timeout_seconds: int = Field(gt=0)
 
 
-def build_execution_confirmation(
-    tool_call: ToolCallRequest, *, timeout_seconds: float = USER_TIMEOUT,
-) -> ExecutionConfirmation:
+class QuestionContext(QuestionForm):
+    interaction_id: str = Field(min_length=1)
+
+
+class ExecutionConfirmationContext(ExecutionConfirmation):
+    interaction_id: str = Field(min_length=1)
+
+
+def build_execution_confirmation(tool_call: ToolCallRequest) -> ExecutionConfirmation:
     """从工具调用提取确认文案和原工具参数。"""
     arguments = tool_call.arguments
     return ExecutionConfirmation(
@@ -73,5 +81,5 @@ def build_execution_confirmation(
         tool_call_id=tool_call.id,
         tool_name=tool_call.name,
         arguments={key: value for key, value in arguments.items() if key not in EXECUTION_PARAMETERS},
-        timeout_seconds=ceil(timeout_seconds),
+        timeout_seconds=ceil(USER_TIMEOUT),
     )

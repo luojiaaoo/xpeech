@@ -116,6 +116,7 @@ async def test_mcp_failures_reach_executor_as_failed_results(tmp_path, monkeypat
             ToolCallRequest(id="mcp-error", name="call_mcp", arguments={}),
             tool_call_funcs={"call_mcp": call_mcp},
             channel="web_client",
+            not_interactive=False,
         )
         assert result.succeeded is False
         assert result.call.id == "mcp-error"
@@ -394,7 +395,7 @@ def test_rejects_nonstandard_transport_names(tmp_path, transport: str):
 def test_tls_verification_can_be_disabled_from_config(tmp_path):
     settings = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp_servers": {
                 "test": {
                     "description": "查询客户资料和订单",
                     "url": "https://example.test/mcp",
@@ -429,7 +430,7 @@ def test_user_scoped_is_loaded_from_config(tmp_path):
 
 def test_stdio_env_is_loaded_from_server_config(tmp_path):
     config = ToolConfig.model_validate({
-        "mcpServers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
+        "mcp_servers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
     })
 
     registration = mcp_client.create_mcp_registration_from_config(
@@ -1099,7 +1100,6 @@ async def test_connection_scope_and_cleanup(tmp_path, options, user_scoped):
     {"user_id": "alice"},
     {"channel": "crm"},
     {"user_organization": "company/engineering"},
-    {"not_interactive": True},
 ])
 async def test_stdio_cache_separates_skill_visibility(tmp_path, stdio, access, monkeypatch):
     await mcp_client.close_all_mcp_connections()

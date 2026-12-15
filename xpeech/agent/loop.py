@@ -1,10 +1,6 @@
-import asyncio
-import json
 import time
+from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from copy import deepcopy
-from dataclasses import dataclass
-from datetime import datetime
 from itertools import count
 from pathlib import Path
 from typing import Any, ClassVar
@@ -16,12 +12,11 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils.answer import USER_TIMEOUT, build_execution_confirmation
 from ..utils.database import get_async_database_engine
 from ..utils.helper import token_counter
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
-from .helper import strip_internal_message_metadata
+from .helper import append_turn_message, strip_internal_message_metadata
 from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
 from .model_anomaly import ModelAnomalyGuard
@@ -37,32 +32,9 @@ from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
+from .tool_batch import PendingAnswer, ToolCallBatch
 from .tool_executor import ToolExecutor
-from .tools.interactions import (
-    ExecutionRequest,
-    InteractionRequest,
-    QuestionRequest,
-    SendFileRequest,
-)
-
-
-def _append_turn_message(
-    messages_yaml: list[dict[str, Any]],
-    turn_messages: list[dict[str, Any]] | None,
-    message: dict[str, Any],
-) -> None:
-    """同步追加上下文和本轮独立归档，归档不受后续上下文压缩影响。"""
-    messages_yaml.append(message)
-    if turn_messages is not None:
-        turn_messages.append(deepcopy(message))
-
-
-@dataclass
-class PendingAnswer:
-    """保存等待用户回应时使用的事件和答复。"""
-
-    event: asyncio.Event
-    answer: str = ""
+from .tool_messages import ToolMessages
 
 
 class AgentLoop:
@@ -114,7 +86,7 @@ class AgentLoop:
     async def tool_call(
         self,
         response: LLMResponse,
-        messages_yaml: list,
+        messages_yaml: list[dict[str, Any]],
         loop_count: int,
         user_id: str,
         session_id: str,
@@ -122,224 +94,37 @@ class AgentLoop:
         channel: str,
         session_metadata: dict[str, str] | None = None,
         turn_messages: list[dict[str, Any]] | None = None,
-    ):
-        """执行模型发起的工具调用，并逐步产生工具相关事件。"""
-        logger.info(
-            "Processing tool calls loop_count={} count={}",
-            loop_count,
-            len(response.tool_calls),
-        )
+        *,
+        not_interactive: bool,
+    ) -> AsyncGenerator[dict[str, str], None]:
+        """记录本批调用，按完成顺序推送交互事件和工具结果。"""
+        calls = response.tool_calls
+        logger.info("Processing tool calls loop_count={} count={}", loop_count, len(calls))
+        # 初始化 messages_yaml / turn_messages
+        messages = ToolMessages(messages_yaml, turn_messages)
+        # tools 调用事件
+        yield messages.start(response.content, calls)
 
-        # 还原工具调用格式
-        tool_call_dicts = [
-            {
-                "id": tc.id,
-                "type": "function",
-                "function": {"name": tc.name, "arguments": json.dumps(tc.arguments)},
-            }
-            for tc in response.tool_calls
-        ]
-
-        # 创建助手消息
-        msg: dict[str, Any] = {"role": "assistant", "content": response.content or ""}
-        if tool_call_dicts:
-            msg["tool_calls"] = tool_call_dicts
-        _append_turn_message(messages_yaml, turn_messages, msg)
-
-        # 先记录，再输出；暂停在 yield 时，finally 仍能保存这条消息。
-        yield {
-            "event": "tool_call",
-            "context": json.dumps([
-                {"tool_call_id": i.id, "name": i.name, "arguments": i.arguments}
-                for i in response.tool_calls
-            ]),
-        }
-
-        # 执行工具调用
-        with_metas = []
-
-        def prepend_text(content: Any, text: str) -> Any:
-            if isinstance(content, str):
-                return f"{text}\n\n{content}"
-            if isinstance(content, list):
-                return [{"type": "text", "text": text}, *content]
-            return content
-
-        def append_tool_result_messages_yaml(
-            tool_call: ToolCallRequest, result_: Any, *, started_at: datetime,
-            duration_seconds: float,
-        ):
-            """将一次工具调用结果转换为对话历史消息。"""
-            timing = f"【工具调用】发起时间：{started_at:%H:%M:%S}；耗时：{duration_seconds:.2f} 秒"
-            result_ = prepend_text(result_, timing)
-            # 创建工具调用结果消息
-            if isinstance(result_, str):
-                _append_turn_message(
-                    messages_yaml, turn_messages,
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": result_,
-                    }
-                )
-            elif isinstance(result_, list):
-                # 把带_meta属性的字典过滤出来
-                others = []
-                for i in result_:
-                    if isinstance(i, dict) and "_meta" in i:
-                        # 提取_meta属性，组装成消息
-                        _meta = i.pop("_meta")
-                        with_metas.extend([{"type": "text", "text": _meta}, i])
-                    else:
-                        others.append(i)
-                _append_turn_message(
-                    messages_yaml, turn_messages,
-                    {
-                        "role": "tool",
-                        "tool_call_id": tool_call.id,
-                        "content": others,
-                    }
-                )
-
-        async with aclosing(self.tool_executor.execute(
-            response.tool_calls,
+        batch = ToolCallBatch(
+            executor=self.tool_executor,
             tool_call_funcs=response.tool_call_funcs,
+            pending_answers=self.PENDING_ANSWERS,
             loop_count=loop_count,
-            session_metadata=session_metadata,
             user_id=user_id,
+            session_id=session_id,
             sender_name=sender_name,
             channel=channel,
-            session_id=session_id,
-        )) as executions:
-            async for execution in executions:
-                tool_call = execution.call
-                result = execution.value
-                success = execution.succeeded
-                duration_seconds = execution.duration_seconds
-
-                if isinstance(execution.value, InteractionRequest) and success:
-                    if isinstance(execution.value, ExecutionRequest):
-                        execution_function = response.tool_call_funcs[tool_call.name].execution_function
-                        confirmation = build_execution_confirmation(tool_call, timeout_seconds=USER_TIMEOUT)
-                        # 等待用户确认本次执行。
-                        logger.info("Waiting for execution confirmation, timeout={:.0f}s", USER_TIMEOUT)
-                        session_key = (user_id, session_id)
-                        pending_answer = PendingAnswer(event=asyncio.Event())
-                        self.PENDING_ANSWERS[session_key] = pending_answer
-                        answer_wait_started_at = time.perf_counter()
-                        timed_out = False
-                        try:
-                            yield {
-                                "event": "execution_confirmation",
-                                "context": confirmation.model_dump_json(),
-                            }
-                            await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
-                            logger.info("User submitted execution confirmation decision {}", pending_answer.answer)
-                        except TimeoutError:
-                            timed_out = True
-                            logger.warning("Execution confirmation timed out")
-                        finally:
-                            self.PENDING_ANSWERS.pop(session_key, None)
-                        # 覆盖方法调用的时间，遵守实际用户回答耗时
-                        duration_seconds = time.perf_counter() - answer_wait_started_at
-                        decision = pending_answer.answer
-                        user_confirmed = not timed_out and decision == "confirm"
-                        if user_confirmed:
-                            execution_result = await self.tool_executor.execute_function(
-                                tool_call,
-                                execution_function,
-                                confirmation.arguments,
-                                loop_count=loop_count,
-                                session_metadata=session_metadata,
-                                user_id=user_id,
-                                sender_name=sender_name,
-                                channel=channel,
-                                session_id=session_id,
-                            )
-                            result = execution_result.value
-                            duration_seconds += execution_result.duration_seconds
-                            success = execution_result.succeeded
-                            notice = "【用户确认后执行】用户已同意本次操作，工具随后才开始执行。以下为实际结果："
-                            result = prepend_text(result, notice)
-                        elif timed_out:
-                            success = False
-                            result = "用户确认超时，工具未执行。"
-                        elif decision == "cancel":
-                            success = False
-                            result = "用户取消执行，工具未执行。"
-                        else:
-                            success = False
-                            result = "执行确认回复格式异常，工具未执行。"
-
-                        append_tool_result_messages_yaml(
-                            tool_call, result, started_at=execution.started_at,
-                            duration_seconds=duration_seconds,
-                        )
-                        tool_result_content = result
-                    elif isinstance(execution.value, SendFileRequest):
-                        # 发送文件
-                        logger.info("Sending file {}", execution.value.source)
-                        tool_result_content = f"文件已发送：{execution.value.source}"
-                        append_tool_result_messages_yaml(
-                            tool_call, tool_result_content, started_at=execution.started_at,
-                            duration_seconds=duration_seconds,
-                        )
-                        yield {"event": "send_file", "context": execution.value.source}
-                    elif isinstance(execution.value, QuestionRequest):
-                        # 等待用户输入
-                        logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
-                        session_key = (user_id, session_id)
-                        pending_answer = PendingAnswer(
-                            event=asyncio.Event(),
-                            answer="User timeout answering the question",
-                        )
-                        self.PENDING_ANSWERS[session_key] = pending_answer
-                        answer_wait_started_at = time.perf_counter()
-                        try:
-                            yield {"event": "question", "context": execution.value.question.model_dump_json(by_alias=True)}
-                            await asyncio.wait_for(pending_answer.event.wait(), timeout=USER_TIMEOUT)
-                            logger.info("User answered the question {}", pending_answer.answer)
-                        except TimeoutError:
-                            success = False
-                            logger.warning("User timeout answering the question")
-                        finally:
-                            self.PENDING_ANSWERS.pop(session_key, None)
-                        # 覆盖方法调用的时间，遵守实际用户回答耗时
-                        duration_seconds = time.perf_counter() - answer_wait_started_at
-                        tool_result_content = pending_answer.answer
-                        append_tool_result_messages_yaml(
-                            tool_call, tool_result_content, started_at=execution.started_at,
-                            duration_seconds=duration_seconds,
-                        )
-                    else:
-                        raise TypeError(
-                            f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call.name})"
-                        )
+            session_metadata=session_metadata,
+            not_interactive=not_interactive,
+        )
+        async with aclosing(batch.stream(calls)) as items:
+            async for item in items:
+                if isinstance(item, dict):
+                    yield item
                 else:
-                    append_tool_result_messages_yaml(
-                        tool_call, result, started_at=execution.started_at,
-                        duration_seconds=duration_seconds,
-                    )
-                    tool_result_content = result
-
-                tool_call_result = {
-                    "tool_call_id": tool_call.id,
-                    "name": tool_call.name,
-                    "result": tool_result_content,
-                    "duration_seconds": duration_seconds,
-                    "success": success,
-                }
-                yield {"event": "tool_call_result", "context": json.dumps(tool_call_result)}
-
-        # 如果包含_meta属性，则把这类消息转成user消息
-        if with_metas:
-            _append_turn_message(
-                messages_yaml, turn_messages,
-                {
-                    "role": "user",
-                    "content": with_metas,
-                }
-            )
+                    for event in messages.result(item):
+                        yield event
+        messages.finish()
 
     # ----------------- agent loop run -----------------
 
@@ -347,7 +132,7 @@ class AgentLoop:
         self,
         message: InboundMessage,
         *,
-        not_interactive: bool = False,
+        not_interactive: bool,
         inbox: SessionInbox | None = None,
     ):
         """运行 Agent 循环，在下一次模型调用前注入追加消息。"""
@@ -400,7 +185,7 @@ class AgentLoop:
         messages_yaml = set_system_prompt(history_messages, system_prompt, context_messages)
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
-        _append_turn_message(
+        append_turn_message(
             messages_yaml, turn_messages,
             await build_user_prompt(message=message, workspace=self.workspace),
         )
@@ -446,7 +231,7 @@ class AgentLoop:
                         "Provider chat failed loop_count={}",
                         loop_count,
                     )
-                    _append_turn_message(
+                    append_turn_message(
                         messages_yaml, turn_messages,
                         {
                             "role": "user",
@@ -479,6 +264,7 @@ class AgentLoop:
                         session_metadata=message.session_metadata,
                         channel=message.channel,
                         turn_messages=turn_messages,
+                        not_interactive=not_interactive,
                     )) as tool_events:
                         async for i in tool_events:
                             yield i
@@ -497,12 +283,12 @@ class AgentLoop:
                 if pending:
                     # 如果没有工具调用，则记录助手消息。
                     if not has_tool_calls and final_content is not None:
-                        _append_turn_message(
+                        append_turn_message(
                             messages_yaml, turn_messages, {"role": "assistant", "content": final_content},
                         )
                     # 记录待处理消息。
                     for incoming in pending:
-                        _append_turn_message(
+                        append_turn_message(
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )
@@ -516,7 +302,7 @@ class AgentLoop:
                 logger.warning("Agent loop finished without final content")
 
             # 先记录助手消息，再发送异常兜底内容。
-            _append_turn_message(messages_yaml, turn_messages, {"role": "assistant", "content": final_content})
+            append_turn_message(messages_yaml, turn_messages, {"role": "assistant", "content": final_content})
 
             if final_content_error:
                 yield {"event": "assistant", "context": final_content}
@@ -529,7 +315,7 @@ class AgentLoop:
                     inbox.close()
                     # 停止或异常时保留已接收但还没有处理的消息。
                     for incoming in inbox.drain():
-                        _append_turn_message(
+                        append_turn_message(
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )

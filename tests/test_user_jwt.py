@@ -1,6 +1,5 @@
 """External user identity and trusted internal request parameters."""
 
-import asyncio
 from unittest.mock import Mock
 
 import jwt
@@ -74,12 +73,55 @@ def test_user_endpoints_reject_channel_only_tokens(method, path, user_id):
     assert response.headers["www-authenticate"] == "Bearer"
 
 
+@pytest.mark.parametrize(("interaction_type", "wrong_type"), [
+    ("question", "execution_confirmation"),
+    ("execution_confirmation", "question"),
+])
+def test_answer_requires_matching_id_and_type_and_accepts_only_once(monkeypatch, interaction_type, wrong_type):
+    headers = user_headers()
+    pending = PendingAnswer(interaction_type=interaction_type)
+    monkeypatch.setattr(AgentLoop, "PENDING_ANSWERS", {("alice", headers["x-session-id"]): pending})
+    client = TestClient(app, headers=headers)
+    data = {"answer": "cancel", "interaction_id": pending.interaction_id, "interaction_type": interaction_type}
+    for field in ("interaction_id", "interaction_type"):
+        missing = data.copy()
+        del missing[field]
+        assert client.post("/answer", data=missing).status_code == 422
+        assert client.post("/answer", data={**data, field: ""}).status_code == 422
+    assert client.post("/answer", data={**data, "interaction_type": "unknown"}).status_code == 422
+    assert client.post("/answer", data={**data, "interaction_id": "expired"}).status_code == 409
+    assert client.post("/answer", data={**data, "interaction_type": wrong_type}).status_code == 409
+    assert not pending.event.is_set() and pending.answer == ""
+    assert client.post("/answer", data=data).status_code == 200
+    assert client.post("/answer", data={**data, "answer": "confirm"}).status_code == 409
+    assert pending.event.is_set() and pending.answer == "cancel"
+
+
+def test_answer_validates_channel_extra_data_without_passing_it_to_waiter(monkeypatch):
+    headers = user_headers()
+    pending = PendingAnswer(interaction_type="execution_confirmation")
+    monkeypatch.setattr(AgentLoop, "PENDING_ANSWERS", {("alice", headers["x-session-id"]): pending})
+    client = TestClient(app, headers=headers)
+    data = {"answer": "cancel", "interaction_id": pending.interaction_id, "interaction_type": pending.interaction_type}
+    for invalid in ("{", "[]", "null", '"text"'):
+        assert client.post("/answer", data={**data, "extra_data": invalid}).status_code == 422
+    assert not pending.event.is_set()
+    data["extra_data"] = '{"answer":"confirm","details":{"ids":[1,"甲"]}}'
+    response = client.post("/answer", data=data)
+    assert response.json() == {"message": "Answer received"}
+    assert pending.event.is_set() and pending.answer == "cancel"
+    assert not hasattr(pending, "extra_data")
+
+
 def test_answer_uses_and_returns_jwt_identity(monkeypatch):
-    alice = PendingAnswer(event=asyncio.Event())
-    bob = PendingAnswer(event=asyncio.Event())
+    alice = PendingAnswer(interaction_type="question")
+    bob = PendingAnswer(interaction_type="question")
     monkeypatch.setattr(AgentLoop, "PENDING_ANSWERS", {("alice", "00000000-0000-7000-8000-000000000000"): alice, ("bob", "00000000-0000-7000-8000-000000000000"): bob})
     response = TestClient(app).post(
-        "/answer?user_id=bob", data={"answer": "yes", "user_id": "bob"},
+        "/answer?user_id=bob",
+        data={
+            "answer": "yes", "user_id": "bob", "interaction_id": alice.interaction_id, "interaction_type": "question",
+        },
         headers={**user_headers(), "x-user-id": "bob"},
     )
     assert response.status_code == 200

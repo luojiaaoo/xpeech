@@ -282,6 +282,7 @@ async def test_baidu_library_swallowed_error_and_empty_result_count_as_success(t
         ToolCallRequest(id="baidu-empty", name="baidu_search", arguments={"query": "test"}),
         tool_call_funcs={"baidu_search": web.baidu_search},
         channel="web_client",
+        not_interactive=False,
     )
     assert result.succeeded is True
     assert "未找到" in result.value
@@ -318,6 +319,7 @@ async def test_search_error_is_reported_as_failed_execution(tmp_path, monkeypatc
             [ToolCallRequest(id="search-1", name=name, arguments={"query": "test"})],
             tool_call_funcs={name: getattr(web, name)},
             channel="web_client",
+            not_interactive=False, allow_background=False,
         )
     ]
     assert not results[0].succeeded

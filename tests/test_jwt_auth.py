@@ -333,14 +333,14 @@ def test_api_accepts_each_configured_channel_jwt(channel, secret_key, session_id
 
     response = TestClient(app).post(
         "/answer",
-        data={"answer": "ok"},
+        data={"answer": "ok", "interaction_id": "expired", "interaction_type": "question"},
         headers={
             "Authorization": f"Bearer {token}",
             "x-session-id": session_id,
         },
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 409
 
 
 @pytest.mark.parametrize(
@@ -450,13 +450,13 @@ def test_token_endpoint_issues_channel_jwt_for_docs(channel):
 
     api_response = client.post(
         "/answer",
-        data={"answer": "ok"},
+        data={"answer": "ok", "interaction_id": "expired", "interaction_type": "question"},
         headers={
             "Authorization": f"Bearer {token}",
             "x-session-id": "00000000-0000-7000-8000-000000000000",
         },
     )
-    assert api_response.status_code == 200
+    assert api_response.status_code == 409
 
 
 @pytest.mark.parametrize(

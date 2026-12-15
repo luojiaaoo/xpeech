@@ -145,7 +145,8 @@ async def test_skills_and_always_prompt_filter_by_organization(monkeypatch, mock
     assert skills["engineering"].metadata.filter == 'org("公司/研发/", "公司/研发/")'
     assert "filter" not in skills["engineering"].metadata.kwargs
     contexts = await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization="公司/研发/平台", not_interactive=False, token_counts={},
+        tmp_path, user_id="test-user", channel="web_client", user_organization="公司/研发/平台", token_counts={},
+        not_interactive=False,
     )
     context = "\n\n".join(item["content"] for item in contexts)
     assert "# Instructions for engineering" in context
@@ -161,7 +162,7 @@ async def test_skills_and_always_prompt_filter_by_organization(monkeypatch, mock
 @pytest.mark.asyncio
 @pytest.mark.parametrize("user_organization", [None, "公司/研发/平台", "公司/销售/"])
 async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, tmp_path, user_organization):
-    config = ToolConfig.model_validate({"mcpServers": {
+    config = ToolConfig.model_validate({"mcp_servers": {
         "public": {"command": "demo"},
         "engineering": {"command": "demo", "filter": 'org("公司/研发/")'},
         "sales": {"command": "demo", "filter": 'org("公司/销售/")'},

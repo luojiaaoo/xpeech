@@ -316,6 +316,7 @@ async def test_concurrent_responses_execute_their_own_tools(tmp_path, monkeypatc
         execution = await executor.execute_one(
             ToolCallRequest(id=result, name="search", arguments={}),
             tool_call_funcs=response.tool_call_funcs,
+            not_interactive=False,
         )
         assert execution.succeeded
         return execution.value

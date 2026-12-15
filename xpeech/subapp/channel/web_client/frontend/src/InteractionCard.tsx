@@ -15,7 +15,7 @@ interface QuestionOption {
 interface ChoiceQuestion {
   question: string;
   header: string;
-  multiSelect?: boolean;
+  multi_select?: boolean;
   options: QuestionOption[];
 }
 
@@ -60,7 +60,7 @@ function restoreFormAnswers(questions: ChoiceQuestion[], answer: string): Questi
           && 'choices' in saved && Array.isArray(saved.choices) && 'supplement' in saved && typeof saved.supplement === 'string') {
           const labels = new Set(question.options.map(option => option.label));
           const choices = saved.choices.filter((choice): choice is string => typeof choice === 'string' && labels.has(choice));
-          return { choices: question.multiSelect ? choices : choices.slice(0, 1), supplement: saved.supplement };
+          return { choices: question.multi_select ? choices : choices.slice(0, 1), supplement: saved.supplement };
         }
       } catch {
         // A result outside the structured format has no saved selection.
@@ -70,9 +70,10 @@ function restoreFormAnswers(questions: ChoiceQuestion[], answer: string): Questi
   });
 }
 
-function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
+function QuestionPages({ questions, sessionId, interactionId, readOnly, savedAnswers }: {
   questions: ChoiceQuestion[];
   sessionId: string;
+  interactionId: string;
   readOnly: boolean;
   savedAnswers?: QuestionAnswer[];
 }) {
@@ -91,17 +92,18 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
       if (index !== page) return answer;
       const selected = answer.choices.includes(label);
       const nextChoices = selected ? answer.choices.filter(choice => choice !== label)
-        : question.multiSelect ? [...answer.choices, label] : [label];
+        : question.multi_select ? [...answer.choices, label] : [label];
       return { ...answer, choices: nextChoices };
     }));
-    if (!choices.includes(label) && !question.multiSelect && !lastPage) setPage(page + 1);
+    if (!choices.includes(label) && !question.multi_select && !lastPage) setPage(page + 1);
   }
 
   async function submit(cancelled = false) {
     if (locked) return;
     setSubmitting(true);
     try {
-      await submitAnswer(cancelled ? '用户取消填写。' : formatFormAnswer(questions, answers), sessionId);
+      const answer = cancelled ? '用户取消填写。' : formatFormAnswer(questions, answers);
+      await submitAnswer(answer, sessionId, interactionId, 'question');
       setOutcome(cancelled ? 'cancelled' : 'submitted');
     } catch (error) {
       message.error(error instanceof Error ? error.message : '答案提交失败，请重试');
@@ -123,7 +125,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
         <div className="question-pages-prompt">
           {question.header && <span>【{question.header}】</span>}
           {question.question}
-          {question.multiSelect && <span className="question-pages-mode">可多选</span>}
+          {question.multi_select && <span className="question-pages-mode">可多选</span>}
         </div>
         <div className="question-pages-nav">
           <button type="button" aria-label="上一题" title="上一题" disabled={page === 0 || submitting}
@@ -146,7 +148,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
               {option.description && <span className="question-pages-option-description">{option.description}</span>}
             </span>
           );
-          if (question.multiSelect) {
+          if (question.multi_select) {
             return (
               <label key={option.label} className="question-pages-option">
                 <input type="checkbox" className="question-pages-checkbox" checked={selected}
@@ -181,7 +183,7 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
       </div>
       <div className="question-pages-footer">
         {readOnly || outcome ? (
-          <span className="question-pages-status" role="status">{readOnly ? '历史提问仅供查看' : '已提交'}</span>
+          <span className="question-pages-status" role="status">{outcome ? '已提交' : '历史提问仅供查看'}</span>
         ) : lastPage ? (
           <button type="submit" className="question-pages-send" aria-label="提交答案" title="提交答案" disabled={submitting}>
             <ArrowUpOutlined />
@@ -196,9 +198,10 @@ function QuestionPages({ questions, sessionId, readOnly, savedAnswers }: {
   );
 }
 
-function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
+function ExecutionConfirmationCard({ prompt, sessionId, interactionId, readOnly, tool }: {
   prompt: ExecutionConfirmation | null;
   sessionId: string;
+  interactionId: string;
   readOnly: boolean;
   tool?: ToolCallInfo;
 }) {
@@ -210,12 +213,13 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
   const resultText = output === undefined ? '已确认，等待执行结果…'
     : typeof output === 'string' ? output : JSON.stringify(output, null, 2);
   const completed = tool?.status === 'completed';
+  const background = tool?.status === 'background';
   const skipped = completed && /^(?:用户取消执行，工具未执行。|用户确认超时，工具未执行。|执行确认回复格式异常，工具未执行。)$/.test(resultText);
   const failed = completed && !tool.success;
   const succeeded = completed && tool.success;
-  const settled = answered || completed || tool?.status === 'interrupted';
-  const canView = !skipped && (decision === 'confirm' || completed);
-  const status = skipped ? resultText : failed ? '执行失败' : completed ? '执行完成'
+  const settled = answered || completed || background || tool?.status === 'interrupted';
+  const canView = !skipped && (decision === 'confirm' || completed || background);
+  const status = background ? '已转入后台执行' : skipped ? resultText : failed ? '执行失败' : completed ? '执行完成'
     : decision === 'cancel' ? '已取消' : tool?.status === 'interrupted' ? '执行已中断'
       : decision === 'confirm' ? '已确认，执行中…' : '';
 
@@ -223,7 +227,7 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
     if (settled || readOnly || submitting) return;
     setSubmitting(true);
     try {
-      await submitAnswer(value, sessionId);
+      await submitAnswer(value, sessionId, interactionId, 'execution_confirmation');
       setAnswered(true);
       setDecision(value);
       message.success('答案已提交');
@@ -263,12 +267,12 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
           <Button type="primary" onClick={() => submit('confirm')} disabled={settled || readOnly || submitting}
             loading={submitting}>确认</Button>
           <Button onClick={() => submit('cancel')} disabled={settled || readOnly || submitting}>取消</Button>
-          {canView ? <Button danger={failed} onClick={() => setViewing(true)}>查看结果</Button> : null}
+          {canView ? <Button danger={failed} onClick={() => setViewing(true)}>{background ? '查看回执' : '查看结果'}</Button> : null}
         </Space>
-        {status ? <Typography.Text type={failed ? 'danger' : succeeded ? 'success' : 'secondary'} role="status">{status}</Typography.Text> : null}
+        {status ? <Typography.Text className={background ? 'execution-background-status' : undefined} type={failed ? 'danger' : succeeded ? 'success' : 'secondary'} role="status">{status}</Typography.Text> : null}
         {readOnly && !status ? <Typography.Text type="secondary">历史提问仅供查看</Typography.Text> : null}
       </div>
-      <Drawer placement="right" size="large" title={failed ? '执行异常' : prompt?.tool_name ? '执行结果' : '确认详情'} open={viewing}
+      <Drawer placement="right" size="large" title={background ? '后台任务回执' : failed ? '执行异常' : prompt?.tool_name ? '执行结果' : '确认详情'} open={viewing}
         onClose={() => setViewing(false)}>
         <pre className={'execution-confirmation-result' + (failed ? ' execution-confirmation-result-error' : '')}>{resultText}</pre>
       </Drawer>
@@ -276,7 +280,7 @@ function ExecutionConfirmationCard({ prompt, sessionId, readOnly, tool }: {
   );
 }
 
-export default function InteractionCard({ context, sessionId, readOnly = false, tool, confirmation = false }: {
+export default function InteractionCard({ context, sessionId, readOnly: inactive = false, tool, confirmation = false }: {
   context: string;
   sessionId: string;
   readOnly?: boolean;
@@ -289,9 +293,12 @@ export default function InteractionCard({ context, sessionId, readOnly = false, 
   } catch {
     // History can contain older or incomplete event data.
   }
+  const interactionId = payload && typeof payload === 'object' && 'interaction_id' in payload
+    && typeof payload.interaction_id === 'string' ? payload.interaction_id : '';
+  const readOnly = inactive || !interactionId;
   if (confirmation) {
     return <ExecutionConfirmationCard prompt={payload as ExecutionConfirmation | null}
-      sessionId={sessionId} readOnly={readOnly} tool={tool} />;
+      sessionId={sessionId} interactionId={interactionId} readOnly={readOnly} tool={tool} />;
   }
 
   const form = payload && typeof payload === 'object' ? payload as { questions?: unknown; fields?: unknown } : null;
@@ -301,7 +308,8 @@ export default function InteractionCard({ context, sessionId, readOnly = false, 
   if (questions.length) {
     const savedAnswers = readOnly && tool?.status === 'completed' && tool.success && typeof tool.output === 'string'
       ? restoreFormAnswers(questions, tool.output) : undefined;
-    return <QuestionPages questions={questions} sessionId={sessionId} readOnly={readOnly} savedAnswers={savedAnswers} />;
+    return <QuestionPages questions={questions} sessionId={sessionId} interactionId={interactionId}
+      readOnly={readOnly} savedAnswers={savedAnswers} />;
   }
 
   const historicalLabels = readOnly ? rawQuestions.flatMap((field: unknown) => field && typeof field === 'object'

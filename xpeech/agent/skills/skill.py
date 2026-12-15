@@ -18,7 +18,6 @@ from ...utils.helper import resolve_path_without_symlinks_async
 
 # Default builtin skills directory (relative to this file)
 BUILTIN_SKILLS_DIR = Path(__file__).parent / "buildin"
-INTERACTIVE_SKILL_NAMES = {"ask-user-question"}
 FRONTMATTER_PATTERN = re.compile(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.DOTALL)
 
 
@@ -163,14 +162,12 @@ class SkillsLoader:
         user_id: str,
         channel: str,
         user_organization: str | None = None,
-        not_interactive: bool = False,
     ):
         self.workspace_skills = workspace.resolve() / "skills"
         self.builtin_skills = BUILTIN_SKILLS_DIR
         self.channel = channel
         self.user_id = user_id
         self.user_organization = user_organization
-        self.not_interactive = not_interactive
 
     async def _load_skill_info(
         self,
@@ -189,8 +186,6 @@ class SkillsLoader:
             if skill is None:
                 continue
             metadata = skill.metadata
-            if self.not_interactive and metadata.name in INTERACTIVE_SKILL_NAMES:
-                continue
             # Workspace skills are placed by the user and are not subject to access filters.
             if source == "builtin" and not filter_allows_access(
                 metadata.filter, FilterContext(channel=self.channel, org=self.user_organization, user_id=self.user_id)

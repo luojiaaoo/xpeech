@@ -97,7 +97,7 @@ def streaming_chat(monkeypatch, tmp_path, model_permits, make_openai_sdk_client)
     agent.max_accept_token = 147_000
     agent.chat = call_provider
     monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
-    runner = AgentRunner("cleanup-user", channel="test", config=settings)
+    runner = AgentRunner("cleanup-user", channel="test", config=settings, not_interactive=False)
     runner._agent_loop = agent
     message = InboundMessage(
         user_id="cleanup-user",

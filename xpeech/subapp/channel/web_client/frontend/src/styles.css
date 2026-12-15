@@ -261,6 +261,8 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 .tool-card summary:focus-visible, .thinking-panel summary:focus-visible { outline: 2px solid #3370ff; outline-offset: 3px; border-radius: 5px; }
 .tool-status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #28a56b; }
 .tool-card-interrupted .tool-status-dot { background: #d49626; }
+.tool-card-background .tool-status-dot { background: #1677ff; }
+.tool-card-background .tool-card-status { color: #1668dc; }
 .tool-status-icon { flex: 0 0 auto; color: #3370ff; font-size: 12px; }
 .tool-card-heading { display: flex; min-width: 0; flex: 1; align-items: baseline; flex-wrap: wrap; gap: 0 10px; }
 .tool-card-name { color: #3d4654; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
@@ -1478,6 +1480,7 @@ button.question-pages-option:focus-visible,
 .execution-confirmation-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding-top: 10px; border-top: 1px solid #dce5f0; }
 .execution-confirmation-actions .ant-btn { min-width: 56px; }
 .execution-confirmation-footer > .ant-typography { font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.execution-confirmation .execution-background-status { color: #1668dc; }
 .execution-confirmation-failed { background: #fff2f0; border-color: #ffccc7; }
 .execution-confirmation-failed .ant-typography, .execution-confirmation-result-error { color: #cf1322; }
 .execution-confirmation-succeeded { background: #f6ffed; border-color: #b7eb8f; }

@@ -43,16 +43,19 @@ async def test_memory_tools_receive_injected_channel(tmp_path, make_openai_sdk_c
     agent = AgentLoop(
         provider=provider, workspace=tmp_path, channel="crm",
     )
-    results = [result async for result in agent.memory_consolidator._execute_tools([
-        ToolCallRequest(id="memory-channel", name="current_channel", arguments={}),
-    ], tool_call_funcs={"current_channel": current_channel})]
+    results = [result async for result in agent.memory_consolidator._execute_tools(
+        [ToolCallRequest(id="memory-channel", name="current_channel", arguments={})],
+        tool_call_funcs={"current_channel": current_channel}, not_interactive=True, allow_background=False,
+    )]
     assert len(results) == 1
     assert results[0].succeeded
     # 记忆整理直接调用 execute，channel 使用默认值 None
     assert results[0].value is None
-    explicit = [result async for result in agent.memory_consolidator._execute_tools([
-        ToolCallRequest(id="memory-channel-explicit", name="current_channel", arguments={}),
-    ], channel="crm", tool_call_funcs={"current_channel": current_channel})]
+    explicit = [result async for result in agent.memory_consolidator._execute_tools(
+        [ToolCallRequest(id="memory-channel-explicit", name="current_channel", arguments={})],
+        channel="crm", tool_call_funcs={"current_channel": current_channel},
+        not_interactive=True, allow_background=False,
+    )]
     assert explicit[0].succeeded
     assert explicit[0].value == "crm"
 
@@ -109,7 +112,7 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
         files=[],
     )
 
-    events = [event async for event in agent_loop.run(message)]
+    events = [event async for event in agent_loop.run(message, not_interactive=False)]
 
     thinking_events = [event for event in events if event["event"] in {"thinking", "thinking_end"}]
     assert thinking_events == ([
@@ -151,7 +154,7 @@ async def test_token_usage_is_emitted_after_saved_record_expires(tmp_path, make_
         session_metadata={}, content=[InputText(text="hello")], files=[],
     )
 
-    events = [event async for event in agent_loop.run(message)]
+    events = [event async for event in agent_loop.run(message, not_interactive=False)]
 
     with pytest.raises(DetachedInstanceError):
         _ = agent_loop.records.append.await_args.args[0].input_tokens
@@ -242,7 +245,7 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
         files=[],
     )
 
-    events = [event async for event in agent_loop.run(message)]
+    events = [event async for event in agent_loop.run(message, not_interactive=False)]
 
     agent_loop.compressor.compress.assert_awaited_once()
     saved_messages = agent_loop.history.save.await_args.args[2]
@@ -463,7 +466,7 @@ async def test_request_yaml_retains_new_messages_across_multiple_compressions(tm
         session_metadata={}, content=[InputText(text="new question")], files=[],
     )
 
-    _events = [event async for event in agent_loop.run(message)]
+    _events = [event async for event in agent_loop.run(message, not_interactive=False)]
 
     saved = agent_loop.records.append.await_args.kwargs["messages"]
     assert [item["role"] for item in saved] == ["user", "assistant", "tool", "assistant"]
@@ -485,4 +488,4 @@ async def test_agent_run_requires_request_id(monkeypatch):
         session_metadata={}, content=[InputText(text="hello")], files=[],
     )
     with pytest.raises(RuntimeError, match="requires a request_id"):
-        _events = [event async for event in agent_loop.run(message)]
+        _events = [event async for event in agent_loop.run(message, not_interactive=False)]

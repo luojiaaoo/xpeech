@@ -24,7 +24,7 @@ class FakeAgentLoop:
         self.not_interactive_values: list[bool] = []
         self.instances.append(self)
 
-    async def run(self, message: InboundMessage, *, not_interactive: bool = False, inbox=None):
+    async def run(self, message: InboundMessage, *, not_interactive: bool, inbox=None):
         self.messages.append(message)
         self.not_interactive_values.append(not_interactive)
         yield {"event": "assistant", "context": "hello"}
@@ -66,7 +66,10 @@ async def test_runner_initializes_dependencies_once_and_yields_events(
     create_templates, register_tools = runner_dependencies
     config = make_config(tmp_path)
     client = make_openai_sdk_client()
-    runner = await AgentRunner.create("session-1", channel="test", config=config, openai_client=client)
+    runner = await AgentRunner.create(
+        "session-1", channel="test", config=config, openai_client=client,
+        not_interactive=False,
+    )
     message = InboundMessage(
         user_id="session-1",
         session_id="chat-1",
@@ -86,9 +89,8 @@ async def test_runner_initializes_dependencies_once_and_yields_events(
     create_templates.assert_awaited_once_with(runner.workspace)
     register_tools.assert_awaited_once()
     assert set(register_tools.await_args.kwargs) == {
-        "user_id", "provider", "workspace", "config", "not_interactive", "channel", "user_organization",
+        "user_id", "provider", "workspace", "config", "channel", "user_organization",
     }
-    assert register_tools.await_args.kwargs["not_interactive"] is False
     assert register_tools.await_args.kwargs["channel"] == "test"
     assert len(FakeAgentLoop.instances) == 1
     assert FakeAgentLoop.instances[0].messages == [message]
@@ -113,14 +115,17 @@ async def test_runner_resolves_organization_once_before_registering_tools(
         assert kwargs["user_organization"] == "公司/研发/平台"
 
     register_tools.side_effect = check_registration
-    runner = await AgentRunner.create("alice", channel="test", config=config, openai_client=make_openai_sdk_client())
+    runner = await AgentRunner.create(
+        "alice", channel="test", config=config, openai_client=make_openai_sdk_client(),
+        not_interactive=False,
+    )
     assert runner.user_organization == "公司/研发/平台"
     assert FakeAgentLoop.instances[0].kwargs["user_organization"] == "公司/研发/平台"
 
 
 @pytest.mark.asyncio
 async def test_runner_rejects_message_for_another_session(tmp_path: Path):
-    runner = AgentRunner("session-1", channel="test", config=make_config(tmp_path))
+    runner = AgentRunner("session-1", channel="test", config=make_config(tmp_path), not_interactive=False)
     message = InboundMessage(
         user_id="session-2",
         session_id="chat-1",
@@ -138,7 +143,7 @@ async def test_runner_rejects_message_for_another_session(tmp_path: Path):
 
 @pytest.mark.asyncio
 async def test_runner_requires_async_factory(tmp_path: Path):
-    runner = AgentRunner("session-1", channel="test", config=make_config(tmp_path))
+    runner = AgentRunner("session-1", channel="test", config=make_config(tmp_path), not_interactive=False)
     message = InboundMessage(
         user_id="session-1",
         session_id="chat-1",
@@ -175,7 +180,7 @@ async def test_runner_can_run_without_interaction(tmp_path: Path, runner_depende
 
     assert FakeAgentLoop.instances[0].not_interactive_values == [True]
     _, register_tools = runner_dependencies
-    assert register_tools.await_args.kwargs["not_interactive"] is True
+    assert "not_interactive" not in register_tools.await_args.kwargs
     assert register_tools.await_args.kwargs["channel"] == "crm"
     assert FakeAgentLoop.instances[0].kwargs["channel"] == "crm"
 
@@ -185,7 +190,7 @@ async def test_run_not_interactive_preserves_events_and_merges_text_chunks(tmp_p
     runner = AgentRunner("session-1", channel="test", config=make_config(tmp_path), not_interactive=True)
 
     class EventLoop:
-        async def run(self, message, *, not_interactive=False, inbox=None):
+        async def run(self, message, *, not_interactive, inbox=None):
             assert not_interactive is True
             yield {"event": "assistant", "context": "draft"}
             yield {"event": "assistant_end", "context": ""}
@@ -263,7 +268,7 @@ async def test_run_not_interactive_preserves_partial_and_non_assistant_output(tm
     runner = AgentRunner("session-1", channel="test", config=make_config(tmp_path), not_interactive=True)
 
     class EventLoop:
-        async def run(self, message, *, not_interactive=False, inbox=None):
+        async def run(self, message, *, not_interactive, inbox=None):
             assert not_interactive is True
             for event in events:
                 yield event

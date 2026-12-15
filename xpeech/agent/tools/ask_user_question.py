@@ -1,9 +1,9 @@
 from ...utils.answer import QuestionForm
-from .interactions import QuestionRequest
+from .postprocess import QuestionRequest
 
 
 def ask_user_question(args: QuestionForm) -> QuestionRequest:
-    """在任务执行过程中需要用户回答时，使用此工具提问并等待答复。
+    """在任务执行过程中需要用户回答时，使用此工具提问并等待答复。非交互模式下不可用。
 
     - 收集用户的偏好或要求。
     - 澄清含义不明确的指令。
@@ -14,7 +14,7 @@ def ask_user_question(args: QuestionForm) -> QuestionRequest:
 
     - 每次可提 1 到 4 道题，每题提供 2 到 4 个选项。
     - 每道题都有「其他补充」输入框，用户可直接填写自定义答案，也可为所选选项补充说明。
-    - 题目默认单选。允许用户同时选择多个选项时，将 multiSelect 设为 true。
+    - 题目默认单选。允许用户同时选择多个选项时，将 multi_select 设为 true。
     - 有推荐选项时，将它放在首位，并在 label 末尾加上 " (Recommended)"。
 
     工具以 Markdown 有序列表返回答案，每项格式为「题号. 题目 → JSON 对象」。

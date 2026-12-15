@@ -151,6 +151,8 @@ export interface ChatHistory {
   events: ChatEvent[];
 }
 
+export type InteractionType = 'question' | 'execution_confirmation';
+
 export type ChatEventType =
   | 'user'
   | 'assistant'
@@ -161,8 +163,7 @@ export type ChatEventType =
   | 'tool_call_result'
   | 'command'
   | 'send_file'
-  | 'question'
-  | 'execution_confirmation'
+  | InteractionType
   | 'token_usage'
   | 'error';
 
@@ -174,6 +175,7 @@ export interface ChatEvent {
 
 export interface ToolCallResult {
   tool_call_id: string;
+  background_task_id?: string;
   name: string;
   result: unknown;
   duration_seconds: number;
@@ -186,13 +188,14 @@ export type ToolCallInfo = {
   input: unknown;
 } & (
   | { status: 'running' | 'interrupted'; output?: never; durationSeconds?: never; success?: never }
+  | { status: 'background'; backgroundTaskId: string; output: unknown; durationSeconds: number; success?: never }
   | { status: 'completed'; output: unknown; durationSeconds: number; success: boolean }
 );
 
 export interface ChatMessage {
   key: string;
   turnId: string;
-  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'command' | 'file' | 'question' | 'execution_confirmation' | 'summary' | 'error';
+  role: 'user' | 'assistant' | 'thinking' | 'tool' | 'command' | 'file' | InteractionType | 'summary' | 'error';
   content: string;
   commandType?: 'raw' | 'markdown';
   streaming?: boolean;

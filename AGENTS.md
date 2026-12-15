@@ -120,7 +120,7 @@ Skill 的 YAML frontmatter 和 MCP 配置都支持 `filter` 过滤表达式。�
 求值为真时展示或注册；省略 `filter` 的资源是公共资源，一律可见。同一条件作用于内建技能、
 用户工作区技能（含 `always` 技能）、技能列表 API，以及 MCP 状态、用途和工具注册；未匹配的 MCP 不会发起连接。
 过滤控制资源加载，不是工作区文件的访问控制。同一 `user_id` 的工作区和历史仍然共享；需要系统间数据隔离时应使用独立的用户 ID。
-MCP 在注册阶段过滤，不匹配时不会建立连接；同步聊天和定时任务也在注册阶段跳过追问、创建/查看/取消调度等交互式工具。
+同步聊天、定时任务与交互聊天使用相同的工具和技能注册规则，均保留通道和资源过滤条件。
 
 表达式是 Python 布尔表达式的极小子集，用 `and` / `or` / `not` 和括号组合三个内置短名函数：
 
@@ -174,8 +174,8 @@ timeout = 10.0
 未配置查询命令、命令失败、超时（默认 10 秒）或输出为空时，用户组织视为未知，`org()` 不匹配任何前缀，
 此时只有不依赖 `org()` 的过滤器和未配置 `filter` 的公共资源可见。
 
-`ask_user_question` 的用法由工具说明和参数定义提供。同步聊天和定时任务在 `not_interactive=True`
-时跳过该工具。已有名为 `ask-user-question` 的自定义技能也会在非交互模式下跳过。
+`ask_user_question` 的用法由工具说明和参数定义提供。非交互模式下该工具及 `ask-user-question` 自定义技能仍然可见，
+调用时如需等待用户回答，执行器立即返回工具错误，不发送表单。
 
 ## 模型与 token 计数
 
@@ -452,7 +452,7 @@ docker compose up -d --force-recreate lark-token-manager backend nginx feishu we
 docker compose up -d --build --force-recreate backend
 ```
 
-飞书进程内管理和持久化定时任务。backend 的飞书交互聊天通过内部 JWT 调用飞书任务 API，
+飞书进程内管理和持久化定时任务。backend 的飞书通道工具通过内部 JWT 调用飞书任务 API，
 到期后由飞书携带用户 JWT 请求网关的 `/chat_sync`，并将结果直接发送到创建者的飞书私聊。
 任务保存在 PostgreSQL 的 `feishu_scheduled_jobs` 表，飞书进程必须保持单实例、单 worker。
 
@@ -561,8 +561,8 @@ docker compose up -d --build --force-recreate backend
 省略、空值或其他格式均返回 HTTP 422。
 Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥接使用其 channel 内定义的固定
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
-飞书流式交互会话向模型提供后台任务工具
-`feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`；`/chat_sync` 等非交互执行不提供这些工具。
+飞书通道的流式聊天和 `/chat_sync` 均向模型提供后台任务工具
+`feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
 对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
 OAuth2 用户标识配置使用 `user_id_claim`。
 
@@ -736,7 +736,7 @@ XPEECH_TEST_DATABASE_URL='postgresql://test_user:test_password@127.0.0.1:5432/xp
 在飞书会话中可以直接用自然语言要求 Agent 创建、查看或取消定时任务，例如“明天上午 9 点提醒我
 提交周报”或“每天上午 9 点发送一份行业简报”。Agent 使用 `feishu_schedule_once` 创建单次任务，
 使用 `feishu_schedule_cron` 创建周期任务，使用 `feishu_schedule_list` 查看、`feishu_schedule_cancel` 取消任务。
-这四个工具仅在飞书交互聊天中提供；查看和取消操作只会
+这四个工具仅在飞书通道提供，查看和取消操作只会
 作用于当前用户拥有的任务。每个用户最多同时保留 4 个定时任务。
 
 创建任务时，两个工具都需要 `prompt`，并且只接收各自的时间字段：
@@ -807,7 +807,9 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 ## MCP 工具
 
-外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
+外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。
+已有的 `[tool.mcp_servers.<name>]` 配置仍可读取。两种写法同时出现时，以 `[tool.mcpServers]` 下的配置为准。
+升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
@@ -906,12 +908,11 @@ MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
 `enabled_tools`、`execution_request_tools` 和 `execution_request_tool_prompts` 的 key 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。
 
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。
-命中的工具会增加必填的 `execution_description` 参数，并通过 `question` 表单等待用户确认；
-说明字段不会传给 MCP 服务器。非交互模式下，未匹配提示词时，这些工具会在注册阶段被过滤；匹配提示词时，按每次调用的模型判断决定直接执行或拒绝执行。
+命中的工具会增加必填的 `execution_description` 参数，说明字段不会传给 MCP 服务器。
+需要确认时，交互模式通过 `execution_confirmation` 事件等待用户确认，非交互模式立即返回工具错误。
 
 如果同一工具也匹配 `execution_request_tool_prompts` 的 key，会把对应提示词注入工具说明，
 并增加 `request_user_confirmation: bool = False` 参数供模型判断。`True` 时请求用户确认，`False` 或省略时直接执行。
-非交互模式仍注册匹配提示词的工具，但 `request_user_confirmation=True` 的调用会被拒绝。
 只匹配提示词、未命中 `execution_request_tools` 的工具保持普通执行，提示词不会单独启用确认或启用被禁用的工具。
 
 ## 内置工具
@@ -946,24 +947,36 @@ Xpeech 提供以下内置工具：
 模型要求确认或 dcg 返回确认，任一命中就询问用户；dcg 的拒绝和检查错误仍优先处理。
 模型调用时必须填写
 `execution_description`，说明本次具体要做什么及目的；界面会显示说明和实际执行参数，
-执行确认使用独立的 `execution_confirmation` 事件，正文为 `ExecutionConfirmation`，用于展示说明、参数和“确认” / “取消”按钮。
+执行确认使用独立的 `execution_confirmation` 事件，正文为 `ExecutionConfirmationContext`，用于展示说明、参数和“确认” / “取消”按钮。
 按钮通过 `POST /answer` 的 `answer` 表单字段提交纯文本 `confirm` 或 `cancel`。
 `ask_user_question` 接收只含 `questions` 题目列表的 `QuestionForm` 对象。
-`questions` 包含 1 到 4 道选择题，每道题含 `question`、`header`、`options` 和 `multiSelect`。
-每题有 2 到 4 个选项，选项含 `label` 与 `description`。`multiSelect` 默认为 `false`。
-后端在 `question` 事件中发送 `QuestionForm`。Web 一页展示一道题，飞书用分割线依次展示所有题目。
+`questions` 包含 1 到 4 道选择题，每道题含 `question`、`header`、`options` 和 `multi_select`。
+每题有 2 到 4 个选项，选项含 `label` 与 `description`。`multi_select` 默认为 `false`。
+后端在 `question` 事件中发送 `QuestionContext`。Web 一页展示一道题，飞书用分割线依次展示所有题目。
 两端都在每道题的选项下方提供选填的「其他补充…」输入框。
 Web 和飞书在提交时将答案写成 Markdown 有序列表，每项格式为「题号. 题目 → JSON 对象」。
 行首题号从 1 开始，跳过的题省略，后续题保留原题号。`choices` 是所选选项名称的数组，`supplement` 是补充文字。只填补充文字时 `choices` 为空数组。
 Web 历史消息从追问的工具结果恢复已选选项和补充文字。
+
+`POST /answer` 必须提交三个表单字段 `answer`、`interaction_id` 和 `interaction_type`。
+从原事件的 `context` JSON 字符串中读取 `interaction_id`，将原事件的 `event` 值作为 `interaction_type`，
+追问为 `question`，执行确认为 `execution_confirmation`。
+Web、飞书等通道可通过 `extra_data` 表单字段附带 JSON 对象字符串。飞书优先读取卡片回调的
+`action.value.extra_data`，缺省时读取 `action.form_value.extra_data`。
+`/answer` 仅校验附加数据的格式，不将其写入 `PendingAnswer`，也不用于问卷回答或执行决策。
+`PENDING_ANSWERS` 同时记录交互 ID 和类型。同一会话内每次交互的 ID 都不同，每个 ID 只能提交一次。
+缺少必填字段、ID 为空或类型无效返回 422。交互已结束、重复提交、ID 或类型不匹配返回 409，不影响当前等待的交互。
 `POST /answer` 的 `answer` 表单字段直接接收这段 Markdown，模型的工具消息正文与
 `tool_call_result.result` 均使用收到的原文。
 在 300 秒内收到完全匹配的 `confirm` 才会运行原工具。收到 `cancel` 时取消执行，其他值按格式错误处理。
 等待确认不占用工具执行超时；非交互模式下，需要确认的调用会直接拒绝执行，不发起询问。
 
-`xpeech/agent/tools/registry.py` 通过 `build_execution_request_tool(tool)` 注册同名包装函数，
-默认返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后通过 `build_execution_confirmation` 构造并发出 `execution_confirmation` 事件，
-用户确认后才调用保存的真实函数；执行器无需处理特殊异常或额外结果字段。
+内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
+`register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
+包装函数根据执行器注入的 `tool_call` 构建本次调用的 `ExecutionConfirmation`，通过 `ExecutionRequest.confirmation` 返回。
+`tool_batch.py` 中的 `ToolCallBatch` 在请求携带的表单中加入本次交互 ID，生成交互事件，交由 `AgentLoop.tool_call` 转发。
+执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
+用户确认后才使用表单中的 `arguments` 调用原函数。
 执行确认通过同一 `/answer` 接口提交决策。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
 
@@ -1001,8 +1014,8 @@ Shell 不在宿主机上解析命令路径或拦截 `../`、`..\` 等路径文�
 ```python
 import json
 
-from xpeech.agent.tools.execution_request import ExecutionConfirmationParam, ExecutionDecision, build_execution_request_tool
 from xpeech.agent.tools.shell import build_shell_tools
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, register_tool
 
 
 def check_confirmation(payload: str) -> ExecutionDecision:
@@ -1011,12 +1024,11 @@ def check_confirmation(payload: str) -> ExecutionDecision:
     return ExecutionDecision.ALLOW if request["command"] == "pwd" else ExecutionDecision.CONFIRM
 
 
-provider.register_function_tool(
-    build_execution_request_tool(
-        build_shell_tools(workspace=workspace),
-        requires_confirmation=ExecutionConfirmationParam(callback=check_confirmation),
-        not_interactive=not_interactive,
-    )
+register_tool(
+    provider,
+    build_shell_tools(workspace=workspace, skills_loader=skills_loader),
+    background=True,
+    requires_confirmation=ExecutionConfirmationParam(callback=check_confirmation),
 )
 ```
 
@@ -1032,14 +1044,13 @@ provider.register_function_tool(
 `ExecutionConfirmationParam.prompt` 用于向模型注入是否需要确认的判断提示词，也可与回调组合：
 
 ```python
-provider.register_function_tool(
-    build_execution_request_tool(
-        tool,
-        requires_confirmation=ExecutionConfirmationParam(
-            callback=check_confirmation,
-            prompt="删除文件或向外部发送消息时需要用户确认，读取信息时无需确认。",
-        ),
-    )
+register_tool(
+    provider,
+    tool,
+    requires_confirmation=ExecutionConfirmationParam(
+        callback=check_confirmation,
+        prompt="删除文件或向外部发送消息时需要用户确认，读取信息时无需确认。",
+    ),
 )
 ```
 
@@ -1049,15 +1060,17 @@ provider.register_function_tool(
 `request_user_confirmation` 不会传给原工具或 MCP 服务器，也不会显示在确认卡片的执行参数中。
 此参数仅在配置了 `prompt` 时新增。只需一种判断规则时，仅填写 `callback` 或 `prompt` 即可。
 
-`not_interactive` 默认为 `False`。设置为 `True` 时，回调或模型任意一方要求确认都会直接拒绝执行，
-两者均不要求确认时直接执行，不发出 `execution_confirmation` 事件。此时必须通过 `requires_confirmation` 提供至少一种判断规则，
-否则在构造包装器时抛出 `ValueError`，提示“请在注册的时候就屏蔽掉，而不是在运行时屏蔽”。
-`registry.py` 会把当前会话的 `not_interactive` 传给 Shell 和需要确认的 MCP 包装器。
+非交互模式下，Agent 在动态上下文末尾追加一条独立的 `<system-reminder>`，正文仅为“当前处于非交互模式。”，计入“用户上下文”。
+`ask_user_question` 和每次都需要确认的工具在工具说明中标明非交互模式下不可用。
+按调用判断是否需要确认的工具会说明，非交互模式下只能执行无需用户确认的操作。内置工具和 MCP 工具共用这套说明。
+`not_interactive` 不参与工具注册和技能加载。Agent 循环在调用工具时将其传给 `ToolExecutor`。
+非交互模式下，执行器收到 `ExecutionRequest` 或 `QuestionRequest` 时立即返回 `success: false`，
+不等待用户输入，也不启动待确认的操作。无需用户输入的调用正常执行，包括后台等待和文件发送。
 
 直接执行时会移除 `execution_description`、`execution_title` 和 `request_user_confirmation`，仅把原工具参数传给原函数。
 MCP 工具通过 `conf.toml` 的 `execution_request_tools` 选择需要确认的工具，
 并通过 `execution_request_tool_prompts` 配置模型判断提示词；未匹配提示词时每次都询问。
-非交互模式下未匹配提示词时，需要确认的 MCP 工具不会注册。
+非交互模式下，这些工具仍可注册和激活，实际需要确认的调用会被拒绝。
 
 工具文本结果超过 `[tool].max_result_chars`（默认 10,000）时不会丢弃尾部内容：完整结果会以
 文本文件保存到当前用户 workspace 的 `tool-results/`，工具消息返回原始内容前缀、总字符数和
@@ -1072,6 +1085,72 @@ MCP 的错误标志、连接失败、超时和服务端取消均按此处理；�
 文件编辑因匹配不唯一而未执行、提问等待超时也会标记失败；arXiv 批量下载部分成功时仍返回成功结果及失败项提示。
 Shell 命令默认 120 秒超时，可在单次调用中通过 `timeout_ms` 指定，最大 240,000 毫秒；
 超时后会终止命令及本次沙盒内的所有子进程，并把已产生的输出和超时状态返回 Agent。
+
+### 耗时工具与 wait_tool
+
+`xpeech/agent/tools/postprocess.py` 中的 `PostProcessRequest` 表示需要 Agent 主循环二次处理的工具结果。
+每次模型响应中的工具调用由一个 `ToolCallBatch` 并发处理，负责等待用户答复、后台任务交接和取消清理。
+`tool_messages.py` 中的 `ToolMessages` 负责写入上下文和本轮归档，并生成 `tool_call`、`send_file` 和 `tool_call_result` 事件。
+五种请求都直接继承 `PostProcessRequest`。`ToolCallBatch` 为 `ExecutionRequest`（执行确认）、`QuestionRequest`（追问）、`YieldRequest`（登记后台任务）和 `WaitRequest`（查询后台任务）分别调度协程。`SendFileRequest`（发送文件）和普通工具结果直接交给 `ToolMessages`。
+只有执行确认和追问需要等待用户答复。同一会话一次只等待一个答复，收到答复或超时后才展示下一项。确认后的工具执行不占用答复位置。等待答复期间，其他工具结果仍按完成顺序写入历史并推送。
+`ToolExecutor.execute()` 为每个调用创建一个 `execute_one` 任务。参数校验和确认通过后，包装函数开始计算本次调用的首次等待时间。
+工具在窗口内完成时直接返回原结果。超过窗口时，`YieldRequest` 将同一个任务交给 `AgentLoop`，
+由 `wrappers/background.py` 写入运行状态并返回任务 ID。确认后执行的工具也使用相同的等待机制。
+同一批任务可并行等待。转入后台时不会重新启动工具或重置执行超时。
+`ToolExecutor.execute` 必须显式传入 `not_interactive` 和 `allow_background`。`AgentLoop` 传入当前交互模式和 `allow_background=True`，记忆整理传入 `not_interactive=True` 和 `allow_background=False`，等待工具执行完成。`execute_function` 专用于用户确认后的执行，始终允许工具转入后台。只有注册了 `background=True` 的工具才能提前返回。用户和会话 ID 用于定位后台结果。
+`wait_tool` 返回 `WaitRequest`，主循环在独立协程中使用当前 `user_id` 和 `session_id` 调用 `wait_for_task` 查询状态文件。
+模型只需提供任务 ID 和可选的等待时间。首次登记成功和后续等待时任务尚未完成，均由主循环调用 `running_receipt(task_id)` 生成 JSON 文本，并在执行结果中设置 `background_task_id`。
+
+网页抓取（`web_fetch`）和文档读取（`read_doc_file`）只在前台执行，直接等待结果。
+Shell、百度搜索、必应搜索、arXiv 搜索和下载支持 `yield_time_ms`，指定本次最多等待的毫秒数，初次调用默认 10,000 毫秒。
+初次调用和 `wait_tool` 均只接受整数，最小值为 1,000 毫秒（1 秒）。上限为 `[tool].max_tool_timeout` 换算成毫秒后向下取整的值，默认等待时间也受此上限约束。
+全局超时不足 1 秒时，等待参数只允许 1,000 毫秒，执行器仍按实际配置提前终止调用。
+需要确认时，先完成审批再启动工具。确认后的工具可以返回普通结果或通过 `YieldRequest` 转入后台。返回其他 `PostProcessRequest` 时抛出 `TypeError`，后台执行时将该错误保存为失败结果。
+等待时间不改变 Shell 的 `timeout_ms` 或全局执行上限。
+MCP 工具直接等待调用完成，受服务的 `tool_timeout` 和全局执行上限约束。平台不向 MCP 工具注入 `yield_time_ms`，也不将调用转入后台。
+
+工具在等待窗口内结束就直接返回结果。否则返回包含 `"status": "running"` 和 `task_id` 的 JSON 文本。
+此时 `tool_call_result` 额外包含 `background_task_id`，其值为同一任务 ID。`success: true` 表示回执已返回。
+Web 和飞书根据该字段显示“已转入后台执行”或“仍在后台执行”。最终结果不带该字段，按 `success` 展示。
+模型可先做其他工作，再调用 `wait_tool(task_id="…", yield_time_ms=30000)`。该工具默认等待 30,000 毫秒，
+任务已完成时立即返回。等待窗口结束时，仍在运行的任务沿用原 ID。若本次查询先触发全局工具超时，可用原 ID 再次查询，原任务的截止时间保持不变。
+任务结束后返回原工具结果或错误，不重复截断结果。可在同一批中并行等待不同任务。
+已登记的后台任务在本轮结束、异常、停止或断开后继续执行，尚未登记的调用随本轮取消。
+
+后台任务的状态和结果按用户、会话缓存在
+`<cache_path>/background-tool-results/<user_id>/session=<session_id>/<task_id>.json`。
+`[path].cache_path` 默认为 `data/cache`。结果目录与沙盒的 `tmp` 目录并列，只有 backend 读写，沙盒内不可见。
+Compose 默认不挂载缓存目录，各 backend 副本使用各自的缓存。容器重建、清理缓存或用户被路由到其他副本后，
+原任务 ID 可能无法查询。升级后不再读取旧会话目录中的后台结果。
+
+backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文件，再返回任务 ID。创建失败时继续在前台等待原调用。
+任务完成后将成功状态和工具输出或错误原子写回同一文件。`wait_tool` 立即读取一次状态文件，
+任务仍在运行时，轮询间隔依次为 160、320、640、1,000 毫秒，之后保持 1,000 毫秒，且不超过本次剩余等待时间。
+进程异常退出留下的 `running` 状态超过截止时间后，查询返回错误。截止时间从创建状态文件起按 `max_tool_timeout` 计算，
+仅用于识别过期状态，不延长原工具的执行时间，也不限制已完成结果的保留时间。
+
+只有转入后台的调用才写入这个目录。超长文本的完整内容仍保存在用户工作区的 `tool-results/YYYY-MM-DD/`，
+后台结果文件保留截断后的文本和完整文件的相对路径。
+
+缓存没有自动过期时间。`/clear` 和 `/new` 不取消后台任务，也不删除缓存。
+缓存仍在时，同一用户在同一会话中可凭原 `task_id` 跨轮次读取结果。
+后台只保存可重复读取的文本、消息列表或错误。已转入后台的任务返回任何 `PostProcessRequest` 都会记为失败。
+发送文件和问卷工具只在前台执行，由 `AgentLoop` 分发事件，`wait_tool` 不触发这些操作。
+运行中的任务依赖原 backend 进程，重启后不会恢复执行。
+`/chat_sync` 每次生成新的 `session_id`，模型应在返回前读取所需结果。
+
+注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
+注册前检查原工具的返回类型注解。如果声明返回 `PostProcessRequest` 或其子类（含联合类型中的分支），
+注册时会抛出 `ValueError`。缺少注解或注解与实际结果不符时，后台写入前仍会检查实际返回值。
+启用后，模型可在每次调用时通过 `yield_time_ms` 指定等待时长，省略时默认等待 10,000 毫秒。
+`register_tool` 统一调用 `wrap_tool` 应用这些选项。同时传入 `requires_confirmation` 时，包装函数先检查是否需要确认，获准执行后才启动等待计时。
+MCP 工具通过 `mcp_schema` 传入远端定义，通过 `defer_loading` 指定延迟加载。
+工具参数模型及其嵌套的 Pydantic 模型统一使用字段名，禁止设置 `alias`、`validation_alias`、
+`serialization_alias` 或 `alias_generator`。`register_tool()` 在入口统一检查一次，发现上述配置会抛出 `ValueError`。
+直接调用 `wrap_tool()`、`as_tool()` 或底层 Provider 注册方法会跳过别名检查。
+开启后台等待时已有 `yield_time_ms`、
+开启确认时已有 `execution_description`、`execution_title` 或 `request_user_confirmation`，均在注册时抛出
+`ValueError`，指出工具名和冲突参数。内置工具与 MCP 工具使用相同规则。
 
 ### 工具安全
 

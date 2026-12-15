@@ -15,13 +15,19 @@ from .delivery import ensure_send_success
 from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, collapsible_header, plain_text
 
 
+def _background_status(payload: dict[str, Any]) -> str:
+    if not payload.get("background_task_id"):
+        return ""
+    return "仍在后台执行" if payload["name"] == "wait_tool" else "已转入后台执行"
+
+
 @dataclass
 class ToolCardProgress:
     title: str
     card_id: str | None = None
     sequence: int = 0
     header: dict[str, Any] = field(default_factory=dict)
-    success: bool | None = None
+    result_header: dict[str, Any] | None = None
 
 
 @dataclass
@@ -53,7 +59,7 @@ class FeishuTools:
         if state is None:
             return
 
-        success = payload["success"]
+        header = self._tool_progress_header(state.header, payload["success"], _background_status(payload))
         text = self.formatter._format_tool_result(payload["result"])
         message, _ = self.formatter._format_chat_event(
             ChatEvent(event=ChatEventType.TOOL_CALL, context=text),
@@ -68,15 +74,15 @@ class FeishuTools:
             panel["elements"][0]["content"],
             sequence=state.sequence,
         )
-        if success != state.success:
+        if header != state.result_header:
             state.sequence += 1
             await self.channel.patch_card_element(
                 state.card_id,
                 "panel",
-                {"header": self._tool_progress_header(state.header, success)},
+                {"header": header},
                 sequence=state.sequence,
             )
-            state.success = success
+            state.result_header = header
 
     async def _create_tool_progress(
         self,
@@ -98,12 +104,16 @@ class FeishuTools:
         ensure_send_success(send_result, operation="send tool card")
 
     @staticmethod
-    def _tool_progress_header(header: dict[str, Any], success: bool) -> dict[str, Any]:
-        color = "green" if success else "red"
+    def _tool_progress_header(header: dict[str, Any], success: bool, background: str) -> dict[str, Any]:
+        color = "blue" if background else "green" if success else "red"
         result = dict(header)
         for name in ("title", "expanded_title"):
             if name in header:
-                title = escape(header[name]["content"], quote=False)
+                title = header[name]["content"]
+                if background:
+                    arrow, _, label = title.partition(" ")
+                    title = f"{arrow} {background} · {label}"
+                title = escape(title, quote=False)
                 result[name] = {"tag": "markdown", "content": f'<font color="{color}">{title}</font>'}
         return result
 
@@ -131,29 +141,39 @@ class FeishuBriefTools:
         self.sequence = 0
         self.text = ""
         self.truncated = False
-        self.pending: set[str] = set()
+        self.pending: dict[str, int | None] = {}
         self.in_progress = False
+        self.background_status = ""
 
     async def send_tool_progress(self, to: str, event: ChatEvent) -> None:
         if event.event == ChatEventType.TOOL_CALL_RESULT:
-            self.pending.discard(json.loads(event.context)["tool_call_id"])
+            payload = json.loads(event.context)
+            call_id = payload["tool_call_id"]
+            if call_id not in self.pending:
+                return
+            index = self.pending.pop(call_id)
+            if status := _background_status(payload):
+                self.background_status = status
+                # 简要卡跨批次复用，后续标题更新时保留每次调用的回执状态。
+                lines = self.text.split("\n")
+                if index is not None and index < len(lines):
+                    lines[index] = f"【{status}】{lines[index]}"
+                    self.text = self._truncate("\n".join(lines))
+                    await self._update_text()
             if self.card_id is not None and self.in_progress and not self.pending:
                 await self._set_in_progress(False)
             return
 
         calls = json.loads(event.context)
-        self.pending.update(call["tool_call_id"] for call in calls)
+        if not self.pending:
+            self.background_status = ""
         new_text = self.text
-        if not self.truncated:
-            for call in calls:
+        first_index = len(self.text.split("\n")) if self.text else 0
+        for index, call in enumerate(calls, start=first_index):
+            self.pending[call["tool_call_id"]] = None if self.truncated else index
+            if not self.truncated:
                 line = self.formatter._format_tool_title(call, single_line=True)
-                candidate = f"{new_text}\n{line}" if new_text else line
-                if len(candidate) > BRIEF_TOOL_LIST_MAX_CHARS:
-                    prefix = candidate[:BRIEF_TOOL_LIST_MAX_CHARS - 1]
-                    new_text = prefix.removesuffix("\n") + "…"
-                    self.truncated = True
-                    break
-                new_text = candidate
+                new_text = self._truncate(f"{new_text}\n{line}" if new_text else line)
         changed = new_text != self.text
         self.text = new_text
         if not self.text:
@@ -176,16 +196,25 @@ class FeishuBriefTools:
             if not self.in_progress and self.pending:
                 await self._set_in_progress(True)
             if changed:
-                await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
-                self.sequence += 1
-                await self.channel.patch_card_element(
-                    self.card_id, "main", {"text": plain_text(self.text)}, sequence=self.sequence,
-                )
+                await self._update_text()
+
+    def _truncate(self, text: str) -> str:
+        if len(text) <= BRIEF_TOOL_LIST_MAX_CHARS:
+            return text
+        self.truncated = True
+        return text[:BRIEF_TOOL_LIST_MAX_CHARS - 1].removesuffix("\n") + "…"
+
+    async def _update_text(self) -> None:
+        await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
+        self.sequence += 1
+        await self.channel.patch_card_element(
+            self.card_id, "main", {"text": plain_text(self.text)}, sequence=self.sequence,
+        )
 
     async def _set_in_progress(self, in_progress: bool) -> None:
         await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
         self.sequence += 1
-        title = "调用工具中..." if in_progress else "完成工具调用"
+        title = "调用工具中..." if in_progress else self.background_status or "完成工具调用"
         await self.channel.patch_card_element(
             self.card_id, "panel", {"header": collapsible_header(title)}, sequence=self.sequence,
         )

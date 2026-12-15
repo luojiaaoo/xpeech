@@ -36,6 +36,11 @@ class ModelAnomalyGuard:
             return
 
         for tool_call in tool_calls:
+            # 连续等待是正常行为，也会打断其他工具的连续调用计数。
+            if tool_call.name in {"sleep", "wait_tool"}:
+                self._previous_tool_call = None
+                self._repeated_tool_call_count = 0
+                continue
             signature = (
                 tool_call.name,
                 json.dumps(tool_call.arguments, sort_keys=True, ensure_ascii=False),

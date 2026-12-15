@@ -49,7 +49,7 @@
 
 任务管理 API 使用内部 JWT 和 `x-user-id`：`POST /schedules` 返回 `{"task": {...}}`，
 `GET /schedules` 返回 `{"tasks": [...]}`，`DELETE /schedules/{job_id}` 返回
-`{"job_id": "...", "cancelled": true}`。只有飞书交互聊天注册三个定时工具。
+`{"job_id": "...", "cancelled": true}`。飞书通道的交互聊天和非交互任务均可使用创建单次任务、创建周期任务、查看和取消任务这四个工具。
 
 部署必须保持单副本、单 worker；任务表为 `feishu_scheduled_jobs`，不加载旧任务表。
 关闭时停止调度并取消执行中的 HTTP 请求，再关闭连接和客户端。后台结果不提供持久化补发。

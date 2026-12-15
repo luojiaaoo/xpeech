@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
-import type { ToolCallInfo } from '../src/types.ts';
+import type { InteractionType, ToolCallInfo } from '../src/types.ts';
 
 interface InteractionCardProps {
   context: string;
@@ -17,8 +17,17 @@ interface InteractionCardProps {
 
 const sessionId = '018f0000-0000-7000-8000-000000000001';
 
-async function loadInteractionCard(interaction?: { useState: Function; submitAnswer: (answer: string) => Promise<void> }) {
-  const source = readFileSync(new URL('../src/InteractionCard.tsx', import.meta.url), 'utf8');
+type Interaction = {
+  useState: Function;
+  submitAnswer: (answer: string, session: string, interactionId: string, interactionType: InteractionType) => Promise<void>;
+};
+
+function loadInteractionCard(interaction?: Interaction) {
+  return loadCard<InteractionCardProps>('InteractionCard', interaction);
+}
+
+async function loadCard<Props>(name: string, interaction?: Interaction) {
+  const source = readFileSync(new URL(`../src/${name}.tsx`, import.meta.url), 'utf8');
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX },
   });
@@ -32,13 +41,13 @@ async function loadInteractionCard(interaction?: { useState: Function; submitAns
     });
   });
   await component.evaluate();
-  return component.namespace.default as (props: InteractionCardProps) => ReactElement;
+  return component.namespace.default as (props: Props) => ReactElement;
 }
 
 async function renderInteraction(payload: Record<string, unknown>, tool?: ToolCallInfo, readOnly = false, confirmation = false) {
   const InteractionCard = await loadInteractionCard();
   return renderToStaticMarkup(createElement(InteractionCard, {
-    context: JSON.stringify(payload), tool, readOnly, confirmation, sessionId,
+    context: JSON.stringify({ interaction_id: 'form-1', ...payload }), tool, readOnly, confirmation, sessionId,
   }));
 }
 
@@ -70,7 +79,7 @@ test('execution confirmation cards render only confirm and cancel buttons', asyn
 test('the first page shows one question, its option rows and its supplementary input', async () => {
   const html = await renderInteraction({
     questions: [
-      { question: '想选哪些水果？', header: '水果', multiSelect: true,
+      { question: '想选哪些水果？', header: '水果', multi_select: true,
         options: [{ label: '苹果', description: '红色' }, { label: '香蕉', description: '黄色' }] },
       { question: '什么格式？', header: '格式',
         options: [{ label: 'PDF', description: '固定版式' }, { label: 'Markdown', description: '纯文本' }] },
@@ -90,7 +99,7 @@ test('pagination preserves choices and custom answers and submits them once on t
   const questions = [
     { question: '选哪种格式？', header: '格式',
       options: [{ label: 'PDF', description: '固定版式' }, { label: 'Markdown', description: '纯文本' }] },
-    { question: '要哪些水果？', header: '水果', multiSelect: true,
+    { question: '要哪些水果？', header: '水果', multi_select: true,
       options: [{ label: '苹果', description: '红色' }, { label: '香蕉', description: '黄色' }] },
     { question: '还有别的吗？', header: '其他', options },
     { question: '还有问题吗？', header: '问题', options },
@@ -106,9 +115,14 @@ test('pagination preserves choices and custom answers and submits them once on t
         states[slot] = typeof value === 'function' ? value(states[slot]) : value;
       }];
     },
-    submitAnswer: async (answer) => { submissions.push(answer); },
+    submitAnswer: async (answer, session, interactionId, interactionType) => {
+      assert.equal(session, sessionId);
+      assert.equal(interactionId, 'form-1');
+      assert.equal(interactionType, 'question');
+      submissions.push(answer);
+    },
   });
-  const root = InteractionCard({ context: JSON.stringify({ questions }), sessionId });
+  const root = InteractionCard({ context: JSON.stringify({ interaction_id: 'form-1', questions }), sessionId });
   const render = () => {
     hook = 0;
     return (root.type as (props: unknown) => ReactElement)(root.props);
@@ -153,7 +167,7 @@ test('pagination preserves choices and custom answers and submits them once on t
 });
 
 test('history restores checkboxes and supplemental text for the original question index', async () => {
-  const question = { question: '要选哪些？\n1. 可多选', multiSelect: true,
+  const question = { question: '要选哪些？\n1. 可多选', multi_select: true,
     options: [{ label: 'A, B' }, { label: 'B' }, { label: 'C' }] };
   const tool: ToolCallInfo = {
     id: 'ask-1', name: 'ask_user_question', input: {}, status: 'completed', success: true, durationSeconds: 1,
@@ -189,6 +203,7 @@ test('archived legacy forms show question labels as read-only text', async () =>
 });
 
 const executionQuestion = {
+  interaction_id: 'form-1',
   title: '输出问候语', description: '输出 hello',
   tool_name: 'shell', arguments: { command: 'echo hello' }, timeout_seconds: 300,
 };
@@ -197,7 +212,12 @@ test('confirmation buttons submit plain text decisions', async () => {
   const submissions: string[] = [];
   const InteractionCard = await loadInteractionCard({
     useState: (initial: unknown) => [initial, () => {}],
-    submitAnswer: async (answer) => { submissions.push(answer); },
+    submitAnswer: async (answer, session, interactionId, interactionType) => {
+      assert.equal(session, sessionId);
+      assert.equal(interactionId, 'form-1');
+      assert.equal(interactionType, 'execution_confirmation');
+      submissions.push(answer);
+    },
   });
   const root = InteractionCard({ context: JSON.stringify(executionQuestion), sessionId, confirmation: true });
   const card = (root.type as (props: unknown) => ReactElement)(root.props);
@@ -228,6 +248,26 @@ test('structured tool details do not depend on description format or nonempty ar
     assert.ok(details.includes('shell'));
     assert.ok(details.includes('{}'));
     if (description) assert.ok(html.includes(description));
+  }
+});
+
+test('background tool and confirmation cards show receipts without success styling', async () => {
+  const tool: ToolCallInfo = {
+    id: '1', name: 'shell', input: {}, status: 'background', durationSeconds: 1,
+    output: 'receipt', backgroundTaskId: 'a'.repeat(32),
+  };
+  const ToolCallCard = await loadCard<{ tool: ToolCallInfo }>('ToolCallCard');
+  for (const name of ['shell', 'wait_tool']) {
+    const html = renderToStaticMarkup(createElement(ToolCallCard, { tool: { ...tool, name } }));
+    assert.ok(html.includes(name === 'shell' ? '已转入后台执行' : '仍在后台执行'));
+    assert.ok(html.includes('tool-card-background') && !html.includes('tool-card-succeeded'));
+    assert.ok(html.includes('receipt'));
+  }
+  for (const readOnly of [true, false]) {
+    const html = await renderConfirmation(executionQuestion, tool, readOnly);
+    assert.ok(html.includes('已转入后台执行') && html.includes('查看回执'));
+    assert.ok(!html.includes('执行完成') && !html.includes('execution-confirmation-succeeded'));
+    assert.equal((html.match(/<button\b[^>]*disabled/g) || []).length, 2);
   }
 });
 

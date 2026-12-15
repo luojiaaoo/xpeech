@@ -125,8 +125,10 @@ class ShellConfig(BaseModel):
 class ToolConfig(BaseModel):
     """Tool safety configuration settings."""
 
-    max_result_chars: int = Field(default=10_000, ge=1_000, validation_alias="max_result_chars")
-    max_tool_timeout: float = Field(default=300.0, gt=0, validation_alias="max_tool_timeout")
+    model_config = ConfigDict(validate_by_name=True)
+
+    max_result_chars: int = Field(default=10_000, ge=1_000)
+    max_tool_timeout: float = Field(default=300.0, gt=0)
     browser_preview: BrowserPreviewConfig = Field(default_factory=BrowserPreviewConfig)
     shell: ShellConfig = Field(default_factory=ShellConfig)
     mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict, validation_alias="mcpServers")
@@ -146,15 +148,15 @@ class MCPServerSettings(BaseModel):
     command_authorization_token_template: str | None = None
     user_scoped: bool = Field(default=False, description="按用户隔离远程 MCP 连接；stdio 或配置 command_authorization_token_template 时强制隔离")
     headers: dict[str, str] | None = None
-    verify_tls: bool = Field(default=True, validation_alias="verify_tls")
-    enabled_tools: list[str] = Field(default_factory=lambda: ["*"], validation_alias="enabled_tools")
+    verify_tls: bool = True
+    enabled_tools: list[str] = Field(default_factory=lambda: ["*"])
     defer_loading: bool = Field(default=False, description="通过 activate_defer_mcp_tools 按需向模型披露工具定义")
     execution_request_tools: list[str] = Field(default_factory=list)
     execution_request_tool_prompts: dict[str, str] = Field(
         default_factory=dict, description="需要执行确认的工具名或通配模式到模型判断提示词的映射",
     )
-    tool_timeout: float = Field(default=30.0, validation_alias="tool_timeout")
-    connect_timeout: float = Field(default=30.0, gt=0, validation_alias="connect_timeout")
+    tool_timeout: float = 30.0
+    connect_timeout: float = Field(default=30.0, gt=0)
     filter: str | None = Field(default=None, description="资源过滤表达式；省略表示公共 MCP")
 
     @field_validator("filter")

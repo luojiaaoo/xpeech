@@ -1,37 +1,29 @@
 import asyncio
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-import anyio
 from loguru import logger
 
+from ..config.settings import settings
 from ..exceptions import PathProtectionError
 from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import format_exception2llm, format_now
 from .tools.helper import get_tool_model_cls
+from .tools.postprocess import ToolExecutionResult, YieldRequest, check_noninteractive_result
+from .tools.wait_tool import ToolTaskError
+from .tools.wrappers.background import cancel_tool_calls, start_tool_call
 
 TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
 # read_skill 直接返回完整技能正文。
 # activate_defer_mcp_tools 的结果包含后续请求使用的激活标签。
-TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "activate_defer_mcp_tools"})
-
-
-@dataclass(frozen=True)
-class ToolExecutionResult:
-    """记录一次工具调用的结果、状态与耗时。"""
-
-    call: ToolCallRequest
-    value: Any
-    succeeded: bool
-    duration_seconds: float
-    started_at: datetime
+# wait_tool 取回的结果已由原工具处理。
+TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "activate_defer_mcp_tools", "wait_tool"})
 
 
 class ToolExecutor:
@@ -41,7 +33,7 @@ class ToolExecutor:
         self,
         workspace: Path,
         max_result_chars: int,
-        max_tool_timeout: float = 300.0,
+        max_tool_timeout: float = settings.tool.max_tool_timeout,
     ) -> None:
         if max_result_chars < 1:
             raise ValueError("max_result_chars must be positive")
@@ -69,6 +61,7 @@ class ToolExecutor:
         tool_call: ToolCallRequest,
         *,
         tool_call_funcs: dict[str, ToolFunc],
+        not_interactive: bool,
         loop_count: int | None = None,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -84,7 +77,7 @@ class ToolExecutor:
                 raise ValueError(f"Tool is not registered for this request: {tool_call.name}")
             return await self._call_tool_function(
                 tool_call_func,
-                tool_call.arguments,
+                tool_call,
                 session_metadata=session_metadata,
                 user_id=user_id,
                 sender_name=sender_name,
@@ -92,7 +85,7 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count)
+        return await self.run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=not_interactive)
 
     async def execute_function(
         self,
@@ -107,15 +100,12 @@ class ToolExecutor:
         channel: str,
         session_id: str | None = None,
     ) -> ToolExecutionResult:
-        """执行指定的工具函数，共用参数注入、超时和错误处理。
-
-        用于用户确认后的执行。
-        """
+        """执行用户已确认的工具，由 AgentLoop 接管可能返回的 YieldRequest。"""
 
         async def invoke() -> Any:
             return await self._call_tool_function(
                 execution_function,
-                arguments,
+                tool_call.model_copy(update={"arguments": arguments}),
                 session_metadata=session_metadata,
                 user_id=user_id,
                 sender_name=sender_name,
@@ -123,12 +113,18 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        return await self._run_tool_call(tool_call, invoke, loop_count=loop_count)
+        execution = self.run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=False)
+        task, response = start_tool_call(tool_call, execution)
+        try:
+            return await response
+        except asyncio.CancelledError:
+            await cancel_tool_calls(task)
+            raise
 
     async def _call_tool_function(
         self,
         tool_call_func: Callable[..., Awaitable[Any]],
-        arguments: dict[str, Any],
+        tool_call: ToolCallRequest,
         *,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -149,16 +145,19 @@ class ToolExecutor:
             kwargs["channel"] = channel
         if model_info.has_session_id:
             kwargs["session_id"] = session_id
+        if model_info.has_tool_call:
+            kwargs["tool_call"] = tool_call
         if not model_info.has_pydantic_param:
             return await tool_call_func(**kwargs)
-        return await tool_call_func(model_info.model_cls(**arguments), **kwargs)
+        return await tool_call_func(model_info.model_cls(**tool_call.arguments), **kwargs)
 
-    async def _run_tool_call(
+    async def run_tool_call(
         self,
         tool_call: ToolCallRequest,
         invoke: Callable[[], Awaitable[Any]],
         *,
         loop_count: int | None = None,
+        not_interactive: bool,
     ) -> ToolExecutionResult:
         """在超时保护内执行 invoke，并将异常转换为模型可读的结果。"""
         start_time = time.perf_counter()
@@ -173,11 +172,15 @@ class ToolExecutor:
         try:
             async with timeout_scope:
                 value = await invoke()
+                if not_interactive:
+                    check_noninteractive_result(value)
                 if isinstance(value, str) and tool_call.name not in TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS:
                     value = await self._limit_text(tool_call, value, self._max_result_chars)
         except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model
             duration = time.perf_counter() - start_time
-            if isinstance(exc, TimeoutError) and timeout_scope.expired():
+            if isinstance(exc, ToolTaskError):
+                error = str(exc)
+            elif isinstance(exc, TimeoutError) and timeout_scope.expired():
                 error = f"Tool call timed out after {self._max_tool_timeout:g}s"
                 logger.warning(
                     "Tool call timed out loop_count={} tool_name={} args={} timeout={}s duration={:.2f}s",
@@ -240,32 +243,39 @@ class ToolExecutor:
         *,
         channel: str | None = None,
         tool_call_funcs: dict[str, ToolFunc],
-    ) -> AsyncIterator[ToolExecutionResult]:
-        """并发执行工具调用，每完成一个就立即产出对应结果。"""
+        not_interactive: bool,
+        allow_background: bool,
+    ) -> AsyncGenerator[ToolExecutionResult, None]:
+        """并发执行工具调用。开启 allow_background 时，调用方负责接管 YieldRequest。"""
 
-        # 生成器可能暂停在 yield 等待用户回答，不能跨 yield 持有 TaskGroup。
+        # 生成器可能在 yield 处被关闭，不能跨 yield 持有 TaskGroup。
         # aclose() 注入的 GeneratorExit 会被 TaskGroup 包装成异常组。
-        tasks = [
-            asyncio.create_task(
-                self.execute_one(
-                    tool_call,
-                    tool_call_funcs=tool_call_funcs,
-                    loop_count=loop_count,
-                    session_metadata=session_metadata,
-                    user_id=user_id,
-                    sender_name=sender_name,
-                    channel=channel,
-                    session_id=session_id,
-                )
+        tasks = set()
+        responses = []
+        for call in tool_calls:
+            execution = self.execute_one(
+                call,
+                tool_call_funcs=tool_call_funcs,
+                not_interactive=not_interactive,
+                loop_count=loop_count,
+                session_metadata=session_metadata,
+                user_id=user_id,
+                sender_name=sender_name,
+                channel=channel,
+                session_id=session_id,
             )
-            for tool_call in tool_calls
-        ]
+            if allow_background:
+                task, response = start_tool_call(call, execution)
+            else:
+                task = response = asyncio.create_task(execution)
+            tasks.add(task)
+            responses.append(response)
         try:
-            for completed in asyncio.as_completed(tasks):
-                yield await completed
+            for completed in asyncio.as_completed(responses):
+                result = await completed
+                if isinstance(result.value, YieldRequest):
+                    # 此后由接收 YieldRequest 的主循环负责交接或取消。
+                    tasks.discard(result.value.task)
+                yield result
         finally:
-            for task in tasks:
-                if not task.done():
-                    task.cancel()
-            with anyio.CancelScope(shield=True):
-                await asyncio.gather(*tasks, return_exceptions=True)
+            await cancel_tool_calls(*tasks)

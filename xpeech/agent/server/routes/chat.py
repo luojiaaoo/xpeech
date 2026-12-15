@@ -3,9 +3,11 @@
 from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.sse import EventSourceResponse
+from pydantic import Json
 
+from ....utils.answer import InteractionType
 from ....utils.channel_jwt import UserJWTAuth
 from ...execute import execute_chat, execute_chat_stream
 from ...loop import AgentLoop, PendingAnswer
@@ -48,21 +50,32 @@ async def stop_chat(
 
 
 # Preserve the OpenAPI operation ID used by existing clients.
-@router.post("/answer", operation_id="answer_question_answer_post")
+@router.post(
+    "/answer", operation_id="answer_question_answer_post",
+    responses={409: {"description": "交互已结束或与当前等待的交互不匹配"}},
+)
 async def submit_answer(
     user_id: Annotated[str, Depends(authenticated_user_id)],
     session_id: Annotated[str, Depends(session_id_header)],
     answer: Annotated[str, Form(description="表单回答的 Markdown 原文，或执行确认的纯文本 confirm / cancel")],
+    interaction_id: Annotated[str, Form(min_length=1, description="交互事件 context 中的 interaction_id")],
+    interaction_type: Annotated[InteractionType, Form(description="原交互事件的 event 字段值")],
+    extra_data: Annotated[Json[dict[str, Any]] | None, Form(description="通道附加数据，JSON 对象字符串，仅在接口层校验")] = None,
 ):
     """提交用户答复并唤醒正在等待的 Agent 循环。"""
     pending_answer: PendingAnswer | None = AgentLoop.PENDING_ANSWERS.get(
         (user_id, session_id)
     )
-    if pending_answer is not None:
-        pending_answer.answer = answer
-        pending_answer.event.set()
-        return {"message": "Answer received"}
-    return {"message": "Question event not found"}
+    if (
+        pending_answer is None
+        or pending_answer.interaction_id != interaction_id
+        or pending_answer.interaction_type != interaction_type
+        or pending_answer.event.is_set()
+    ):
+        raise HTTPException(status_code=409, detail="该交互已结束或与当前等待的交互不匹配")
+    pending_answer.answer = answer
+    pending_answer.event.set()
+    return {"message": "Answer received"}
 
 
 async def chat_events(

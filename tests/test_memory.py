@@ -47,7 +47,8 @@ async def test_context_reads_memory(tmp_path, monkeypatch, memory):
     )
 
     contexts = await asyncio.wait_for(context_prompt_module.build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, not_interactive=False, token_counts={},
+        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        not_interactive=False,
     ), 5)
     memories = [message for message in contexts if message["content"].startswith("<system-reminder>\n## Long-term Memory\n")]
 
@@ -101,9 +102,11 @@ class TestMemoryConsolidator:
                 tool_calls=[tool_call],
             )
 
-        async def execute_tools(tool_calls, *, tool_call_funcs):
+        async def execute_tools(tool_calls, *, tool_call_funcs, not_interactive, allow_background):
             assert tool_calls == [tool_call]
             assert tool_call_funcs == {}
+            assert not_interactive is True
+            assert allow_background is False
             yield ToolExecutionResult(
                 call=tool_call,
                 value="saved",

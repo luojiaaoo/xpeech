@@ -12,7 +12,7 @@ from xpeech.agent.loop import AgentLoop
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
-from xpeech.agent.tools.execution_request import ExecutionConfirmationParam, ExecutionDecision, build_execution_request_tool
+from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
 from xpeech.provider.schema import ToolCallRequest
 from xpeech.subapp.channel.feishu import conversation as conversation_module
 from xpeech.subapp.channel.feishu import delivery, tools
@@ -334,10 +334,11 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
         ])
         for call_id in ["b", "a"]:
             yield tool_event(ChatEventType.EXECUTION_CONFIRMATION, {
-                "title": f"确认 {call_id}", "description": "执行命令",
+                "interaction_id": f"confirm-{call_id}", "title": f"确认 {call_id}", "description": "执行命令",
                 "tool_call_id": call_id, "tool_name": "shell",
                 "arguments": {"command": call_id.upper()}, "timeout_seconds": 300,
             })
+            assert list(bridge.interactions.interaction_cards) == [f"question-{call_id}"]
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
             "tool_call_id": "b", "name": "shell", "result": "RuntimeError: B failed", "success": False, "duration_seconds": 0,
         })
@@ -364,6 +365,70 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
         button = card["body"]["elements"][-1]["columns"][0]["elements"][0]
         assert button["behaviors"][0]["value"]["decision"] == "confirm"
         assert button["behaviors"][0]["value"]["tool_call_id"] == call_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["detailed", "brief"])
+async def test_background_receipts_are_distinct_from_success_in_tool_and_confirmation_cards(monkeypatch, mode):
+    bridge = bridge_with_channel()
+    bridge.conversation.output_mode = mode
+    channel = bridge.channel
+    channel.send = AsyncMock(return_value=SendResult(success=True, message_id="confirm"))
+    channel.update_card = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
+
+    async def events(*_args, **_kwargs):
+        for call_id, name in [("a", "shell"), ("b", "wait_tool"), ("c", "wait_tool")]:
+            yield tool_event(ChatEventType.TOOL_CALL, [{"tool_call_id": call_id, "name": name, "arguments": {}}])
+            if call_id == "a":
+                yield tool_event(ChatEventType.EXECUTION_CONFIRMATION, {
+                    "interaction_id": f"confirm-{call_id}", "title": "确认",
+                    "description": "执行命令", "tool_call_id": call_id,
+                    "tool_name": name, "arguments": {}, "timeout_seconds": 300,
+                })
+            payload = {"tool_call_id": call_id, "name": name, "success": True, "result": "output"}
+            if call_id != "c":
+                payload["background_task_id"] = "a" * 32
+            yield tool_event(ChatEventType.TOOL_CALL_RESULT, payload)
+
+    monkeypatch.setattr(conversation_module, "iter_chat_events", events)
+    await bridge.consume([message()])
+    card = channel.update_card.await_args.args[1]
+    assert card["header"]["template"] == "blue"
+    assert "已转入后台执行" in json.dumps(card, ensure_ascii=False)
+    assert "执行完成" not in json.dumps(card, ensure_ascii=False)
+    assert all(col["elements"][0]["disabled"] for col in card["body"]["elements"][-1]["columns"])
+    headers = [call.args[2]["header"]["title"]["content"] for call in channel.patch_card_element.await_args_list
+               if call.args[1] == "panel" and "调用工具中" not in call.args[2]["header"]["title"]["content"]]
+    assert "已转入后台执行" in headers[0] and "仍在后台执行" in headers[1]
+    if mode == "detailed":
+        assert all('color="blue"' in header for header in headers[:2])
+        assert 'color="green"' in headers[2]
+    else:
+        assert headers[2] == "> 完成工具调用"
+        summaries = [call.args[2]["text"]["content"] for call in channel.patch_card_element.await_args_list
+                     if call.args[1] == "main"]
+        assert summaries[-1].splitlines() == [
+            "【已转入后台执行】shell · {}", "【仍在后台执行】wait_tool · {}", "wait_tool · {}",
+        ]
+
+
+@pytest.mark.asyncio
+async def test_brief_mode_marks_only_the_background_call_when_results_arrive_out_of_order(monkeypatch):
+    bridge = bridge_with_channel()
+    brief = tools.FeishuBriefTools(bridge.channel, bridge.tools.formatter)
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
+    await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
+        {"tool_call_id": key, "name": "shell", "arguments": {"command": key}} for key in ("a", "b")
+    ]))
+    await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
+        "tool_call_id": "b", "name": "shell", "background_task_id": "b" * 32, "success": True,
+    }))
+    await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
+        "tool_call_id": "a", "name": "shell", "success": True,
+    }))
+    assert brief.text.splitlines() == ['shell · {"command":"a"}', '【已转入后台执行】shell · {"command":"b"}']
+    assert "已转入后台执行" in bridge.channel.patch_card_element.await_args.args[2]["header"]["title"]["content"]
 
 
 @pytest.mark.asyncio
@@ -565,9 +630,9 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
 
     sandbox = SimpleNamespace(idle_timeout=60, run=run)
     monkeypatch.setattr(shell_module.sandbox, "SandboxExecutor", lambda *_args, **_kwargs: sandbox)
-    shell = build_execution_request_tool(
+    shell = wrap_tool(
         shell_module.build_shell_tools(tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user")),
-        ExecutionConfirmationParam(callback=lambda _: ExecutionDecision.ALLOW),
+        requires_confirmation=ExecutionConfirmationParam(callback=lambda _: ExecutionDecision.ALLOW),
     )
     calls = [
         ToolCallRequest(id=call_id, name="shell", arguments={
@@ -581,7 +646,10 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
 
     async def events(*_args, **_kwargs):
         response = SimpleNamespace(tool_calls=calls, content="", tool_call_funcs={"shell": shell})
-        async for event in agent.tool_call(response, [], 0, "alice", "session", "Alice", channel="test"):
+        async for event in agent.tool_call(
+            response, [], 0, "alice", "session", "Alice", channel="test",
+            not_interactive=False,
+        ):
             if event["event"] == "tool_call_result":
                 result = json.loads(event["context"])
                 results[result["tool_call_id"]] = result["success"]

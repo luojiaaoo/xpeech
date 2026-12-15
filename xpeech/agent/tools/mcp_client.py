@@ -35,7 +35,7 @@ from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filt
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
 from ..skills.skill import SkillsLoader
-from .execution_request import ExecutionConfirmationParam, build_execution_request_tool, execution_request_schema
+from .wrappers import ExecutionConfirmationParam, register_tool
 
 _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
     (
@@ -1018,7 +1018,6 @@ def _persistent_registration_key(registration: MCPServerRegistration) -> tuple[A
         loader.channel if loader is not None else None,
         loader.user_id if loader is not None else None,
         loader.user_organization if loader is not None else None,
-        loader.not_interactive if loader is not None else False,
     )
 
 
@@ -1218,7 +1217,6 @@ def register_mcp_bindings(
     provider: Any,
     execution_request_tools: list[str],
     execution_request_tool_prompts: Mapping[str, str] | None,
-    not_interactive: bool,
 ) -> None:
     if not task.done() or task.cancelled():
         return
@@ -1242,20 +1240,10 @@ def register_mcp_bindings(
     # Keep this callback synchronous: chat must see either none or all of this
     # server's tools, with schemas and callables drawn from the same snapshot.
     for binding in bindings:
-        tool_json, tool_func = binding.schema, binding.func
-        original_name = tool_func.mcp_original_name
-        confirmation = confirmation_for(original_name)
-        if confirmation is not None:
-            if not_interactive and confirmation.prompt is None:
-                continue
-            tool_func = build_execution_request_tool(
-                tool_func,
-                requires_confirmation=confirmation,
-                not_interactive=not_interactive,
-            )
-            tool_func.mcp_original_name = original_name
-            tool_json = execution_request_schema(
-                tool_json,
-                requires_confirmation=confirmation,
-            )
-        provider.register_mcp_tool(tool_func, tool_json=tool_json, defer_loading=registration.defer_loading)
+        register_tool(
+            provider,
+            binding.func,
+            requires_confirmation=confirmation_for(binding.func.mcp_original_name),
+            mcp_schema=binding.schema,
+            defer_loading=registration.defer_loading,
+        )

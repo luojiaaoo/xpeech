@@ -124,7 +124,7 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   api.setEmbeddedJWT('business.jwt.signature', '张三', metadata);
   await api.streamChat('hello', [], () => {}, { sessionId: first, signal: controller.signal });
   const answer = '- 要哪些水果？ → 苹果, 香蕉（补充：已经确认）';
-  await api.submitAnswer(answer, first);
+  await api.submitAnswer(answer, first, 'form-1', 'question');
   await api.streamChat('new conversation', [], () => {}, { sessionId: next });
   assert.equal(sockets.length, 2);
   assert.equal(sockets[0].url, 'wss://assistant.test/api/chat/ws');
@@ -138,6 +138,9 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   }
   assert.equal(calls[0].url, '/api/answer');
   assert.equal((calls[0].init.body as FormData).get('answer'), answer);
+  assert.equal((calls[0].init.body as FormData).get('interaction_id'), 'form-1');
+  assert.equal((calls[0].init.body as FormData).get('interaction_type'), 'question');
+  assert.equal((calls[0].init.body as FormData).has('extra_data'), false);
   assert.equal((calls[0].init.headers as Headers).get('x-session-id'), first);
   await api.historyApi.list();
   await api.historyApi.get(first);
@@ -158,7 +161,10 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   assert.equal(starts.at(-1).sender_name, null);
   assert.deepEqual(starts.at(-1).session_metadata, {});
   await api.streamChat('standalone conversation', [], () => {}, { sessionId: next });
-  await api.submitAnswer('standalone answer', next);
+  const extraData = { details: { ids: [1, '甲'] } };
+  await api.submitAnswer('confirm', next, 'form-2', 'execution_confirmation', extraData);
+  assert.equal((calls.at(-1)!.init.body as FormData).get('extra_data'), JSON.stringify(extraData));
+  assert.equal((calls.at(-1)!.init.body as FormData).get('interaction_type'), 'execution_confirmation');
   assert.equal(sockets.length, 4);
   assert.equal(starts.at(-1).session_id, next);
   assert.equal((calls.at(-1)!.init.headers as Headers).get('x-session-id'), next);
@@ -291,14 +297,14 @@ test('chat, synchronous chat, stop and answers reject missing or empty session I
     await assert.rejects(api.streamChat('hello', [], () => {}, { sessionId }), /sessionId/);
     await assert.rejects(api.chatSync('hello', [], { sessionId }), /sessionId/);
     await assert.rejects(api.stopChat(sessionId), /sessionId/);
-    await assert.rejects(api.submitAnswer('yes', sessionId), /sessionId/);
+    await assert.rejects(api.submitAnswer('yes', sessionId, 'form-1', 'question'), /sessionId/);
   }
   await assert.rejects(api.streamChat('hello', [], () => {}), /sessionId/);
   await assert.rejects(api.chatSync('hello'), /sessionId/);
 });
 
 test('question answers require backend acknowledgement and report missing waiters', async () => {
-  let response = Response.json({ message: 'Question event not found' });
+  let response = Response.json({ detail: 'expired' }, { status: 409 });
   let expired = 0;
   const context = vm.createContext({
     Headers, FormData, Event,
@@ -312,16 +318,16 @@ test('question answers require backend acknowledgement and report missing waiter
   const api = module.namespace as { setEmbeddedJWT: Function; submitAnswer: Function };
 
   const sessionId = '018f0000-0000-7000-8000-000000000001';
-  await assert.rejects(api.submitAnswer('yes', sessionId), /答案未被接收/);
+  await assert.rejects(api.submitAnswer('yes', sessionId, 'form-1', 'question'), /答案未被接收/);
   response = Response.json({ message: 'unexpected' });
-  await assert.rejects(api.submitAnswer('yes', sessionId), /后端未确认收到答案/);
+  await assert.rejects(api.submitAnswer('yes', sessionId, 'form-1', 'question'), /后端未确认收到答案/);
   response = Response.json({ message: 'Answer received' });
-  await api.submitAnswer('yes', sessionId);
+  await api.submitAnswer('yes', sessionId, 'form-1', 'question');
   response = new Response('upstream unavailable', { status: 502 });
-  await assert.rejects(api.submitAnswer('yes', sessionId), /upstream unavailable/);
+  await assert.rejects(api.submitAnswer('yes', sessionId, 'form-1', 'question'), /upstream unavailable/);
   api.setEmbeddedJWT('expired.jwt.signature');
   response = new Response('JWT expired', { status: 401 });
-  await assert.rejects(api.submitAnswer('yes', sessionId), /JWT expired/);
+  await assert.rejects(api.submitAnswer('yes', sessionId, 'form-1', 'question'), /JWT expired/);
   assert.equal(expired, 1);
 });
 

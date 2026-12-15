@@ -1,5 +1,8 @@
 """Stop forwarding preserves the existing cookie/JWT user and session contract."""
 
+import json
+from urllib.parse import parse_qs
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -12,6 +15,48 @@ from xpeech.subapp.channel.web_client.routes.proxy import create_proxy_router
 from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
 
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
+
+
+@pytest.mark.parametrize("extra_data", [None, {}, {"details": ["补充", 42]}])
+def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, monkeypatch, extra_data):
+    def current_user():
+        return User(user_id="alice", username="Alice", password_hash="unused")
+
+    app = FastAPI()
+    app.include_router(create_proxy_router(
+        "http://backend.test", current_user, current_user,
+        JsonlEventHistoryRepository(tmp_path), "test_cookie",
+    ))
+
+    def respond(request):
+        assert request.url.path == "/answer"
+        assert request.headers["x-session-id"] == SESSION_ID
+        form = parse_qs(request.content.decode())
+        if extra_data is not None:
+            assert json.loads(form.pop("extra_data")[0]) == extra_data
+        assert form == {
+            "answer": ["confirm"], "interaction_id": ["form-1"], "interaction_type": ["execution_confirmation"],
+        }
+        return httpx.Response(409, json={"detail": "expired"})
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(backend.httpx, "AsyncClient", lambda **kwargs: client_class(
+        transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    client = TestClient(app, headers={"x-session-id": SESSION_ID})
+    data = {"answer": "confirm", "interaction_id": "form-1"}
+    assert client.post("/api/answer", data=data).status_code == 422
+    assert client.post("/api/answer", data={**data, "interaction_type": "unknown"}).status_code == 422
+    assert client.post(
+        "/api/answer", data={"answer": "confirm", "interaction_type": "execution_confirmation"},
+    ).status_code == 422
+    data["interaction_type"] = "execution_confirmation"
+    assert client.post("/api/answer", data={**data, "extra_data": "[]"}).status_code == 422
+    if extra_data is not None:
+        data["extra_data"] = json.dumps(extra_data)
+    response = client.post("/api/answer", data=data)
+    assert response.status_code == 409
+    assert response.json() == {"detail": "expired"}
 
 
 @pytest.mark.parametrize("identity", ["cookie", "jwt"])
@@ -73,6 +118,8 @@ def test_chat_control_proxy_forwards_verified_identity_session_and_response(
         assert session_header["required"] is True
         for invalid_id in (None, "", "default", "not-a-uuid", SESSION_ID.upper()):
             headers = {} if invalid_id is None else {"x-session-id": invalid_id}
-            invalid = client.post(path, headers=headers, data={"content": "[]", "answer": "yes"})
+            invalid = client.post(path, headers=headers, data={
+                "content": "[]", "answer": "yes", "interaction_id": "form-1", "interaction_type": "question",
+            })
             assert invalid.status_code == 422
         assert len(requests) == 1

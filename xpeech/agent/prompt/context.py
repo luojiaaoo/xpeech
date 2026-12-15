@@ -105,6 +105,7 @@ async def build_context_messages(
     await add("用户上下文", await memory.get_self_improvement_context())
     await add("技能", await SkillsLoader(
         workspace, user_id=user_id, channel=channel, user_organization=user_organization,
-        not_interactive=not_interactive,
     ).build_skills_prompt())
+    if not_interactive:
+        await add("用户上下文", "当前处于非交互模式。")
     return messages

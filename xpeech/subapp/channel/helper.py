@@ -13,7 +13,7 @@ from asyncer import asyncify
 from httpx_sse import EventSource
 from yarl import URL
 
-from ...utils.answer import QuestionForm
+from ...utils.answer import InteractionType, QuestionForm
 from ...utils.channel_jwt import UserTokenParams, create_token
 
 
@@ -173,6 +173,15 @@ def format_form_answer(form: QuestionForm, values: dict[str, Any]) -> str:
     return "\n".join(lines) or "用户未填写答案。"
 
 
+def answer_form(
+    answer: str, interaction_id: str, interaction_type: InteractionType, extra_data: dict[str, Any] | None,
+) -> dict[str, str]:
+    data = {"answer": answer, "interaction_id": interaction_id, "interaction_type": interaction_type}
+    if extra_data is not None:
+        data["extra_data"] = json.dumps(extra_data, ensure_ascii=False)
+    return data
+
+
 async def submit_answer(
     user_id: str,
     answer: str,
@@ -180,6 +189,9 @@ async def submit_answer(
     channel: str,
     *,
     session_id: str,
+    interaction_id: str,
+    interaction_type: InteractionType,
+    extra_data: dict[str, Any] | None = None,
 ) -> httpx.Response:
     """Submit an interaction answer and return the backend response without changing its status."""
 
@@ -188,7 +200,7 @@ async def submit_answer(
         return await client.post(
             answer_url,
             headers={**_backend_headers(BackendUserParams(user_id, channel)), "x-session-id": session_id},
-            data={"answer": answer},
+            data=answer_form(answer, interaction_id, interaction_type, extra_data),
         )
 
 
@@ -199,8 +211,14 @@ async def deliver_answer(
     channel: str,
     *,
     session_id: str,
+    interaction_id: str,
+    interaction_type: InteractionType,
+    extra_data: dict[str, Any] | None = None,
 ) -> None:
-    response = await submit_answer(user_id, answer, chat_url, channel, session_id=session_id)
+    response = await submit_answer(
+        user_id, answer, chat_url, channel, session_id=session_id,
+        interaction_id=interaction_id, interaction_type=interaction_type, extra_data=extra_data,
+    )
     response.raise_for_status()
 
 

@@ -41,10 +41,15 @@ def _get_guidelines(channel: str) -> str:
                 - When creating a new archive to send a batch of files to the user, prefer ZIP (`.zip`) or 7z (`.7z`), with ZIP as the default for compatibility.
                 - Deliver existing archives in their original format, such as a Linux source release in `.tar.gz` or `.tar.xz`, unless the user asks to convert it.
 
+                ## Waiting for tools
+                - Where offered, `yield_time_ms` sets the wait for a result in integer milliseconds (minimum 1000). Use a short wait when you can proceed with other work, a longer wait when you need the result next. It never extends execution time.
+                - A response with status `running` is a receipt, not completion. Continue independent work, then call `wait_tool` with that task_id. If still running, wait again. Prefer long waits over polling. Never repeat the original action to get its result.
+                - Collect results needed for your answer with `wait_tool`. Results are never injected automatically. You can use the same task_id in a later turn of this session. In non-interactive mode, each request starts a new session, so collect results before finishing.
+
                 ## Shell Execution
                 - **Keep shell calls non-interactive and bounded.** Provide input and flags up front so commands can finish without waiting for a prompt, a keypress, or terminal input.
                 - Use finite reads such as `head` and `tail -n`. Pass queries directly to `sqlite3` so it exits after returning the result. Avoid interactive tools and commands that wait indefinitely.
-                - Set `timeout_ms` for potentially slow shell calls and check progress with short status calls. If the task needs a background process, limit its lifetime, redirect stdin from `/dev/null` and stdout/stderr to a log, and read a bounded portion of that log in a separate call.
+                - Set `timeout_ms` for potentially slow shell calls. Keep commands attached and use `yield_time_ms` for work you will collect with `wait_tool`. For a separate service, bound its lifetime, redirect stdin from `/dev/null` and stdout/stderr to a log, and read a bounded portion of the log separately.
 
                 ## Command-Line Tools
                 - Text and files: `rg` to search text, `fdfind` to find files, `sed` and `awk` to transform text, `sort` and `uniq` to sort and deduplicate, `cut` to select fields, `wc` to count, `diff` to compare, and `iconv` to convert encodings. Use `file` to identify formats and `zip` / `unzip` to package or unpack attachments.

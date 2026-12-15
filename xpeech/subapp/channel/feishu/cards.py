@@ -3,8 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ....agent.tools.execution_request import EXECUTION_PARAMETERS
-from ....utils.answer import ChoiceQuestion, ExecutionConfirmation, QuestionForm
+from ....utils.answer import EXECUTION_PARAMETERS, ChoiceQuestion, ExecutionConfirmationContext, QuestionContext
 from .formatting import collapsible_header, ensure_markdown, plain_text
 
 
@@ -86,14 +85,14 @@ def build_feishu_interaction_card(
     answers: dict[str, Any] | None = None, confirmation: bool = False,
 ) -> dict[str, Any]:
     if confirmation:
-        prompt = ExecutionConfirmation.model_validate_json(context)
+        prompt = ExecutionConfirmationContext.model_validate_json(context)
         return _build_feishu_confirm_card(prompt, tool_result, disabled=disabled)
-    form = QuestionForm.model_validate_json(context)
+    form = QuestionContext.model_validate_json(context)
     return _build_feishu_form_card(form, disabled=disabled, answers=answers)
 
 
 def _build_feishu_confirm_card(
-    prompt: ExecutionConfirmation, tool_result: dict[str, Any] | None, *, disabled: bool = False,
+    prompt: ExecutionConfirmationContext, tool_result: dict[str, Any] | None, *, disabled: bool = False,
 ) -> dict[str, Any]:
     elements: list[dict[str, Any]] = []
     description = prompt.description
@@ -122,17 +121,20 @@ def _build_feishu_confirm_card(
             "content": f"请在 {prompt.timeout_seconds} 秒内确认；取消或超时均不会执行。",
         })
 
-    success = tool_result["success"] if tool_result is not None else None
+    success = None
     if tool_result is not None:
+        background = bool(tool_result.get("background_task_id"))
+        if not background:
+            success = tool_result["success"]
         value = tool_result["result"]
         result_text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
         elements.append({
             "tag": "markdown",
-            "content": ensure_markdown("执行失败" if success is False else "执行完成"),
+            "content": "已转入后台执行" if background else "执行失败" if success is False else "执行完成",
         })
         elements.append({
             "tag": "collapsible_panel", "expanded": False,
-            "header": collapsible_header("结果"),
+            "header": collapsible_header("后台任务回执" if background else "结果"),
             "elements": [{"tag": "markdown", "content": ensure_markdown(result_text, 6000)}],
         })
     buttons = [
@@ -155,7 +157,7 @@ def _build_feishu_confirm_card(
 
 
 def _build_feishu_form_card(
-    form: QuestionForm, *, disabled: bool = False, answers: dict[str, Any] | None = None,
+    form: QuestionContext, *, disabled: bool = False, answers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     answers = answers or {}
     elements: list[dict[str, Any]] = []
