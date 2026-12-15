@@ -140,7 +140,7 @@ filter: channel("crm") or org("公司/研发/", "公司/平台/") or user_id("al
 ```
 
 ```toml
-[tool.mcp_servers.crm-api]
+[tool.mcpServers.crm-api]
 url = "https://crm.example.com/mcp"
 filter = 'channel("crm") and not org("公司/销售/")'
 ```
@@ -807,8 +807,9 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 ## MCP 工具
 
-外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcp_servers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。
-升级已有部署时，请将 `[tool.mcpServers.<name>]` 改为 `[tool.mcp_servers.<name>]`，否则对应的 MCP 服务不会加载。请同时从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
+外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。
+已有的 `[tool.mcp_servers.<name>]` 配置仍可读取。两种写法同时出现时，以 `[tool.mcpServers]` 下的配置为准。
+升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
@@ -822,7 +823,7 @@ Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看�
 stdio Server 示例：
 
 ```toml
-[tool.mcp_servers.filesystem]
+[tool.mcpServers.filesystem]
 description = "读写工作区文件；任务需要本地文件操作时可等待此服务就绪"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
@@ -835,7 +836,7 @@ tool_timeout = 30
 远程 MCP Server 示例：
 
 ```toml
-[tool.mcp_servers.my-api]
+[tool.mcpServers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
 defer_loading = true

@@ -125,11 +125,13 @@ class ShellConfig(BaseModel):
 class ToolConfig(BaseModel):
     """Tool safety configuration settings."""
 
+    model_config = ConfigDict(validate_by_name=True)
+
     max_result_chars: int = Field(default=10_000, ge=1_000)
     max_tool_timeout: float = Field(default=300.0, gt=0)
     browser_preview: BrowserPreviewConfig = Field(default_factory=BrowserPreviewConfig)
     shell: ShellConfig = Field(default_factory=ShellConfig)
-    mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict)
+    mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict, validation_alias="mcpServers")
 
 
 class MCPServerSettings(BaseModel):
