@@ -10,7 +10,9 @@ uv run python "$SKILL_DIR/scripts/office.py" render report.pdf --pages 1 --out-d
 uv run --with 'openpyxl>=3.1.5,<4' python "$SKILL_DIR/scripts/office.py" render budget.xlsx --sheet '汇总' --range A1:D20
 ```
 
-`--pages` 使用从 1 开始的页码或闭区间。页码对应渲染后的 PDF，工作表可能分页。省略 `--pages` 会渲染全部页面。页数未知时可加 `--max-pages 8`，超出上限会返回总页数，便于随后按范围渲染。`--range` 要和 `--sheet` 一起使用。
+`--pages` 使用从 1 开始的页码或闭区间。页码以导出的 PDF 为准，工作表可能分页，隐藏幻灯片可能被跳过。省略 `--pages` 会选中全部页面。页数未知时可先只加 `--max-pages`，例如用 `--max-pages 8` 预览 PDF。选页超过上限时，命令会在生成 PNG 前中止，并在错误信息中报告 PDF 的总页数，随后可用 `--pages` 选页。`--range` 要和 `--sheet` 一起使用。
+
+审查 PowerPoint 页面时，从生成的 PNG 中用 `read_image` 逐张查看，整次审查合计最多读取 3 张，包含复查时读的图片。
 
 Office 文件先由 LibreOffice 生成临时 PDF，再由 Poppler 输出 PNG。PNG 写入 `--out-dir` 下本次独立的子目录，默认父目录为工作区的 `office-review`。用 `read_image` 打开命令返回的图片路径。需要程序化读取结果时使用 `--json`。
 
