@@ -251,10 +251,11 @@ Swagger 会调用 `/token` 校验密钥并签发带 channel `kid`、有效期
 - `feishu.app_secret`：飞书应用密钥
 - `feishu.output_mode`：`detailed`（默认）显示思考和工具详情，`brief` 隐藏思考并将工具名称和参数汇总到一张折叠卡片，列表最多 3000 字符
 
-Docker 镜像会从 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.89` 标签编译
+Docker 镜像会从 GitHub 官方仓库 `larksuite/cli` 的 `v1.0.101` 标签编译
 `lark-cli` 和非阻塞的 `/usr/local/bin/lark-cli-auth`。独立的 `lark-token-manager` 服务负责设备授权、
 令牌加密存储和周期刷新；`lark-cli` 通过内部接口取得当前 Xpeech session 的短期令牌。
-`app_id`、`app_secret` 只由 lark-token-manager 在运行时读取，修改后重启服务即可。
+`app_id` 会编入 CLI，修改后需要重建 backend 镜像。授权用的 `app_secret` 由服务在运行时读取，
+修改后重建相关容器即可。
 backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 的内部地址。
 
 托管模式下，backend 为每条 Shell 命令注入 `SHELL_USER_JWT`。
@@ -442,8 +443,7 @@ docker compose logs -f lark-token-manager backend nginx feishu web_client
 `browser_preview`；共享 PostgreSQL 数据保存在 `postgres`，Web 对话事件历史保存在
 `web_client/session_history`，缓存目录不做宿主机磁盘映射。`conf.toml` 以只读方式挂载，
 应用直接读取其中的连接配置；`.env` 用于 Compose 的变量插值。普通运行时配置修改后重建容器
-即可生效；`feishu.app_id` 或 `feishu.app_secret` 修改后需要增加 `--build` 重新编译 lark-cli 和
-lark-cli-auth：
+即可生效。修改 `feishu.app_id` 或升级 lark-cli 时，需要增加 `--build` 重建 backend 镜像：
 
 ```bash
 docker compose up -d --force-recreate lark-token-manager backend nginx feishu web_client
@@ -654,7 +654,7 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
 - `/help`：显示可用命令列表并结束本次请求。
 - `/new`：先总结当前上下文并保存需要保留的记忆，再清空会话历史，开始新会话。
 - `/clear`：直接清空会话历史，不进行记忆总结。
-- `/feishu-auth`：为当前用户发起飞书设备授权，一次申请预设的 228 项权限。命令后的文字会被忽略。
+- `/feishu-auth`：为当前用户发起飞书设备授权，申请适配 lark-cli `v1.0.101` 的 223 项预设用户权限和 `offline_access`。当前授权已覆盖清单时直接复用。命令后的文字会被忽略。
   授权待确认时，命令回复包含 Markdown 授权链接和可选的验证码提示。
   Web 和飞书私聊均可点击确认。已有授权覆盖全部预设权限时，服务会复用可用的访问令牌，或刷新后重新核对权限。
 

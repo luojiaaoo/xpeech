@@ -51,7 +51,9 @@ async def authorize_feishu(_loop: "AgentLoop", message: InboundMessage) -> Comma
     return CommandReply(type="raw", content="暂时无法发起飞书授权，请稍后重试。")
 
 
-# Fixed user OAuth scopes supplied for the one-click command.
+# User OAuth scopes for the visible lark-cli v1.0.101 commands.
+# Keep contact:user.base:readonly for Drive collaborator names and avatars.
+# Xpeech also requests im:message.send_as_user for sending and sharing as a user.
 FEISHU_AUTH_SCOPES = (
     "application:app_slash_command:read",
     "application:app_slash_command:write",
@@ -128,7 +130,6 @@ FEISHU_AUTH_SCOPES = (
     "calendar:calendar:update",
     "contact:user.base:readonly",
     "contact:user.basic_profile:readonly",
-    "contact:user.employee:readonly",
     "contact:user:search",
     "docs:document.comment:create",
     "docs:document.comment:delete",
@@ -151,7 +152,6 @@ FEISHU_AUTH_SCOPES = (
     "docs:permission.setting:write_only",
     "docs:secure_label:readonly",
     "docs:secure_label:write_only",
-    "docx:document",
     "docx:document:create",
     "docx:document:readonly",
     "docx:document:write_only",
@@ -251,6 +251,7 @@ FEISHU_AUTH_SCOPES = (
     "spark:app:write",
     "spark:directory.user.id_convert:read",
     "task:attachment:write",
+    "task:comment:read",
     "task:comment:write",
     "task:custom_field:read",
     "task:custom_field:write",
@@ -260,7 +261,6 @@ FEISHU_AUTH_SCOPES = (
     "task:task:write",
     "task:tasklist:read",
     "task:tasklist:write",
-    "vc:meeting.bot.join:write",
     "vc:meeting.interaction:write",
     "vc:meeting.meetingevent:read",
     "vc:meeting.message:write",
@@ -278,6 +278,4 @@ FEISHU_AUTH_SCOPES = (
     "wiki:space:read",
     "wiki:space:retrieve",
     "wiki:space:write_only",
-    "wiki:wiki",
-    "wiki:wiki:readonly",
 )

@@ -9,6 +9,7 @@ import (
     "io"
     "net/http"
     "os"
+    "slices"
     "sort"
     "strings"
     "time"
@@ -114,7 +115,12 @@ func request(method, endpoint string, payload any, target any, timeout time.Dura
 func firstNonEmpty(values ...string) string { for _, value := range values { if value != "" { return value } }; return "" }
 
 func scopesForDomains(domains []string) ([]string, error) {
-    known := knownAuthDomains()
+    snapshot, err := registry.OpenSnapshot()
+    if err != nil {
+        return nil, fmt.Errorf("open embedded API catalog: %w", err)
+    }
+    catalog := snapshot.Catalog()
+    known := knownAuthDomains(catalog.Names())
     selected := make([]string, 0, len(domains))
     for _, raw := range domains {
         domain := strings.ToLower(strings.TrimSpace(raw))
@@ -133,8 +139,11 @@ func scopesForDomains(domains []string) ([]string, error) {
         selected = append(selected, domain)
     }
 
+    if err := catalog.Preload(selected...); err != nil {
+        return nil, fmt.Errorf("load selected API domains: %w", err)
+    }
     scopeSet := make(map[string]bool)
-    for _, scope := range registry.CollectScopesForProjects(selected, "user") { scopeSet[scope] = true }
+    for _, scope := range registry.CollectScopesForProjects(catalog, selected, "user") { scopeSet[scope] = true }
     domainSet := make(map[string]bool, len(selected))
     for _, domain := range selected {
         domainSet[domain] = true
@@ -142,7 +151,13 @@ func scopesForDomains(domains []string) ([]string, error) {
     }
     for _, shortcut := range shortcuts.AllShortcuts() {
         if !shortcuts.IsShortcutServiceAvailable(shortcut.Service, core.BrandFeishu) || !domainSet[shortcut.Service] { continue }
-        for _, scope := range shortcut.DeclaredScopesForIdentity("user") { scopeSet[scope] = true }
+        // Upstream treats shortcuts with no explicit identity as user commands.
+        if len(shortcut.AuthTypes) > 0 && !slices.Contains(shortcut.AuthTypes, "user") {
+            continue
+        }
+        for _, scope := range shortcut.DeclaredScopesForIdentity("user") {
+            scopeSet[scope] = true
+        }
     }
     result := make([]string, 0, len(scopeSet))
     for scope := range scopeSet { result = append(result, scope) }
@@ -150,9 +165,9 @@ func scopesForDomains(domains []string) ([]string, error) {
     return result, nil
 }
 
-func knownAuthDomains() map[string]bool {
+func knownAuthDomains(apiDomains []string) map[string]bool {
     domains := make(map[string]bool)
-    for _, name := range registry.ListFromMetaProjects() {
+    for _, name := range apiDomains {
         if !registry.HasAuthDomain(name) { domains[strings.ToLower(name)] = true }
     }
     for _, shortcut := range shortcuts.AllShortcuts() {

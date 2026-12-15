@@ -125,7 +125,7 @@ VC_CanNotSee, VC_NoSound, VC_LooksGood, VC_SoundsClear
 - 会议需要开启会中智能体/Agent 能力开关。
 - 需要 `vc:meeting.message:write` 权限；应用身份还需要应用已安装、数据范围已配置。
 
-应用身份权限错误时，不要引导用户反复 `auth login`。按主 skill 的“应用身份权限配置检查”处理。
+应用身份权限错误时，不要引导用户反复 `lark-cli-auth login`。按主 skill 的“应用身份权限配置检查”处理。
 
 ## 相关场景
 - [会中事件与会中互动](../scenes/live-meeting-interact.md)

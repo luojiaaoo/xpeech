@@ -15,8 +15,10 @@ RUN curl -fsSL https://gitee.com/luojiaaoo/uv/releases/download/0.12.5/uv-instal
 
 WORKDIR /src/lark-cli
 
-RUN git clone --filter=blob:none --no-checkout https://gitee.com/luojiaaoo/lark-cli.git . && \
-    git checkout --detach v1.0.89
+ARG LARK_CLI_VERSION=v1.0.101
+RUN curl -fsSL --retry 3 "https://codeload.github.com/larksuite/cli/tar.gz/refs/tags/${LARK_CLI_VERSION}" -o /tmp/lark-cli.tar.gz && \
+    tar -xzf /tmp/lark-cli.tar.gz --strip-components=1 && \
+    rm /tmp/lark-cli.tar.gz
 COPY feishu.lark-cli/main.go ./main.go
 COPY feishu.lark-cli/generate.py /build/generate.py
 COPY feishu.lark-cli/mycred/mycred.go.tmpl /build/mycred.go.tmpl
@@ -34,7 +36,7 @@ RUN --mount=type=bind,source=conf.toml,target=/build/conf.toml,readonly \
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go test ./cmd/xpeech-lark-cli-auth && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli . && \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/larksuite/cli/internal/build.Version=${LARK_CLI_VERSION#v}" -o /out/lark-cli . && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli-auth ./cmd/xpeech-lark-cli-auth
 
 FROM docker.1panel.live/library/ubuntu:22.04

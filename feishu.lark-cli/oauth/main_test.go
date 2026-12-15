@@ -5,6 +5,7 @@ import (
     "io"
     "net/http"
     "net/http/httptest"
+    "slices"
     "sync/atomic"
     "testing"
 )
@@ -31,7 +32,24 @@ func TestMergeScopesDeduplicates(t *testing.T) {
 func TestScopesForDomainsIncludesNativeCalendarScopes(t *testing.T) {
     scopes, err := scopesForDomains([]string{"calendar"})
     if err != nil { t.Fatal(err) }
-    if len(scopes) == 0 { t.Fatal("calendar domain returned no scopes") }
+    for _, scope := range []string{"calendar:calendar:create", "calendar:calendar.event:join"} {
+        if !slices.Contains(scopes, scope) {
+            t.Errorf("calendar domain did not include %q", scope)
+        }
+    }
+}
+
+func TestScopesForDomainsSkipsBotOnlyMeetingScopes(t *testing.T) {
+    scopes, err := scopesForDomains([]string{"vc"})
+    if err != nil {
+        t.Fatal(err)
+    }
+    if !slices.Contains(scopes, "vc:meeting.interaction:write") {
+        t.Error("vc domain did not include the shared countdown scope")
+    }
+    if slices.Contains(scopes, "vc:meeting.bot.join:write") {
+        t.Error("vc domain included a bot-only scope")
+    }
 }
 
 func TestLoginRequiresScopeOrDomain(t *testing.T) {

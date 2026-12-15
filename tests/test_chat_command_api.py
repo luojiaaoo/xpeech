@@ -59,7 +59,10 @@ def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tm
     monkeypatch.setattr(settings.tool, "mcp_servers", {})
     client, _, headers = chat_command_client
     scopes = feishu_auth.FEISHU_AUTH_SCOPES
-    assert len(scopes) == len(set(scopes)) == 227
+    assert len(scopes) == len(set(scopes))
+    assert "task:comment:read" in scopes
+    assert "vc:meeting.bot.join:write" not in scopes
+    assert "vc:meeting.realtime:read" not in scopes
     engine = create_engine(f"sqlite:///{tmp_path / 'lark.db'}")
     try:
         token_manager.DeviceAuthorization.metadata.create_all(engine)
@@ -71,8 +74,11 @@ def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tm
                 "authorized", "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
             }
             expired_refresh = prior_grant in {"expired", "expired_refresh_with_valid_access"}
+            existing_scopes = set(scopes)
+            if prior_grant == "partial":
+                existing_scopes.remove("task:comment:read")
             store.update_session("alice", {
-                "scope": " ".join(scopes if prior_grant != "partial" else scopes[:-1]),
+                "scope": " ".join(sorted(existing_scopes)),
                 "access_token": "access",
                 "refresh_token": None if prior_grant == "missing_refresh_with_valid_access" else "refresh",
                 "access_expires_at": now + (3600 if valid_access else -60),
