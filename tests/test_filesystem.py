@@ -1,11 +1,14 @@
 import asyncio
+import base64
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import filesystem
-from xpeech.agent.tools.filesystem import EditFileArgs, ReadFileArgs, WriteFileArgs, build_file_tools
+from xpeech.agent.tools.filesystem import EditFileArgs, ReadFileArgs, ReadImageArgs, WriteFileArgs, build_file_tools
 from xpeech.agent.tools.helper import get_mime_type
 from xpeech.exceptions import PathProtectionError
 from xpeech.provider.schema import ToolCallRequest
@@ -37,6 +40,27 @@ async def test_get_mime_type_falls_back_to_extension():
 @pytest.mark.asyncio
 async def test_get_mime_type_returns_none_when_unknown():
     assert await get_mime_type(Path("example.unknown")) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("original_size", "expected_size"),
+    [((3200, 900), (2048, 576)), ((2048, 2048), (1600, 1600))],
+)
+async def test_read_image_resizes_large_pixel_dimensions(tmp_path, original_size, expected_size):
+    path = tmp_path / "image.png"
+    Image.new("RGB", original_size, color="red").save(path)
+    assert path.stat().st_size < 300 * 1024
+    read_image, *_ = build_file_tools(tmp_path)
+
+    result = await read_image(ReadImageArgs(path=path.name))
+
+    prefix, data = result[0]["image_url"]["url"].split(",", 1)
+    assert prefix == "data:image/jpeg;base64"
+    with Image.open(BytesIO(base64.b64decode(data))) as image:
+        assert image.size == expected_size
+    with Image.open(path) as original:
+        assert original.size == original_size
 
 
 @pytest.mark.asyncio
