@@ -97,6 +97,22 @@ def test_answer_requires_matching_id_and_type_and_accepts_only_once(monkeypatch,
     assert pending.event.is_set() and pending.answer == "cancel"
 
 
+def test_answer_validates_channel_extra_data_without_passing_it_to_waiter(monkeypatch):
+    headers = user_headers()
+    pending = PendingAnswer(interaction_type="execution_confirmation")
+    monkeypatch.setattr(AgentLoop, "PENDING_ANSWERS", {("alice", headers["x-session-id"]): pending})
+    client = TestClient(app, headers=headers)
+    data = {"answer": "cancel", "interaction_id": pending.interaction_id, "interaction_type": pending.interaction_type}
+    for invalid in ("{", "[]", "null", '"text"'):
+        assert client.post("/answer", data={**data, "extra_data": invalid}).status_code == 422
+    assert not pending.event.is_set()
+    data["extra_data"] = '{"answer":"confirm","details":{"ids":[1,"甲"]}}'
+    response = client.post("/answer", data=data)
+    assert response.json() == {"message": "Answer received"}
+    assert pending.event.is_set() and pending.answer == "cancel"
+    assert not hasattr(pending, "extra_data")
+
+
 def test_answer_uses_and_returns_jwt_identity(monkeypatch):
     alice = PendingAnswer(interaction_type="question")
     bob = PendingAnswer(interaction_type="question")

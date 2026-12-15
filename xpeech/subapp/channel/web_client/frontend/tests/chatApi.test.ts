@@ -140,6 +140,7 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   assert.equal((calls[0].init.body as FormData).get('answer'), answer);
   assert.equal((calls[0].init.body as FormData).get('interaction_id'), 'form-1');
   assert.equal((calls[0].init.body as FormData).get('interaction_type'), 'question');
+  assert.equal((calls[0].init.body as FormData).has('extra_data'), false);
   assert.equal((calls[0].init.headers as Headers).get('x-session-id'), first);
   await api.historyApi.list();
   await api.historyApi.get(first);
@@ -160,7 +161,9 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   assert.equal(starts.at(-1).sender_name, null);
   assert.deepEqual(starts.at(-1).session_metadata, {});
   await api.streamChat('standalone conversation', [], () => {}, { sessionId: next });
-  await api.submitAnswer('confirm', next, 'form-2', 'execution_confirmation');
+  const extraData = { details: { ids: [1, '甲'] } };
+  await api.submitAnswer('confirm', next, 'form-2', 'execution_confirmation', extraData);
+  assert.equal((calls.at(-1)!.init.body as FormData).get('extra_data'), JSON.stringify(extraData));
   assert.equal((calls.at(-1)!.init.body as FormData).get('interaction_type'), 'execution_confirmation');
   assert.equal(sockets.length, 4);
   assert.equal(starts.at(-1).session_id, next);

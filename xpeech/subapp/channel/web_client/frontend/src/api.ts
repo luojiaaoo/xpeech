@@ -414,11 +414,13 @@ export async function streamChat(
 
 export async function submitAnswer(
   answer: string, sessionId: string, interactionId: string, interactionType: InteractionType,
+  extraData?: Record<string, unknown>,
 ) {
   const form = new FormData();
   form.set('answer', answer);
   form.set('interaction_id', interactionId);
   form.set('interaction_type', interactionType);
+  if (extraData !== undefined) form.set('extra_data', JSON.stringify(extraData));
   const headers = chatHeaders(sessionId);
   const response = await fetch('/api/answer', {
     method: 'POST', body: form,

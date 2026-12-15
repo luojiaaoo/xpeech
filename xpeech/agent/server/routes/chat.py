@@ -5,6 +5,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.sse import EventSourceResponse
+from pydantic import Json
 
 from ....utils.answer import InteractionType
 from ....utils.channel_jwt import UserJWTAuth
@@ -59,6 +60,7 @@ async def submit_answer(
     answer: Annotated[str, Form(description="表单回答的 Markdown 原文，或执行确认的纯文本 confirm / cancel")],
     interaction_id: Annotated[str, Form(min_length=1, description="交互事件 context 中的 interaction_id")],
     interaction_type: Annotated[InteractionType, Form(description="原交互事件的 event 字段值")],
+    extra_data: Annotated[Json[dict[str, Any]] | None, Form(description="通道附加数据，JSON 对象字符串，仅在接口层校验")] = None,
 ):
     """提交用户答复并唤醒正在等待的 Agent 循环。"""
     pending_answer: PendingAnswer | None = AgentLoop.PENDING_ANSWERS.get(

@@ -503,6 +503,7 @@ answer=confirm&interaction_id=47a057a892a14d4d8e0ecd64833c25be&interaction_type=
 | `interaction_id` | 必填表单字符串，取自原事件的 `context.interaction_id`，每次交互都不同 |
 | `interaction_type` | 必填表单字符串，取自原事件的 `event`，只接受 `question` 或 `execution_confirmation` |
 | `answer` | 必填表单字符串。回复 `question` 时填写 Markdown，回复 `execution_confirmation` 时填写 `confirm` 或 `cancel` |
+| `extra_data` | 可选表单字符串，内容为 JSON 对象，例如 `{"selection":{"ids":[1,2]}}`。接口仅校验格式，不将附加数据传给 Agent |
 
 表单回答以 Markdown 有序列表提交。行首编号是题目在表单中的序号，从 1 开始。每项使用事件中的题干，箭头后接单行 JSON 对象。
 `choices` 是所选选项的 `label` 数组，单选也使用数组。`supplement` 是补充文字，未填写时使用空字符串。
@@ -521,7 +522,7 @@ answer=confirm&interaction_id=47a057a892a14d4d8e0ecd64833c25be&interaction_type=
 
 Agent 被唤醒，原 `/chat` SSE 继续推送。表单也可以使用 `multipart/form-data` 提交。
 
-- 缺少必填字段、交互 ID 为空或类型无效时返回 `422`。
+- 缺少必填字段、交互 ID 为空、类型无效或 `extra_data` 无法解析为 JSON 对象时返回 `422`。
 - 交互已结束、重复提交、ID 或类型与当前等待项不匹配时返回 `409`。当前等待项保持不变，请勿用新卡片的 ID 重试旧答案。
 
 ### 5.3 超时行为与前后端协作

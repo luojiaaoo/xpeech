@@ -48,6 +48,10 @@ class FeishuInteractions:
         if card is None:
             return
         form_data = card_action_event.action.form_value
+        action_value = card_action_event.action.value
+        extra_data = action_value.get("extra_data") if isinstance(action_value, dict) else None
+        if extra_data is None and isinstance(form_data, dict):
+            extra_data = form_data.get("extra_data")
         user_id, _ = await self.inbound.get_user_identity(card_action_event.operator.open_id)
         async with card.lock:
             if card.disabled or card.submitting:
@@ -56,7 +60,7 @@ class FeishuInteractions:
         try:
             if card.confirmation:
                 context = ExecutionConfirmationContext.model_validate_json(card.context)
-                decision_data = form_data if form_data is not None else card_action_event.action.value
+                decision_data = form_data if form_data is not None else action_value
                 answer = decision_data.get("decision") if isinstance(decision_data, dict) else None
                 if answer not in ("confirm", "cancel"):
                     return
@@ -71,6 +75,7 @@ class FeishuInteractions:
                 session_id=DEFAULT_SESSION_ID,
                 interaction_id=context.interaction_id,
                 interaction_type="execution_confirmation" if card.confirmation else "question",
+                extra_data=extra_data,
             )
             async with card.lock:
                 # 执行结果可能先于提交响应到达，保留已经完成的卡片。

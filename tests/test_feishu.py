@@ -217,6 +217,7 @@ async def test_sdk_delivers_busy_messages_and_stop_without_waiting_for_the_origi
         bridge.chat_url,
         "feishu",
         session_id=DEFAULT_SESSION_ID, interaction_id="form-1", interaction_type="question",
+        extra_data=None,
     )
     channel.update_card.assert_awaited_once_with(
         "om_question", build_feishu_interaction_card(
@@ -744,6 +745,7 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
         ]},
     ]})
     answers = {
+        "extra_data": {"ids": [1, 2]},
         "question_1_supplement": "自定义答案",
         "question_2": ["option2_1", "option2_2"],
         "question_2_supplement": "第一行\n第二行",
@@ -765,6 +767,7 @@ async def test_feishu_form_submits_markdown_and_keeps_values_for_card_display(mo
         "http://backend.test",
         "feishu",
         session_id=DEFAULT_SESSION_ID, interaction_id="form-1", interaction_type="question",
+        extra_data={"ids": [1, 2]},
     )
     bridge.inbound.get_user_identity.assert_awaited_once_with("ou_sender")
     update_card.assert_awaited_once_with(
@@ -798,12 +801,15 @@ async def test_confirmation_button_callback_submits_decision(monkeypatch, decisi
         message_id="om_message",
         chat_id="oc_chat",
         operator=EventOperator(open_id="ou_sender"),
-        action=CardActionPayload(tag="button", value={"decision": decision, "tool_call_id": "call-1"}),
+        action=CardActionPayload(tag="button", value={
+            "decision": decision, "tool_call_id": "call-1", "extra_data": {"source": "按钮"},
+        }),
     )
     await bridge.interactions.handle_action(event)
     deliver_answer.assert_awaited_once_with(
         "E1001", decision, "http://backend.test", "feishu", session_id=DEFAULT_SESSION_ID,
         interaction_id="form-1", interaction_type="execution_confirmation",
+        extra_data={"source": "按钮"},
     )
     update_card.assert_awaited_once_with(
         "om_message", build_feishu_interaction_card(confirmation_card.context, disabled=True, confirmation=True),
@@ -884,6 +890,7 @@ async def test_card_update_failure_does_not_block_answer_submission(monkeypatch,
     notify.assert_awaited_once_with(
         "E1001", "confirm", bridge.chat_url, "feishu", session_id=DEFAULT_SESSION_ID,
         interaction_id="form-1", interaction_type="execution_confirmation",
+        extra_data=None,
     )
     assert card.disabled is True
     assert update_card.await_count == 1

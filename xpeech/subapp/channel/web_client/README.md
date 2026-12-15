@@ -75,6 +75,8 @@ PDF 使用浏览器内置阅读器，图片按可用空间缩放，SVG 作为图
 都必须显式提供规范的小写 UUIDv7 `x-session-id`，省略、空值或格式非法均返回 422。
 `/api/answer` 还需要表单字段 `answer`、`interaction_id` 和 `interaction_type`。从原事件的 `context`
 解析 JSON 取得 `interaction_id`，将 `event` 值（`question` 或 `execution_confirmation`）作为 `interaction_type`。
+前端 `submitAnswer` 的可选第五个参数 `extraData` 接收对象，序列化为 `extra_data` 表单字段并经代理转发到 `/answer`。
+后端仅校验该字段的格式，省略时不发送该字段。
 缺少必填字段或类型无效返回 422。过期、重复、ID 或类型不匹配的提交返回 409。
 WebSocket `/api/chat/ws` 的启动消息必须提供同样格式的 `session_id`。
 Web 客户端不设置默认会话；新会话由前端生成 UUIDv7，同一对话内 ID 保持不变，

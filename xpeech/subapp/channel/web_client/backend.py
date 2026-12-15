@@ -7,7 +7,7 @@ import httpx
 from yarl import URL
 
 from ....utils.answer import InteractionType
-from ..helper import BackendAuthParams, _backend_headers
+from ..helper import BackendAuthParams, _backend_headers, answer_form
 
 
 async def open_chat_sync(
@@ -69,6 +69,7 @@ async def submit_answer(
     session_id: str,
     interaction_id: str,
     interaction_type: InteractionType,
+    extra_data: dict[str, Any] | None = None,
 ) -> httpx.Response:
     headers = _backend_headers(auth)
     headers["x-session-id"] = session_id
@@ -76,5 +77,5 @@ async def submit_answer(
     async with httpx.AsyncClient(timeout=30) as client:
         return await client.post(
             str(URL(chat_url) / "answer"), headers=headers,
-            data={"answer": answer, "interaction_id": interaction_id, "interaction_type": interaction_type},
+            data=answer_form(answer, interaction_id, interaction_type, extra_data),
         )

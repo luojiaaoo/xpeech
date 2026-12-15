@@ -960,6 +960,9 @@ Web 历史消息从追问的工具结果恢复已选选项和补充文字。
 `POST /answer` 必须提交三个表单字段 `answer`、`interaction_id` 和 `interaction_type`。
 从原事件的 `context` JSON 字符串中读取 `interaction_id`，将原事件的 `event` 值作为 `interaction_type`，
 追问为 `question`，执行确认为 `execution_confirmation`。
+Web、飞书等通道可通过 `extra_data` 表单字段附带 JSON 对象字符串。飞书优先读取卡片回调的
+`action.value.extra_data`，缺省时读取 `action.form_value.extra_data`。
+`/answer` 仅校验附加数据的格式，不将其写入 `PendingAnswer`，也不用于问卷回答或执行决策。
 `PENDING_ANSWERS` 同时记录交互 ID 和类型。同一会话内每次交互的 ID 都不同，每个 ID 只能提交一次。
 缺少必填字段、ID 为空或类型无效返回 422。交互已结束、重复提交、ID 或类型不匹配返回 409，不影响当前等待的交互。
 `POST /answer` 的 `answer` 表单字段直接接收这段 Markdown，模型的工具消息正文与

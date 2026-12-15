@@ -1,5 +1,8 @@
 """Stop forwarding preserves the existing cookie/JWT user and session contract."""
 
+import json
+from urllib.parse import parse_qs
+
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -14,7 +17,8 @@ from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 
 
-def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, monkeypatch):
+@pytest.mark.parametrize("extra_data", [None, {}, {"details": ["补充", 42]}])
+def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, monkeypatch, extra_data):
     def current_user():
         return User(user_id="alice", username="Alice", password_hash="unused")
 
@@ -27,7 +31,12 @@ def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, mo
     def respond(request):
         assert request.url.path == "/answer"
         assert request.headers["x-session-id"] == SESSION_ID
-        assert request.content == b"answer=confirm&interaction_id=form-1&interaction_type=execution_confirmation"
+        form = parse_qs(request.content.decode())
+        if extra_data is not None:
+            assert json.loads(form.pop("extra_data")[0]) == extra_data
+        assert form == {
+            "answer": ["confirm"], "interaction_id": ["form-1"], "interaction_type": ["execution_confirmation"],
+        }
         return httpx.Response(409, json={"detail": "expired"})
 
     client_class = httpx.AsyncClient
@@ -41,7 +50,11 @@ def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, mo
     assert client.post(
         "/api/answer", data={"answer": "confirm", "interaction_type": "execution_confirmation"},
     ).status_code == 422
-    response = client.post("/api/answer", data={**data, "interaction_type": "execution_confirmation"})
+    data["interaction_type"] = "execution_confirmation"
+    assert client.post("/api/answer", data={**data, "extra_data": "[]"}).status_code == 422
+    if extra_data is not None:
+        data["extra_data"] = json.dumps(extra_data)
+    response = client.post("/api/answer", data=data)
     assert response.status_code == 409
     assert response.json() == {"detail": "expired"}
 
