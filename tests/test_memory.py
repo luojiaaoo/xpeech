@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from xpeech.agent.memory import ConsolidationResult, MemoryConsolidator, MemoryStore
-from xpeech.agent.prompt import context as context_prompt_module
+from xpeech.agent.prompt import system as context_prompt_module
 from xpeech.agent.prompt.consolidation import MEMORY_PROMPT
 from xpeech.agent.tool_executor import ToolExecutionResult, ToolExecutor
 from xpeech.provider.schema import LLMResponse, ToolCallChunk, ToolCallRequest, ToolFunc
@@ -47,18 +47,13 @@ async def test_context_reads_memory(tmp_path, monkeypatch, memory):
     )
 
     contexts = await asyncio.wait_for(context_prompt_module.build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+        tmp_path, user_id="test-user", channel="web_client", user_organization=None,
         not_interactive=False,
     ), 5)
-    memories = [message for message in contexts if message["content"].startswith("<system-reminder>\n## Long-term Memory\n")]
-
     if memory is not None:
-        assert memories == [{
-            "role": "user",
-            "content": f"<system-reminder>\n## Long-term Memory\n{memory}\n</system-reminder>",
-        }]
+        assert f"<memory_context>\n## Long-term Memory\n{memory}\n</memory_context>" in contexts.system_message["content"]
     else:
-        assert memories == []
+        assert "<memory_context>" not in contexts.system_message["content"]
 
 
 class TestMemoryConsolidator:
@@ -78,8 +73,8 @@ class TestMemoryConsolidator:
 
         result = await consolidator.consolidate([
             {"role": "system", "content": "system"},
-            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>"},
-            {"role": "user", "content": "<system-reminder>current memory</system-reminder>"},
+            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>", "context_scope": "turn"},
+            {"role": "user", "content": "<system-reminder>current memory</system-reminder>", "context_scope": "turn"},
         ])
 
         assert result == ConsolidationResult(status="skipped", message="当前上下文为空，无需记忆")
@@ -122,7 +117,7 @@ class TestMemoryConsolidator:
         )
 
         result = await consolidator.consolidate([
-            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>"},
+            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>", "context_scope": "turn"},
             {"role": "user", "content": "remember this"},
         ])
 

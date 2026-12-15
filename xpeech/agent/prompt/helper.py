@@ -1,66 +1,22 @@
 from pathlib import Path
 from textwrap import dedent
-from typing import Any
 
 from ...agent.server.schema import InboundMessage, InputText
+from ...utils._model_messages import CONTEXT_SCOPE, ReminderScope
 
 
-def build_system_reminder(content: str) -> dict[str, Any]:
-    """将运行时提示包装成带 system-reminder 标签的 user 消息。"""
+def wrap_prompt_section(tag: str, content: str) -> str:
+    content = content.strip()
+    return f"<{tag}>\n{content}\n</{tag}>" if content else ""
+
+
+def build_system_reminder(content: str, *, scope: ReminderScope) -> dict[str, str]:
+    """生成带保留范围的运行时提醒。"""
     return {
         "role": "user",
-        "content": f"<system-reminder>\n{content.strip()}\n</system-reminder>",
+        "content": wrap_prompt_section("system-reminder", content),
+        CONTEXT_SCOPE: scope.value,
     }
-
-
-def is_system_message(message: dict[str, Any]) -> bool:
-    """识别 system 消息和带 system-reminder 标签的前置 user 上下文。"""
-    if message.get("role") == "system":
-        return True
-    if message.get("role") != "user":
-        return False
-    # 原始用户请求即使包含同名标签，也不能当作运行时上下文剔除。
-    if "timestamp" in message:
-        return False
-    content = message.get("content")
-    return (
-        isinstance(content, str)
-        and content.strip().startswith("<system-reminder>")
-        and content.strip().endswith("</system-reminder>")
-    )
-
-
-def split_system_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """将固定系统提示词与动态前置上下文一起从对话历史分离。"""
-    system_messages = []
-    other_messages = []
-    for message in messages:
-        if is_system_message(message):
-            system_messages.append(message)
-        else:
-            other_messages.append(message)
-    return system_messages, other_messages
-
-
-def remove_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """剔除 system 消息及前置 system-reminder 上下文，保留真实对话。"""
-    return split_system_messages(messages)[1]
-
-
-def prepend_system_messages(
-    messages: list[dict[str, Any]],
-    system_messages: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    return [*system_messages, *messages]
-
-
-def set_system_prompt(
-    messages: list[dict[str, Any]],
-    system_prompt: dict[str, Any],
-    context_messages: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """用本轮的最新提示词替换旧前缀，不向对话追加上下文版本。"""
-    return [system_prompt, *context_messages, *remove_system_messages(messages)]
 
 
 def build_inbound_message_metadata(*metas: dict[str, str], sort: bool = False) -> str:

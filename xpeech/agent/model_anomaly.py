@@ -4,6 +4,8 @@ import json
 from typing import Any
 
 from ..provider.schema import ToolCallRequest
+from ..utils._model_messages import ReminderScope
+from .prompt.helper import build_system_reminder
 
 
 class ModelAnomalyGuard:
@@ -21,11 +23,11 @@ class ModelAnomalyGuard:
         self._repeated_tool_call_count = 0
         self._pending_reminders: list[dict[str, Any]] = []
 
-    def prepare_messages(self, messages_yaml: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """将待发送提醒临时追加到本次请求末尾，消费后不写回历史。"""
-        messages = [*messages_yaml, *self._pending_reminders]
+    def take_reminders(self) -> list[dict[str, Any]]:
+        """取出待追加到会话的提醒。"""
+        reminders = self._pending_reminders
         self._pending_reminders = []
-        return messages
+        return reminders
 
     def observe_tool_calls(self, tool_calls: list[ToolCallRequest]) -> None:
         """跟踪调用并暂存下一次请求的提醒；无工具调用时清空状态。"""
@@ -52,11 +54,11 @@ class ModelAnomalyGuard:
                 self._repeated_tool_call_count = 1
 
             if self._repeated_tool_call_count == self.REPEATED_TOOL_CALL_THRESHOLD:
-                reminder = {
-                    "role": "user",
-                    "content": self.REPEATED_TOOL_CALL_PROMPT.format(
+                reminder = build_system_reminder(
+                    self.REPEATED_TOOL_CALL_PROMPT.format(
                         tool_name=tool_call.name,
                         observed_count=self._repeated_tool_call_count,
                     ),
-                }
+                    scope=ReminderScope.CONVERSATION,
+                )
                 self._pending_reminders.append(reminder)

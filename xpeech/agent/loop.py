@@ -12,21 +12,17 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
+from ..utils._model_messages import ReminderScope, remove_system_messages
 from ..utils.database import get_async_database_engine
-from ..utils.helper import token_counter
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
-from .helper import append_turn_message, strip_internal_message_metadata
+from .helper import append_turn_message
 from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
 from .model_anomaly import ModelAnomalyGuard
 from .prompt.consolidation import SUMMARY_TOKENS
-from .prompt.context import build_context_messages
-from .prompt.helper import (
-    build_user_prompt,
-    set_system_prompt,
-)
-from .prompt.system import build_system_prompt
+from .prompt.system import build_context_messages
+from .prompt.helper import build_system_reminder, build_user_prompt
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
@@ -167,28 +163,22 @@ class AgentLoop:
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
-        # 固定系统提示词后按类型插入本轮最新的动态 user 上下文。
-        system_prompt = await build_system_prompt(channel=self.channel)
-        token_usage = TokenUsage(
-            provider=self.provider,
-            compression_threshold=self.max_accept_token,
-            context_tokens={"系统提示词": await token_counter([system_prompt])},
-        )
         context_messages = await build_context_messages(
             workspace=self.workspace,
             user_id=message.user_id,
             channel=self.channel,
             user_organization=self.user_organization,
             not_interactive=not_interactive,
-            token_counts=token_usage.context_tokens,
         )
-        messages_yaml = set_system_prompt(history_messages, system_prompt, context_messages)
+        messages_yaml = [context_messages.system_message, *remove_system_messages(history_messages)]
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
         append_turn_message(
             messages_yaml, turn_messages,
             await build_user_prompt(message=message, workspace=self.workspace),
         )
+        if context_messages.dynamic_system_message is not None:
+            messages_yaml.append(context_messages.dynamic_system_message)
 
         try:
             if inbox is not None:
@@ -204,11 +194,14 @@ class AgentLoop:
                     await self.memory_consolidator.consolidate(messages_yaml)
                     messages_yaml = await self.compressor.compress(messages_yaml)
 
+                for reminder in anomaly_guard.take_reminders():
+                    append_turn_message(messages_yaml, turn_messages, reminder)
+
                 logger.info("Calling provider chat loop_count={}", loop_count)
 
                 try:
                     response = await self.chat(
-                        messages=anomaly_guard.prepare_messages(messages_yaml),
+                        messages=messages_yaml,
                         json_output=message.json_output,
                     )
 
@@ -233,13 +226,11 @@ class AgentLoop:
                     )
                     append_turn_message(
                         messages_yaml, turn_messages,
-                        {
-                            "role": "user",
-                            "content": (
-                                f"The previous model call failed with this error: {exc}. "
-                                "Please retry the request and adjust your approach if needed."
-                            ),
-                        }
+                        build_system_reminder(
+                            f"The previous model call failed with this error: {exc}. "
+                            "Please retry the request and adjust your approach if needed.",
+                            scope=ReminderScope.CONVERSATION,
+                        ),
                     )
                     raise HTTPException(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -345,8 +336,10 @@ class AgentLoop:
             duration_s=duration_s,
         )
         await self.records.append(record, messages=turn_messages)
+        token_usage = TokenUsage(provider=self.provider, compression_threshold=self.max_accept_token)
         yield await token_usage.build_event(
             messages_yaml,
+            prompt_counts=context_messages.token_counts,
             input_tokens=self._input_tokens,
             output_tokens=self._output_tokens,
             model_call_count=self._model_call_count,
@@ -357,11 +350,11 @@ class AgentLoop:
 
     async def _count_context_tokens(self, messages: list[dict[str, Any]]) -> int:
         """按 vLLM 整包计数判断是否需要压缩，与展示用的分项统计独立。"""
-        return await self.provider.chat_count_tokens(messages=strip_internal_message_metadata(messages))
+        return await self.provider.chat_count_tokens(messages=messages)
 
     async def chat(self, messages: list[dict[str, Any]], **kwargs) -> LLMResponse:
         """移除内部元数据后调用模型提供方。"""
-        response = await self.provider.chat(messages=strip_internal_message_metadata(messages), **kwargs)
+        response = await self.provider.chat(messages=messages, **kwargs)
         self._model_call_count += 1
         response.add_completion_callback(self._record_usage)
         return response

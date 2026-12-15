@@ -12,6 +12,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 import xpeech.agent.loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.record import (
     TABLE_NAME,
     ConversationRecord,
@@ -228,21 +229,20 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
             return {"system_tools": 0, "mcp_tools": 0}
 
     async def build_test_context_messages(
-        workspace: Path, *, user_id, channel, user_organization, not_interactive, token_counts
+        workspace: Path, *, user_id, channel, user_organization, not_interactive
     ):
         assert workspace == tmp_path / "workspace"
         assert user_id == "session"
         assert channel == "crm"
         assert user_organization is None
         assert not_interactive is False
-        return []
+        return ContextMessages(system_message={"role": "system", "content": "system"}, token_counts={})
 
     async def count_test_tokens(self, messages):
         return 10
 
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000003")
     monkeypatch.setattr(loop_module, "build_context_messages", build_test_context_messages)
-    monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "system"}))
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", count_test_tokens)
 
     agent_loop = AgentLoop(

@@ -5,9 +5,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..provider.openai_provider import OpenAIProvider
+from ..utils._model_messages import remove_system_messages
 from ..utils.helper import token_counter
-from .helper import strip_internal_message_metadata
-from .prompt.helper import remove_system_messages
 
 
 def format_token_count(value: int) -> str:
@@ -17,16 +16,16 @@ def format_token_count(value: int) -> str:
 
 @dataclass
 class TokenUsage:
-    """保留组装时的 vLLM 分项计数；展示独立于压缩预算的整包计数。"""
+    """合并提示词、对话和工具的分项计数，供界面展示。"""
 
     provider: OpenAIProvider
     compression_threshold: int
-    context_tokens: dict[str, int]
 
     async def build_event(
         self,
         messages: list[dict[str, Any]],
         *,
+        prompt_counts: dict[str, int],
         input_tokens: int,
         output_tokens: int,
         model_call_count: int,
@@ -35,8 +34,8 @@ class TokenUsage:
         """补充最终对话和工具的独立计数，汇总中文统计字段。"""
         tool_tokens = await self.provider.chat_count_tool_tokens(messages=messages)
         components = {
-            **self.context_tokens,
-            "对话消息": await token_counter(strip_internal_message_metadata(remove_system_messages(messages))),
+            **prompt_counts,
+            "对话消息": await token_counter(remove_system_messages(messages)),
             "系统工具": tool_tokens["system_tools"],
             "MCP 工具": tool_tokens["mcp_tools"],
         }

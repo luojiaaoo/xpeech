@@ -7,6 +7,7 @@ import pytest
 
 import xpeech.agent.loop as loop_module
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.memory import MemoryConsolidator, MemoryStore
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
@@ -14,7 +15,8 @@ from xpeech.provider.schema import LLMResponse
 
 @pytest.fixture(autouse=True)
 def request_context(monkeypatch):
-    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
+    context = ContextMessages(system_message={"role": "system", "content": "system"}, token_counts={})
+    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=context))
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
 
 
@@ -41,16 +43,15 @@ async def test_context_commands_continue_with_trailing_prompt(
     monkeypatch: pytest.MonkeyPatch,
 ):
     async def build_test_context_messages(
-        workspace: Path, *, user_id, channel, user_organization, not_interactive, token_counts
+        workspace: Path, *, user_id, channel, user_organization, not_interactive
     ):
         assert workspace == tmp_path
         assert user_id == "session-1"
         assert user_organization == "公司/研发/平台"
         assert not_interactive is False
-        return []
+        return ContextMessages(system_message={"role": "system", "content": "system"}, token_counts={})
 
     monkeypatch.setattr(loop_module, "build_context_messages", build_test_context_messages)
-    monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "system"}))
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
 
     agent_loop = AgentLoop.__new__(AgentLoop)
@@ -88,7 +89,13 @@ async def test_context_commands_continue_with_trailing_prompt(
     agent_loop.compressor = SimpleNamespace(
         should_compress=AsyncMock(return_value=False),
     )
-    agent_loop.chat = AsyncMock(return_value=make_response("continued result"))
+    model_requests = []
+
+    async def chat(*, messages, **_kwargs):
+        model_requests.append(messages.copy())
+        return make_response("continued result")
+
+    agent_loop.chat = chat
     agent_loop.records = SimpleNamespace(append=AsyncMock())
     agent_loop.max_accept_token = 100_000
     agent_loop._input_tokens = 0
@@ -119,7 +126,7 @@ async def test_context_commands_continue_with_trailing_prompt(
         agent_loop.history.load.assert_awaited_once_with("session-1", "chat-1", channel="test")
         memory_chat.assert_not_awaited()
 
-    model_messages = agent_loop.chat.await_args.kwargs["messages"]
+    model_messages, = model_requests
     assert [item["role"] for item in model_messages] == ["system", "user"]
     assert model_messages[0] == {"role": "system", "content": "system"}
     prompt_texts = [part["text"] for part in model_messages[1]["content"]]

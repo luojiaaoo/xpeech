@@ -26,18 +26,20 @@ async def test_usage_event_uses_display_counts_without_recounting_full_context(m
         default_model="test", default_context_token=200_000,
         chat_count_tool_tokens=AsyncMock(return_value={"system_tools": 200, "mcp_tools": 300}),
     )
-    context_tokens = {"系统提示词": system_tokens, "用户上下文": 20}
-    usage = TokenUsage(provider=provider, compression_threshold=147_000, context_tokens=context_tokens)
+    prompt_counts = {"系统提示词": system_tokens, "用户上下文": 20}
+    usage = TokenUsage(provider=provider, compression_threshold=147_000)
     messages = [
         {"role": "system", "content": "rules"},
-        {"role": "user", "content": "<system-reminder>identity</system-reminder>"},
+        {"role": "user", "content": "<system-reminder>identity</system-reminder>", "context_scope": "turn"},
         {"role": "user", "content": "hello", "timestamp": 1.0},
         {"role": "assistant", "content": "answer"},
     ]
-    event = await usage.build_event(messages, input_tokens=1000, output_tokens=234, model_call_count=2, duration_s=3)
+    event = await usage.build_event(
+        messages, prompt_counts=prompt_counts, input_tokens=1000, output_tokens=234, model_call_count=2, duration_s=3,
+    )
 
     counter.assert_awaited_once_with([
-        {"role": "user", "content": "hello"}, {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "hello", "timestamp": 1.0}, {"role": "assistant", "content": "answer"},
     ])
     provider.chat_count_tool_tokens.assert_awaited_once_with(messages=messages)
     metrics = json.loads(event["context"])
@@ -57,4 +59,4 @@ async def test_usage_event_uses_display_counts_without_recounting_full_context(m
     assert (metrics["输入 Token"], metrics["输出 Token"], metrics["总 Token"]) == (1000, 234, 1234)
     assert "原始词元数" not in metrics
     assert (metrics["会话时长"], metrics["大模型请求次数"]) == ("3秒", 2)
-    assert context_tokens == {"系统提示词": system_tokens, "用户上下文": 20}
+    assert prompt_counts == {"系统提示词": system_tokens, "用户上下文": 20}

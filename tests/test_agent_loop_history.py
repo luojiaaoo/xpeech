@@ -9,10 +9,13 @@ from sqlalchemy.orm.exc import DetachedInstanceError
 
 import xpeech.agent.loop as loop_module
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.system import ContextMessages
+from xpeech.agent.prompt.helper import build_system_reminder
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, LLMResponse, ToolCallChunk, ToolCallRequest
+from xpeech.utils._model_messages import ReminderScope
 from xpeech.utils.helper import token_counter
 
 pytestmark = pytest.mark.usefixtures("fake_vllm_tokenizer")
@@ -20,7 +23,11 @@ pytestmark = pytest.mark.usefixtures("fake_vllm_tokenizer")
 
 @pytest.fixture(autouse=True)
 def request_context(monkeypatch):
-    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
+    async def build_test_context(**_kwargs):
+        system_message = {"role": "system", "content": "system"}
+        return ContextMessages(system_message, {"系统提示词": await token_counter([system_message])})
+
+    monkeypatch.setattr(loop_module, "build_context_messages", build_test_context)
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
 
 
@@ -79,10 +86,6 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
         for chunk in response_chunks:
             yield chunk
 
-    async def build_test_system_prompt(**_kwargs):
-        return {"role": "system", "content": "system"}
-
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
 
     agent_loop = AgentLoop.__new__(AgentLoop)
@@ -192,13 +195,9 @@ async def test_compression_uses_90_percent_of_context_window(
 
 @pytest.mark.asyncio
 async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path, monkeypatch, make_openai_sdk_client):
-    async def build_test_system_prompt(**_kwargs):
-        return {"role": "system", "content": "system"}
-
     async def search() -> str:
         return "found"
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
     provider = OpenAIProvider(
         client=make_openai_sdk_client(),
         default_model="test",
@@ -254,7 +253,7 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
     # 系统提示词、对话和工具定义独立计数后直接累计。
     context_count = (
         await token_counter([saved_messages[0]])
-        + await token_counter(loop_module.strip_internal_message_metadata(saved_messages[1:]))
+        + await token_counter(saved_messages[1:])
         + await token_counter(tools=[provider.default_tools["search"].tool_json])
     )
     usage = json.loads(events[-1]["context"])
@@ -270,16 +269,15 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
 @pytest.mark.parametrize("json_output", [False, True])
 async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_output):
     async def build_test_context_messages(
-        workspace: Path, *, user_id, channel, user_organization, not_interactive, token_counts
+        workspace: Path, *, user_id, channel, user_organization, not_interactive
     ):
         assert workspace == tmp_path
         assert user_id == "session-1"
         assert user_organization == "公司/研发/平台"
         assert not_interactive is True
-        return []
+        return ContextMessages(system_message={"role": "system", "content": "system"}, token_counts={})
 
     monkeypatch.setattr(loop_module, "build_context_messages", build_test_context_messages)
-    monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "system"}))
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
 
     agent_loop = AgentLoop.__new__(AgentLoop)
@@ -352,16 +350,15 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     expected_not_interactive = not_interactive
 
     async def build_test_context_messages(
-        workspace: Path, *, user_id, channel, user_organization, not_interactive, token_counts
+        workspace: Path, *, user_id, channel, user_organization, not_interactive
     ):
         assert workspace == tmp_path
         assert user_id == "session-1"
         assert user_organization is None
         assert not_interactive is expected_not_interactive
-        return []
+        return ContextMessages(system_message={"role": "system", "content": "system"}, token_counts={})
 
     monkeypatch.setattr(loop_module, "build_context_messages", build_test_context_messages)
-    monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "system"}))
 
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.provider = SimpleNamespace(
@@ -407,13 +404,11 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     saved_user_id, saved_identifier, saved_messages = save.await_args.args
     assert saved_user_id == "session-1"
     assert saved_identifier == message.session_id
-    assert saved_messages[-1] == {
-        "role": "user",
-        "content": (
-            "The previous model call failed with this error: provider unavailable. "
-            "Please retry the request and adjust your approach if needed."
-        ),
-    }
+    assert saved_messages[-1] == build_system_reminder(
+        "The previous model call failed with this error: provider unavailable. "
+        "Please retry the request and adjust your approach if needed.",
+        scope=ReminderScope.CONVERSATION,
+    )
     assert any(
         part.get("text") == "hello"
         for part in saved_messages[-2]["content"]
@@ -423,10 +418,6 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
 
 @pytest.mark.asyncio
 async def test_request_yaml_retains_new_messages_across_multiple_compressions(tmp_path, monkeypatch):
-    async def system_prompt(**_kwargs):
-        return {"role": "system", "content": "system"}
-
-    monkeypatch.setattr(loop_module, "build_system_prompt", system_prompt)
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.provider = SimpleNamespace(

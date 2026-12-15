@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 import pytest
 from pydantic import ValidationError
 
-from xpeech.agent.prompt.context import build_context_messages
+from xpeech.agent.prompt.system import build_context_messages
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillInfo, SkillMetadata, SkillsLoader
 from xpeech.exceptions import PathProtectionError
@@ -158,10 +158,11 @@ def test_internal_builtin_skills_are_marked(skill_name: str):
 
 @pytest.mark.asyncio
 async def test_context_excludes_removed_ask_user_question_skill(tmp_path: Path):
-    prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
+    contexts = await build_context_messages(
+        tmp_path, user_id="test-user", channel="web_client", user_organization=None,
         not_interactive=False,
-    ))
+    )
+    prompt = contexts.system_message["content"]
 
     assert "<name>ask-user-question</name>" not in prompt
     assert "### Skill: ask-user-question" not in prompt

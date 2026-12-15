@@ -14,6 +14,7 @@ from PIL import Image
 from async_lru import alru_cache
 
 from ..exceptions import PathProtectionError
+from ._model_messages import messages_for_model
 
 # PIL.Image.ANTIALIAS is deprecated, use PIL.Image.Resampling.LANCZOS instead
 if not hasattr(Image, "ANTIALIAS"):
@@ -124,7 +125,7 @@ async def token_counter(messages: list[dict] | None = None, tools: list[dict] | 
 
     payload = {
         "model": settings.llm.tokenizer.model,
-        "messages": messages,
+        "messages": messages_for_model(messages),
         "add_generation_prompt": True,
         "return_token_strs": False,
     }

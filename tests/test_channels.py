@@ -9,8 +9,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.agent.prompt.context import build_context_messages
-from xpeech.agent.prompt.system import build_system_prompt
+from xpeech.agent.prompt.system import build_context_messages
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.api import app
 from xpeech.agent.skills.skill import SkillsLoader
@@ -44,28 +43,25 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(
     channels["crm"].custom_system_prompt = "CRM custom prompt"
 
     contexts = await build_context_messages(
-        tmp_path, user_id="test-user", channel="crm", user_organization=None, token_counts={},
+        tmp_path, user_id="test-user", channel="crm", user_organization=None,
         not_interactive=False,
     )
-    identity = contexts[0]
-    system = await build_system_prompt(channel="crm")
+    base, identity = contexts.system_message["content"].split("<identity>", 1)
 
-    assert identity["role"] == "user"
-    assert identity["content"].startswith("<system-reminder>\n")
-    assert "CRM identity" in identity["content"]
-    assert "Global identity" not in identity["content"]
-    assert "CRM identity" not in system["content"]
-    assert "Global identity" not in system["content"]
-    assert "Global custom prompt" not in identity["content"]
-    assert system["content"].index("Global custom prompt") < system["content"].index("CRM custom prompt")
+    assert "CRM identity" in identity
+    assert "Global identity" not in identity
+    assert "CRM identity" not in base
+    assert "Global identity" not in base
+    assert "Global custom prompt" not in identity
+    assert base.index("Global custom prompt") < base.index("CRM custom prompt")
 
-    fallback_identity = (await build_context_messages(
-        tmp_path, user_id="test-user", channel="erp", user_organization=None, token_counts={},
+    fallback = await build_context_messages(
+        tmp_path, user_id="test-user", channel="erp", user_organization=None,
         not_interactive=False,
-    ))[0]["content"]
+    )
+    fallback_system, fallback_identity = fallback.system_message["content"].split("<identity>", 1)
     assert (global_identity or "You are xpeech") in fallback_identity
     assert "CRM identity" not in fallback_identity
-    fallback_system = (await build_system_prompt(channel="erp"))["content"]
     assert "Global custom prompt" in fallback_system
     assert "CRM custom prompt" not in fallback_system
 
@@ -273,10 +269,10 @@ async def test_always_skill_filter_restricts_builtin_skills_only(monkeypatch, mo
     assert skill.metadata.filter == 'channel("crm")'
     assert "filter" not in skill.metadata.kwargs
     contexts = await build_context_messages(
-        tmp_path, user_id="test-user", channel="crm", user_organization=None, token_counts={},
+        tmp_path, user_id="test-user", channel="crm", user_organization=None,
         not_interactive=False,
     )
-    assert "# CRM instructions" in "\n\n".join(item["content"] for item in contexts)
+    assert "# CRM instructions" in contexts.system_message["content"]
 
 
 @pytest.mark.parametrize("filter_yaml", ["channel()", "[1]", "['crm']", "import os", "123"])
@@ -393,12 +389,11 @@ async def test_user_id_skill_filter_in_list_and_context(monkeypatch, mock_builti
     visible = source == "workspace" or user_id == "alice"
     skills = await SkillsLoader(tmp_path, channel="web_client", user_id=user_id).list_skill_info()
     assert bool(skills) is visible
-    messages = await build_context_messages(
+    contexts = await build_context_messages(
         tmp_path, user_id=user_id, channel="web_client", user_organization=None,
-        token_counts={},
         not_interactive=False,
     )
-    context = "\n".join(message["content"] for message in messages)
+    context = contexts.system_message["content"]
     assert ("# Dedicated instructions" in context) is visible
     assert ("<name>dedicated</name>" in context) is visible
 

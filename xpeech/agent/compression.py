@@ -5,10 +5,10 @@ from typing import Any
 from loguru import logger
 
 from ..provider.schema import LLMParameters, LLMResponse
+from ..utils._model_messages import get_system_messages, remove_system_messages, split_system_message_prefix
 from ..utils.helper import token_counter
 from .helper import is_timestamped_user_message
 from .prompt.consolidation import SUMMARY_PROMPT, SUMMARY_TOKENS
-from .prompt.helper import prepend_system_messages, split_system_messages
 
 Message = dict[str, Any]
 
@@ -46,12 +46,11 @@ class ConversationCompressor:
         budget = self._retained_tokens if with_summary else self._target_tokens
         return total_tokens < budget
 
-    async def _summarize_messages(self, messages: list[Message]) -> list[Message]:
-        """调用模型总结对话历史，并保留系统提示词与动态前置上下文。"""
-        system_messages, history_messages = split_system_messages(messages)
+    async def _summarize_messages(self, messages: list[Message]) -> Message:
+        """调用模型总结对话历史。"""
         messages_for_summary = [
             {"role": "system", "content": SUMMARY_PROMPT},
-            *history_messages,
+            *remove_system_messages(messages),
             {"role": "user", "content": "Please summarize the history messages."},
         ]
         try:
@@ -67,7 +66,7 @@ class ConversationCompressor:
         except Exception:
             logger.exception("Failed to summarize history")
             raise
-        return prepend_system_messages([{"role": "assistant", "content": summary}], system_messages)
+        return {"role": "assistant", "content": summary}
 
     @staticmethod
     def _keep_messages_for_days(days: int, messages: list[Message]) -> tuple[list[Message], list[Message]]:
@@ -97,20 +96,26 @@ class ConversationCompressor:
     async def compress(self, messages: list[Message]) -> list[Message]:
         """按预算压缩历史，优先保留最近的完整回合。"""
         logger.info("Compressing messages messages={}", len(messages))
-        system_messages, history_messages = split_system_messages(messages)
-
         if await self._is_within_target(messages):
             return messages
-        if not await self._is_within_target(system_messages, with_summary=True):
+        fixed_context = get_system_messages(messages)
+        if not await self._is_within_target(fixed_context, with_summary=True):
             raise ValueError("固定上下文和工具定义过大，无法为摘要及对话保留空间，请减少预加载内容或工具。")
+
+        prefix, history_messages = split_system_message_prefix(messages)
+
+        def retain_from(index: int) -> list[Message]:
+            # 对应的用户消息被摘要时，将本轮提醒保留在摘要之后。
+            reminders = get_system_messages(history_messages[:index])
+            return [*reminders, *history_messages[index:]]
 
         # 一级：优先保留最近 7 到 2 天的原文。
         split_index = len(history_messages)
         for days in range(7, 1, -1):
-            historical, recent = self._keep_messages_for_days(days, history_messages)
+            historical, _ = self._keep_messages_for_days(days, history_messages)
             if not historical:
                 continue
-            retained = prepend_system_messages(recent, system_messages)
+            retained = [*prefix, *retain_from(len(historical))]
             if await self._is_within_target(retained, with_summary=True):
                 split_index = len(historical)
                 break
@@ -120,16 +125,14 @@ class ConversationCompressor:
             for index in turn_start_indexes[-self._recent_turns_to_keep :]:
                 if index == 0:
                     continue
-                retained = prepend_system_messages(history_messages[index:], system_messages)
+                retained = [*prefix, *retain_from(index)]
                 if await self._is_within_target(retained, with_summary=True):
                     split_index = index
                     break
 
         # 三级：没有可保留的后缀时，整体摘要；三层都只调用一次模型。
-        summarized = await self._summarize_messages(
-            prepend_system_messages(history_messages[:split_index], system_messages)
-        )
-        compressed = summarized + history_messages[split_index:]
+        summary = await self._summarize_messages(history_messages[:split_index])
+        compressed = [*prefix, summary, *retain_from(split_index)]
         # 超出压缩目标仅记录警告，继续使用压缩结果。
         if not await self._is_within_target(compressed):
             logger.warning("压缩后的上下文仍超过目标预算，继续使用压缩结果。")

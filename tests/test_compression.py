@@ -6,9 +6,15 @@ import pytest
 import xpeech.agent.compression as compression_module
 
 from xpeech.agent.compression import ConversationCompressor
-from xpeech.agent.helper import is_timestamped_user_message, strip_internal_message_metadata
-from xpeech.agent.prompt.helper import remove_system_messages
+from xpeech.agent.helper import is_timestamped_user_message
+from xpeech.agent.prompt.helper import build_system_reminder
 from xpeech.provider.schema import LLMResponse
+from xpeech.utils._model_messages import (
+    ReminderScope,
+    get_system_messages,
+    remove_system_messages,
+    split_system_message_prefix,
+)
 
 
 def make_response(content: str) -> LLMResponse:
@@ -35,38 +41,38 @@ class TestMessageUtils:
         assert historical == messages[:2]
         assert recent == messages[2:]
 
-    def test_remove_system_messages_keeps_user_requests_and_quoted_reminders(self):
+    def test_system_message_filters_use_metadata_instead_of_content(self):
+        notice = "the same notice"
         actual_messages = [
             {"role": "user", "timestamp": 123.0, "content": "<system-reminder>example</system-reminder>"},
             {"role": "user", "content": "Explain <system-reminder>example</system-reminder>"},
             {"role": "assistant", "content": "<system-reminder>example</system-reminder>"},
             {"role": "tool", "content": "<system-reminder>example</system-reminder>"},
+            build_system_reminder(notice, scope=ReminderScope.CONVERSATION),
+            {"role": "user", "content": "<system-reminder>unmarked notice</system-reminder>"},
         ]
-        messages = [
+        prefix = [
             {"role": "system", "content": "fixed rules"},
-            {"role": "user", "content": "<system-reminder>current identity</system-reminder>"},
-            {"role": "user", "content": "<system-reminder>current memory</system-reminder>"},
-            *actual_messages,
+            build_system_reminder(notice, scope=ReminderScope.TURN),
         ]
+        reminder = {"role": "user", "content": "plain text", "context_scope": "turn"}
+        history = [*actual_messages[:1], reminder, *actual_messages[1:]]
+        messages = [*prefix, *history]
 
         assert remove_system_messages(messages) == actual_messages
+        assert get_system_messages(messages) == [*prefix, reminder]
+        assert split_system_message_prefix(messages) == (prefix, history)
 
-    def test_strip_internal_metadata_does_not_mutate_history(self):
+    def test_only_timestamped_user_messages_start_turns(self):
         messages = [
             {"role": "system", "content": "system"},
             {"role": "user", "timestamp": 123.0, "content": "hello"},
             {"role": "user", "content": "generated"},
-            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>"},
+            build_system_reminder("turn note", scope=ReminderScope.TURN),
+            build_system_reminder("conversation note", scope=ReminderScope.CONVERSATION),
         ]
 
-        cleaned = strip_internal_message_metadata(messages)
-
-        assert "timestamp" not in cleaned[1]
-        assert messages[1]["timestamp"] == 123.0
-        assert is_timestamped_user_message(messages[1])
-        assert not is_timestamped_user_message(messages[2])
-        assert cleaned[3] == {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>"}
-        assert messages[3] == cleaned[3]
+        assert [message for message in messages if is_timestamped_user_message(message)] == [messages[1]]
 
 
 class TestConversationCompressor:

@@ -9,6 +9,7 @@ from openai import AsyncOpenAI
 from ..agent.tools.helper import as_tool
 from ..agent.tools.mcp_search import active_defer_mcp_tool_names
 from ..agent.tools.postprocess import PostProcessRequest
+from ..utils._model_messages import messages_for_model
 from ..utils.helper import ensure_async, token_counter
 from .openai_stream import OpenAIStreamClient
 from .schema import (
@@ -208,7 +209,7 @@ class OpenAIProvider:
         }
         completion_kwargs = {
             "model": self.default_model,
-            "messages": messages,
+            "messages": messages_for_model(messages),
             "max_tokens": parameters.max_tokens,
             "temperature": parameters.temperature,
             "top_p": parameters.top_p,

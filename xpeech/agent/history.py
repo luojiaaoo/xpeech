@@ -10,10 +10,10 @@ import yaml
 from loguru import logger
 
 from ..exceptions import PathProtectionError
+from ..utils._model_messages import remove_system_messages
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import LiteralDumper
 from ..utils.ids import validate_session_id
-from .prompt.helper import remove_system_messages
 
 
 @dataclass(frozen=True)

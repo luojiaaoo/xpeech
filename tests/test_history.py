@@ -53,14 +53,14 @@ class TestYamlHistoryRepository:
         assert loaded == normal_history
 
     @pytest.mark.asyncio
-    async def test_save_preserves_system_messages_and_load_excludes_them(self, tmp_path: Path):
+    async def test_history_load_excludes_turn_context_and_keeps_conversation_reminders(self, tmp_path: Path):
         repository = YamlHistoryRepository(tmp_path)
+        reminder = "<system-reminder>notice</system-reminder>"
         history = [
             {"role": "system", "content": "hidden"},
-            {"role": "user", "content": "<system-reminder>old memory</system-reminder>"},
-            {"role": "user", "content": "<system-reminder>old skills</system-reminder>"},
-            {"role": "user", "content": "<system-reminder>\nold identity\n</system-reminder>"},
             {"role": "user", "content": "hello"},
+            {"role": "user", "content": reminder, "context_scope": "turn"},
+            {"role": "user", "content": reminder, "context_scope": "conversation"},
         ]
         await repository.save(
             "session",
@@ -71,7 +71,7 @@ class TestYamlHistoryRepository:
 
         loaded = await repository.load("session", SESSION_IDS[0], channel="web")
 
-        assert loaded == [{"role": "user", "content": "hello"}]
+        assert loaded == [history[1], history[3]]
         assert history_path(tmp_path, "session", "web", SESSION_IDS[0]).is_file()
         saved = yaml.safe_load(
             history_path(tmp_path, "session", "web", SESSION_IDS[0]).read_text(encoding="utf-8")
@@ -112,7 +112,7 @@ class TestYamlHistoryRepository:
         assert await repository.list_sessions("alice") == []
 
     @pytest.mark.asyncio
-    async def test_load_filters_system_prompts_from_existing_files(self, tmp_path: Path):
+    async def test_load_filters_system_role_but_keeps_untagged_history(self, tmp_path: Path):
         repository = YamlHistoryRepository(tmp_path)
         path = history_path(tmp_path, "alice", "web", SESSION_IDS[0])
         path.parent.mkdir()
@@ -131,6 +131,7 @@ class TestYamlHistoryRepository:
 
         assert await repository.load_session("alice", SESSION_IDS[0]) == [
             {"role": "user", "content": "hello"},
+            {"role": "user", "content": "<system-reminder>\nold skills\n</system-reminder>"},
             {"role": "assistant", "content": "answer"},
         ]
 

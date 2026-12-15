@@ -17,7 +17,8 @@ from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.model_anomaly import ModelAnomalyGuard
-from xpeech.agent.prompt.helper import build_user_prompt
+from xpeech.agent.prompt.system import ContextMessages
+from xpeech.agent.prompt.helper import build_system_reminder, build_user_prompt
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.chat_streams import ChatStreams
@@ -31,6 +32,7 @@ from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_for_task
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
+from xpeech.utils._model_messages import ReminderScope
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm, build_execution_confirmation
 from xpeech.utils.helper import ensure_async
 
@@ -52,9 +54,9 @@ def response(*chunks, tool_call_funcs=None):
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
-    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
+    context = ContextMessages(system_message={"role": "system", "content": "sys"}, token_counts={})
+    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=context))
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "test-request")
-    monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "sys"}))
     monkeypatch.setattr(loop_module, "build_user_prompt", AsyncMock(return_value={"role": "user", "content": "hi"}))
     agent = AgentLoop.__new__(AgentLoop)
     agent.provider = SimpleNamespace(
@@ -715,10 +717,10 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
     agent.chat = model_call
     _ = [event async for event in agent.run(message, not_interactive=False)]
     expected_messages = [
-        {
-            "role": "user",
-            "content": ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name=name, observed_count=count),
-        }
+        build_system_reminder(
+            ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name=name, observed_count=count),
+            scope=ReminderScope.CONVERSATION,
+        )
         for name, count in expected
     ]
     await saved_turn(agent, message)
@@ -727,12 +729,15 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
     def reminders(messages):
         return [
             msg for msg in messages
-            if msg["role"] == "user" and str(msg["content"]).startswith("You have called ")
+            if msg.get("context_scope") == "conversation"
         ]
 
-    assert [msg for context in calls for msg in reminders(context)] == expected_messages
-    assert reminders(saved) == []
-    assert reminders(agent.records.append.await_args.kwargs["messages"]) == []
+    assert reminders(calls[-1]) == expected_messages
+    assert reminders(saved) == expected_messages
+    assert reminders(agent.records.append.await_args.kwargs["messages"]) == expected_messages
+    for previous, current in zip(calls, calls[1:]):
+        previous_reminders = reminders(previous)
+        assert reminders(current)[:len(previous_reminders)] == previous_reminders
     # Reminders must not split tool calls from their results, including parallel batches.
     for context in calls[1:]:
         outstanding = set()
@@ -745,12 +750,12 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
                 completed_tools += 1
             elif msg["role"] == "user":
                 assert not outstanding
-                if str(msg["content"]).startswith("You have called "):
+                if msg.get("context_scope") == "conversation":
                     assert completed_tools >= 3
 
 
 @pytest.mark.asyncio
-async def test_anomaly_reminder_is_used_once_after_compression_and_excluded_from_memory(turn):
+async def test_anomaly_reminder_is_appended_once_after_compression_and_retained(turn):
     agent, message = turn
     agent.compressor.should_compress.side_effect = [False, False, False, True, False]
     agent.compressor.compress = AsyncMock(return_value=[
@@ -773,11 +778,11 @@ async def test_anomaly_reminder_is_used_once_after_compression_and_excluded_from
 
     agent.chat = model_call
     _ = [event async for event in agent.run(message, not_interactive=False)]
-    reminder = {
-        "role": "user",
-        "content": ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
-    }
-    assert [reminder in messages for messages in calls] == [False, False, False, True, False]
+    reminder = build_system_reminder(
+        ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
+        scope=ReminderScope.CONVERSATION,
+    )
+    assert [messages.count(reminder) for messages in calls] == [0, 0, 0, 1, 1]
     assert calls[3] == [
         {"role": "system", "content": "sys"},
         {"role": "assistant", "content": "compressed history"},
@@ -787,8 +792,8 @@ async def test_anomaly_reminder_is_used_once_after_compression_and_excluded_from
     agent.memory_consolidator.consolidate.assert_awaited_once()
     assert reminder not in agent.compressor.compress.await_args.args[0]
     assert reminder not in agent.memory_consolidator.consolidate.await_args.args[0]
-    assert reminder not in agent.history.save.await_args.args[2]
-    assert reminder not in agent.records.append.await_args.kwargs["messages"]
+    assert agent.history.save.await_args.args[2].count(reminder) == 1
+    assert agent.records.append.await_args.kwargs["messages"].count(reminder) == 1
 
 
 @pytest.mark.asyncio
@@ -818,15 +823,12 @@ async def test_inbox_message_resets_repeated_tool_call_count(turn):
     _ = [event async for event in agent.run(message, inbox=inbox, not_interactive=False)]
     await saved_turn(agent, message)
     saved = agent.history.save.await_args.args[2]
-    assert not any(str(msg["content"]).startswith("You have called ") for msg in saved)
-    reminder = {
-        "role": "user",
-        "content": ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
-    }
-    assert not any(
-        str(msg["content"]).startswith("You have called ")
-        for msg in agent.records.append.await_args.kwargs["messages"]
+    reminder = build_system_reminder(
+        ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
+        scope=ReminderScope.CONVERSATION,
     )
+    assert saved.count(reminder) == 1
+    assert agent.records.append.await_args.kwargs["messages"].count(reminder) == 1
     assert [reminder in context for context in contexts] == [False, False, False, False, False, True]
 
 

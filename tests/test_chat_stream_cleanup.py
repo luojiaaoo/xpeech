@@ -15,6 +15,7 @@ from xpeech.agent import execute
 from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.routes.chat import router, stop_chat
@@ -67,12 +68,8 @@ def streaming_chat(monkeypatch, tmp_path, model_permits, make_openai_sdk_client)
         return SDKStream()
 
     state.openai_client = make_openai_sdk_client(fake_create)
-    monkeypatch.setattr(
-        loop_module,
-        "build_system_prompt",
-        AsyncMock(return_value={"role": "system", "content": "system"}),
-    )
-    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
+    context = ContextMessages(system_message={"role": "system", "content": "system"}, token_counts={})
+    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=context))
     monkeypatch.setattr(loop_module, "build_user_prompt", AsyncMock(return_value={"role": "user", "content": "hi"}))
     provider = OpenAIProvider(
         client=state.openai_client,

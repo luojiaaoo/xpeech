@@ -623,7 +623,7 @@ async def test_initial_yield_repeated_wait_and_concurrent_reads(tmp_path):
         assert json.loads(pending.value) == receipt
         assert pending.payload["background_task_id"] == task_id
     assert asyncio.get_running_loop().time() - started >= 3.99
-    assert guard.prepare_messages([]) == []
+    assert guard.take_reminders() == []
     other = await invoke(executor, wait_tool, session="other", **waits)
     assert not other.succeeded
     release.set()

@@ -2,7 +2,7 @@ import pytest
 
 from xpeech.agent import memory as memory_module
 from xpeech.agent.memory import MemoryArgs, MemoryStore
-from xpeech.agent.prompt.context import build_context_messages
+from xpeech.agent.prompt.system import build_context_messages
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.utils.session import create_workspace_templates
 
@@ -18,6 +18,16 @@ def write_memos(workspace):
     return directory
 
 
+async def render_context(workspace):
+    contexts = await build_context_messages(
+        workspace, user_id="test-user", channel="web_client", user_organization=None,
+        not_interactive=False,
+    )
+    message = contexts.dynamic_system_message
+    reminder = message["content"] if message else ""
+    return f"{contexts.system_message['content']}\n\n{reminder}"
+
+
 @pytest.mark.asyncio
 async def test_memos_survive_initialization_and_memory_save(tmp_path):
     await create_workspace_templates(tmp_path)
@@ -28,10 +38,7 @@ async def test_memos_survive_initialization_and_memory_save(tmp_path):
 
     await store.save_memory(MemoryArgs(history_entry="event", memory_update=rule + "\nproject facts"))
     await create_workspace_templates(tmp_path)
-    prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
-        not_interactive=False,
-    ))
+    prompt = await render_context(tmp_path)
 
     assert f"## Long-term Memory\n{rule}\nproject facts" in prompt
     assert prompt.count(rule) == 1
@@ -56,14 +63,8 @@ async def test_only_current_users_tree_is_injected(tmp_path):
     (other_category / "async.md").write_text("other-memo-body", encoding="utf-8")
     other_tree = "self-improving/\n└── coding/\n    └── async.md"
 
-    prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        first, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
-        not_interactive=False,
-    ))
-    other_prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        second, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
-        not_interactive=False,
-    ))
+    prompt = await render_context(first)
+    other_prompt = await render_context(second)
 
     assert TREE in prompt
     assert TREE not in other_prompt
@@ -104,10 +105,7 @@ async def test_unreadable_directory_does_not_break_long_term_memory(tmp_path, mo
         raise PermissionError("unreadable directory")
 
     monkeypatch.setattr(memory_module, "build_memo_tree", unreadable)
-    prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        tmp_path, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
-        not_interactive=False,
-    ))
+    prompt = await render_context(tmp_path)
 
     assert "important-fact" in prompt
     assert "Not loaded: the memo directory could not be scanned" in prompt
@@ -125,10 +123,7 @@ async def test_symlink_memo_root_is_ignored(tmp_path):
     memo_root.rmdir()
     memo_root.symlink_to(outside, target_is_directory=True)
 
-    prompt = "\n\n".join(message["content"] for message in await build_context_messages(
-        workspace, user_id="test-user", channel="web_client", user_organization=None, token_counts={},
-        not_interactive=False,
-    ))
+    prompt = await render_context(workspace)
 
     assert "another-user.md" not in prompt
     assert "private body" not in prompt

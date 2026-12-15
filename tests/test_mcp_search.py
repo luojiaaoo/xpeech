@@ -9,7 +9,6 @@ from uuid6 import uuid7
 
 from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
-from xpeech.agent.prompt.helper import is_system_message
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
@@ -18,6 +17,7 @@ from xpeech.agent.tools.mcp_search import ActivateDeferMCPToolsArgs, active_defe
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
+from xpeech.utils._model_messages import is_system_message
 
 
 @pytest.fixture(autouse=True)
@@ -141,7 +141,6 @@ async def test_defer_mcp_uses_search_results_in_current_context(
     monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path / "workspace")
     monkeypatch.setattr(settings.path, "session_history_path", tmp_path / "history")
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
-    monkeypatch.setattr(loop_module, "build_context_messages", AsyncMock(return_value=[]))
     config = ToolConfig.model_validate({"mcp_servers": {
         "crm": {"url": "https://crm.example.test/mcp", "defer_loading": True, "description": "CRM 配置用途"},
         "health": {"url": "https://health.example.test/mcp", "description": "Health 配置用途"},
@@ -258,7 +257,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         assert sorted(executed) == ["archive_00", "archive_00", "export_customers"]
         first_messages = first.kwargs["messages"]
         assert fourth.kwargs["messages"][:len(first_messages)] == first_messages
-        assert "用户上下文" not in usage["上下文明细"]
+        assert usage["上下文明细"]["用户上下文"]["词元数"] > 0
         saved = await history.load("alice", message.session_id, channel="crm")
         assert not any(is_system_message(message) for message in saved)
         assert set(active_defer_mcp_tool_names(saved)) == active_names
