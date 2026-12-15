@@ -51,25 +51,16 @@ def _get_guidelines(channel: str) -> str:
                 - Use finite reads such as `head` and `tail -n`. Pass queries directly to `sqlite3` so it exits after returning the result. Avoid interactive tools and commands that wait indefinitely.
                 - Set `timeout_ms` for potentially slow shell calls. Keep commands attached and use `yield_time_ms` for work you will collect with `wait_tool`. For a separate service, bound its lifetime, redirect stdin from `/dev/null` and stdout/stderr to a log, and read a bounded portion of the log separately.
 
-                ## Command-Line Tools
-                - Text and files: `rg` to search text, `fdfind` to find files, `sed` and `awk` to transform text, `sort` and `uniq` to sort and deduplicate, `cut` to select fields, `wc` to count, `diff` to compare, and `iconv` to convert encodings. Use `file` to identify formats and `zip` / `unzip` to package or unpack attachments.
-                - Structured data: Use `mlr` (Miller) to filter, group, join, and convert CSV/TSV. Use `jq` for JSON, `xmlstarlet` for XML, and `sqlite3` to query SQLite files.
-                - Audio/video: Use `ffmpeg` to convert media or extract audio and `ffprobe` to inspect media metadata.
-                - Office documents: `libreoffice --headless` for converting Writer, Impress, Calc, and Draw files without a GUI.
-                - Email attachments: `ripmime` extracts attachments from local `.eml` files.
-                - PDF: `pdftotext` for text extraction, `pdfinfo` for metadata, `pdftoppm` and `pdftocairo` for page rendering, `pdfunite` / `pdfseparate` for merging / splitting, and `qpdf` for page selection, rotation, and structural checks.
-                - PDF search and creation: `pdfgrep` searches text by page. Use `img2pdf` to combine images into a PDF without lossy recompression.
-                - Document conversion: `pandoc` for Markdown, HTML, and other document formats. For Markdown to PDF, use `pandoc input.md --pdf-engine=weasyprint -o output.pdf`.
-                - Online manuals: Use `mdbook build <book-dir>` to turn Markdown chapters listed in `src/SUMMARY.md` into a static HTML handbook with navigation and search. The default output is `book/` inside the book project.
-                - HTML/CSS to PDF: `weasyprint input.html output.pdf` or `QT_QPA_PLATFORM=offscreen wkhtmltopdf input.html output.pdf`.
-                - LaTeX to PDF: `xelatex` with TeX Live Chinese support. For Chinese Markdown, use `pandoc input.md --pdf-engine=xelatex -V CJKmainfont="Noto Serif CJK SC" -o output.pdf`.
-                - Images: ImageMagick 6 commands `convert`, `identify`, and `montage` for raster format conversion, resizing, cropping, and composition; `exiftool` for image and media metadata.
-                - HEIC and SVG: Use `heif-convert` to convert HEIC photos to JPEG or PNG, and `rsvg-convert` to render SVG to PNG or PDF.
-                - Reading text in images: Use your own vision when you can view the image and the text is legible. Use `tesseract` for batch transcription, to cross-check unclear text, or when you cannot view the image directly. It supports English (`eng`) and Simplified Chinese (`chi_sim`), including `-l eng+chi_sim` for mixed text. Flag text that remains unreadable.
-                - Searchable scans: `ocrmypdf` adds a text layer to scanned PDFs. Select the document language, for example `ocrmypdf -l eng+chi_sim input.pdf output.pdf` for mixed English and Simplified Chinese.
-                - Fonts: Noto CJK and other fonts are available for rendering Chinese text. Use `fc-match` to check a font family when preparing a document or figure.
-
-                If tool availability is uncertain, check with `command -v <tool>`.
+                ## Basic Command-Line Usage
+                - Find text with `rg -n -F -- 'text' directory/`, find Markdown files with `fdfind -t f -e md . directory/`, and identify file types with `file input`.
+                - Preview lines with `head -n 20 input.txt`, count repeated lines with `sort input.txt | uniq -c`, and compare text files with `diff -u old.txt new.txt`.
+                - Read a JSON field with `jq '.name' input.json`, preview CSV records with `mlr --csv head -n 5 input.csv`, and list SQLite tables with `sqlite3 -readonly -batch input.db '.tables'`.
+                - Read an XML field with `xmlstarlet sel -t -v '/root/name' -n input.xml`.
+                - List archive contents with `unzip -l input.zip` and package a directory with `zip -r output.zip directory/`.
+                - Convert Office documents with `libreoffice --headless --convert-to pdf input.docx` and Markdown with `pandoc input.md -o output.docx`.
+                - Inspect a PDF with `pdfinfo input.pdf`, extract existing text with `pdftotext input.pdf output.txt`, and read English or Chinese text from a scan image with `tesseract scan.png stdout -l eng+chi_sim`.
+                - Inspect image dimensions with `identify input.png` and media metadata with `ffprobe -v error -show_format input.mp4`. Extract audio with `ffmpeg -nostdin -n -i input.mp4 -vn output.wav`.
+                - Use these examples directly for simple tasks. Before combining unfamiliar flags or handling tasks such as CSV joins, PDF page selection, searchable scans, or video clipping, call `read_skill` with `name="shell-command-reference"`. If availability is uncertain, run `command -v TOOL` in the sandbox.
 
                 ## Context
                 Leading user-role messages enclosed in <system-reminder> are runtime-provided prompt context,
