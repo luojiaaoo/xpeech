@@ -96,7 +96,7 @@ function StandaloneApp() {
       <Suspense fallback={<PageFallback />}>
         <LoginPage
           systemName={systemName}
-          footerText={appConfig.footer_text}
+          copyrightText={appConfig.copyright_text}
           channel={channel}
           oauth2={appConfig.oauth2}
           onLogin={setUser}

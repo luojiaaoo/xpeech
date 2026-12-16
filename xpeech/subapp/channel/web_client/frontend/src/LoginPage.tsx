@@ -17,13 +17,13 @@ function oauth2LoginKey(providerKey: string) {
 
 export default function LoginPage({
   systemName,
-  footerText,
+  copyrightText,
   channel,
   oauth2,
   onLogin,
 }: {
   systemName: string;
-  footerText: string;
+  copyrightText: string;
   channel: string;
   oauth2: AppConfig['oauth2'];
   onLogin: (user: User) => void;
@@ -262,9 +262,9 @@ export default function LoginPage({
               ]}
             />
           ) : passwordLogin}
-          {footerText ? (
+          {copyrightText ? (
             <Typography.Text type="secondary" className="login-attribution">
-              <CopyrightOutlined aria-hidden="true" />{footerText}
+              <CopyrightOutlined aria-hidden="true" />{copyrightText}
             </Typography.Text>
           ) : null}
         </div>

@@ -1247,7 +1247,7 @@ npm run build
 `web_client.cookie_name` 配置，默认为 `xpeech_session`；同一 IP 上运行多个独立 Web
 实例时，应为每个实例配置不同的名称（如 `xpeech_session_7939`），避免不同端口之间覆盖 Cookie。
 
-在 `conf.toml` 的 `[web_client]` 下设置 `footer_text`，可在登录卡片底部显示带版权图标的署名，
+在 `conf.toml` 的 `[web_client]` 下设置 `copyright_text`，可在登录卡片底部显示带版权图标的署名，
 例如出品方或产权方。所有 Web 通道的登录页共用此配置，支持换行，留空时隐藏署名。
 
 普通登录页面与嵌入页面共用聊天工作区，均支持新建会话、查看历史消息及选中历史会话续聊；

@@ -214,10 +214,10 @@ def test_config_channel_comes_from_url_even_with_a_custom_channel_cookie(configu
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("config", "expected"), [
     ({}, ""),
-    ({"footer_text": " \n "}, ""),
-    ({"footer_text": "  出品方：示例团队\n产权方：示例公司  "}, "出品方：示例团队\n产权方：示例公司"),
+    ({"copyright_text": " \n "}, ""),
+    ({"copyright_text": "  出品方：示例团队\n产权方：示例公司  "}, "出品方：示例团队\n产权方：示例公司"),
 ])
-async def test_public_config_uses_the_configured_footer_for_all_channels(
+async def test_public_config_uses_the_configured_copyright_for_all_channels(
     configured_channels, monkeypatch, tmp_path, config, expected,
 ):
     monkeypatch.setattr(settings, "web_client", WebClientConfig(session_history_path=tmp_path, **config))
@@ -230,7 +230,7 @@ async def test_public_config_uses_the_configured_footer_for_all_channels(
         for url in ("/api/config", "/api/config?channel=crm"):
             response = await client.get(url)
             assert response.status_code == 200
-            assert response.json()["footer_text"] == expected
+            assert response.json()["copyright_text"] == expected
 
 
 def test_url_selects_branding_independently_of_login_and_apis_cannot_override_the_channel(channel_client):

@@ -428,7 +428,7 @@ class WebClientConfig(BaseModel):
     )
     oauth2: dict[OAuth2ProviderKey, OAuth2Config] = Field(default_factory=dict)
     fallback_username: str | None = None
-    footer_text: Annotated[str, AfterValidator(str.strip)] = ""
+    copyright_text: Annotated[str, AfterValidator(str.strip)] = ""
 
     @field_validator("fallback_username")
     @classmethod

@@ -46,7 +46,7 @@ class WebConfig:
     oauth2: dict[str, OAuth2WebConfig] = field(default_factory=dict)
     redis: RedisConfig = field(default_factory=RedisConfig)
     fallback_username: str | None = None
-    footer_text: str = ""
+    copyright_text: str = ""
 
 
 class LoginBody(BaseModel):

@@ -16,7 +16,7 @@ export interface OAuth2Provider {
 
 export interface AppConfig {
   system_name: string;
-  footer_text: string;
+  copyright_text: string;
   channel: string;
   recommended_questions: string[] | null;
   oauth2: Record<string, OAuth2Provider>;
