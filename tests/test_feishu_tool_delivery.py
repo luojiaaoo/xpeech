@@ -68,8 +68,8 @@ async def test_each_tool_has_its_own_card_and_result_updates_by_id(monkeypatch, 
 
     async def events(*_args, **_kwargs):
         yield tool_event(ChatEventType.TOOL_CALL, [
-            {"tool_call_id": "slow", "name": "shell", "arguments": {"command": "slow", "execution_title": "slow"}},
-            {"tool_call_id": "fast", "name": "shell", "arguments": {"command": "fast", "execution_title": "fast"}},
+            {"tool_call_id": "slow", "name": "shell", "arguments": {"command": "slow"}},
+            {"tool_call_id": "fast", "name": "shell", "arguments": {"command": "fast"}},
         ])
         assert channel.create_card_instance.await_count == 2
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
@@ -100,8 +100,7 @@ async def test_each_tool_has_its_own_card_and_result_updates_by_id(monkeypatch, 
         [panel] = card["body"]["elements"]
         assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
         title = panel["header"]["title"]["content"]
-        assert command in title and ("fast" if command == "slow" else "slow") not in title
-        assert title == f'> 工具调用 · shell {{"command":"{command}","execution_title":"{command}"}}'
+        assert title == f'> 工具调用 · shell {{"command":"{command}"}}'
         assert panel["elements"][0]["content"] == "执行中…"
     second_card_id = "card-3" if with_assistant else "card-2"
     channel.update_card_element_content.assert_any_await(
@@ -343,7 +342,7 @@ async def test_result_colors_matching_title_and_preserves_folded_values(monkeypa
     progress = ToolProgress()
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
         {"tool_call_id": call_id, "name": "shell", "arguments": {
-            "command": "<same>&", "execution_title": "相同标题", "execution_description": "相同说明",
+            "command": "<same>&", "execution_description": "相同说明",
         }} for call_id in ["a", "b"]
     ]), progress)
     original_cards = deepcopy([call.args[0] for call in bridge.channel.create_card_instance.await_args_list])
@@ -361,8 +360,8 @@ async def test_result_colors_matching_title_and_preserves_folded_values(monkeypa
     patch = patches[0]
     assert patch.args[:2] == ("card-1", "panel")
     assert patch.args[2] == {"header": {
-        "title": {"tag": "markdown", "content": '<font color="red">&gt; 工具调用 · shell {"command":"&lt;same&gt;&amp;","execution_title":"相同标题","execution_description":"相同说明"}</font>'},
-        "expanded_title": {"tag": "markdown", "content": '<font color="red">∨ 工具调用 · shell {"command":"&lt;same&gt;&amp;","execution_title":"相同标题","execution_description":"相同说明"}</font>'},
+        "title": {"tag": "markdown", "content": '<font color="red">&gt; 工具调用 · shell {"command":"&lt;same&gt;&amp;","execution_description":"相同说明"}</font>'},
+        "expanded_title": {"tag": "markdown", "content": '<font color="red">∨ 工具调用 · shell {"command":"&lt;same&gt;&amp;","execution_description":"相同说明"}</font>'},
     }}
     assert patch.kwargs["sequence"] == 2
     assert [call.args[0] for call in bridge.channel.create_card_instance.await_args_list] == original_cards
@@ -537,7 +536,7 @@ async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_whe
     progress = ToolProgress()
     arguments = {
         "command": "mkdir -p test", "timeout_ms": 10000,
-        "execution_title": "创建 test 文件夹", "execution_description": "创建名为 test 的文件夹。",
+        "execution_description": "创建名为 test 的文件夹。",
     }
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
         {"tool_call_id": "create-test", "name": tool_name, "arguments": arguments},
@@ -550,7 +549,6 @@ async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_whe
         "expanded_title": {"tag": "plain_text", "content": f"∨ {title}"},
     }
     assert summary["elements"][0]["content"] == "执行中…"
-    assert "execution_title" in title and "execution_description" in title
 
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
         "tool_call_id": "create-test", "name": tool_name, "result": "Exit code: 0", "success": True,
