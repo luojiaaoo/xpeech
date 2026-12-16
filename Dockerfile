@@ -16,9 +16,9 @@ RUN curl -fsSL https://gitee.com/luojiaaoo/uv/releases/download/0.12.5/uv-instal
 WORKDIR /src/lark-cli
 
 ARG LARK_CLI_VERSION=v1.0.101
-RUN curl -fsSL --retry 3 "https://codeload.github.com/larksuite/cli/tar.gz/refs/tags/${LARK_CLI_VERSION}" -o /tmp/lark-cli.tar.gz && \
-    tar -xzf /tmp/lark-cli.tar.gz --strip-components=1 && \
-    rm /tmp/lark-cli.tar.gz
+RUN git init -q && \
+    git fetch --depth=1 https://gitee.com/luojiaaoo/lark-cli.git "refs/tags/${LARK_CLI_VERSION}:refs/tags/${LARK_CLI_VERSION}" && \
+    git checkout --detach "refs/tags/${LARK_CLI_VERSION}"
 COPY feishu.lark-cli/main.go ./main.go
 COPY feishu.lark-cli/generate.py /build/generate.py
 COPY feishu.lark-cli/mycred/mycred.go.tmpl /build/mycred.go.tmpl

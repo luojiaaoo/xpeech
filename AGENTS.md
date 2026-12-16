@@ -251,7 +251,7 @@ Swagger 会调用 `/token` 校验密钥并签发带 channel `kid`、有效期
 - `feishu.app_secret`：飞书应用密钥
 - `feishu.output_mode`：`detailed`（默认）显示思考和工具详情，`brief` 隐藏思考并将两条助手正文之间的工具名称和参数汇总到一张折叠卡片，列表最多 3000 字符
 
-Docker 镜像会从 GitHub 官方仓库 `larksuite/cli` 的 `v1.0.101` 标签编译
+Docker 镜像会从 Gitee 仓库 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.101` 标签编译
 `lark-cli` 和非阻塞的 `/usr/local/bin/lark-cli-auth`。独立的 `lark-token-manager` 服务负责设备授权、
 令牌加密存储和周期刷新；`lark-cli` 通过内部接口取得当前 Xpeech session 的短期令牌。
 `app_id` 会编入 CLI，修改后需要重建 backend 镜像。授权用的 `app_secret` 由服务在运行时读取，
