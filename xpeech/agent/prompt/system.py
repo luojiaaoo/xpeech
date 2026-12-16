@@ -113,6 +113,17 @@ def _get_identity(workspace: Path, channel: str) -> str:
                 - When an HTML file must be previewed for a user, you MUST use the `create_browser_preview` tool. NEVER start or manage your own HTTP server for HTML preview, including as a fallback.
                 - Skills marked as source='builtin' are read-only. Any attempt to modify, delete, or overwrite them will not take effect.
 
+                ## Basic Command-Line Usage
+                - Find text with `rg -n -F -- 'text' directory/`, find Markdown files with `fdfind -t f -e md . directory/`, and identify file types with `file input`.
+                - Preview lines with `head -n 20 input.txt`, count repeated lines with `sort input.txt | uniq -c`, and compare text files with `diff -u old.txt new.txt`.
+                - Read a JSON field with `jq '.name' input.json`, preview CSV records with `mlr --csv head -n 5 input.csv`, and list SQLite tables with `sqlite3 -readonly -batch input.db '.tables'`.
+                - Read an XML field with `xmlstarlet sel -t -v '/root/name' -n input.xml`.
+                - List archive contents with `unzip -l input.zip` and package a directory with `zip -r output.zip directory/`.
+                - Convert Office documents with `libreoffice --headless --convert-to pdf input.docx` and Markdown with `pandoc input.md -o output.docx`.
+                - Inspect a PDF with `pdfinfo input.pdf`, extract existing text with `pdftotext input.pdf output.txt`, and read English or Chinese text from a scan image with `tesseract scan.png stdout -l eng+chi_sim`.
+                - Inspect image dimensions with `identify input.png` and media metadata with `ffprobe -v error -show_format input.mp4`. Extract audio with `ffmpeg -nostdin -n -i input.mp4 -vn output.wav`.
+                - Use these examples directly for simple tasks. Before combining unfamiliar flags or handling tasks such as CSV joins, PDF page selection, searchable scans, or video clipping, call `read_skill` with `name="shell-command-reference"`. If availability is uncertain, run `command -v TOOL` in the sandbox.
+
             """
         )
         .lstrip()

@@ -186,26 +186,47 @@ def compress_image(
     min_quality: int = 10,
     max_quality: int = 95,
 ) -> tuple[bytes, str]:
+    def _model_image_size(width: int, height: int) -> tuple[int, int]:
+        max_dimension = 2048
+        patch_size = 32
+        max_patches = 2500
+        scale = min(1.0, max_dimension / max(width, height))
+        width = max(1, round(width * scale))
+        height = max(1, round(height * scale))
+        columns = (width + patch_size - 1) // patch_size
+        rows = (height + patch_size - 1) // patch_size
+        if columns * rows <= max_patches:
+            return width, height
+
+        # Shrink both axes together, allowing for the partially filled edge patches.
+        scale = math.sqrt(max_patches * patch_size**2 / (width * height))
+        scaled_columns = width * scale / patch_size
+        scaled_rows = height * scale / patch_size
+        scale *= min(math.floor(scaled_columns) / scaled_columns, math.floor(scaled_rows) / scaled_rows)
+        return max(1, math.floor(width * scale)), max(1, math.floor(height * scale))
+
     target_bytes = target_kb * 1024
-    img = Image.open(BytesIO(input_bytes))
-    if img.mode != "RGB":
-        img = img.convert("RGB")
-    low, high = min_quality, max_quality
-    best_data = None
-    while low <= high:
-        quality = (low + high) // 2
-        buffer = BytesIO()
-        img.save(buffer, format="JPEG", quality=quality, optimize=True)
-        data = buffer.getvalue()
-        if len(data) <= target_bytes:
-            best_data = data
-            low = quality + 1
-        else:
-            high = quality - 1
-    if best_data is None:
-        buffer = BytesIO()
-        img.save(buffer, format="JPEG", quality=min_quality, optimize=True)
-        best_data = buffer.getvalue()
+    with Image.open(BytesIO(input_bytes)) as source:
+        size = _model_image_size(*source.size)
+        # Convert before resizing so palette images use the same resampling filter as RGB images.
+        img = source if source.mode == "RGB" else source.convert("RGB")
+        img.thumbnail(size, Image.Resampling.LANCZOS, reducing_gap=2.0)
+        low, high = min_quality, max_quality
+        best_data = None
+        while low <= high:
+            quality = (low + high) // 2
+            buffer = BytesIO()
+            img.save(buffer, format="JPEG", quality=quality, optimize=True)
+            data = buffer.getvalue()
+            if len(data) <= target_bytes:
+                best_data = data
+                low = quality + 1
+            else:
+                high = quality - 1
+        if best_data is None:
+            buffer = BytesIO()
+            img.save(buffer, format="JPEG", quality=min_quality, optimize=True)
+            best_data = buffer.getvalue()
     return best_data, "image/jpeg"
 
 

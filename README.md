@@ -357,6 +357,7 @@ Go 模块默认通过 `goproxy.cn` 下载，可在 `assets/sandbox-home/.config/
 
 镜像内置 TShark，Shell 沙盒共享其程序、协议库和只读系统配置，可使用 `tshark -n -r data.cap` 离线分析 CAP、PCAP、PCAPNG 报文，或通过 `-T json` 导出解析结果。
 镜像内置 LibreOffice Writer、Calc、Impress 和 Draw，沙盒共享只读系统配置，支持使用 `libreoffice --headless --convert-to pdf --outdir output document.docx` 无界面转换文档。
+内置 [office 技能](xpeech/agent/skills/buildin/office/SKILL.md) 说明了如何按需加载 Office Python 库、生成和编辑 PPTX、DOCX、XLSX，以及在 Shell 沙盒中运行技能脚本转换格式、重算公式或渲染页面。渲染后用 `read_image` 查看图片。
 镜像内置 Noto CJK 中文字体（黑体、宋体，含常规和粗体）和 DejaVu 字体，
 Shell 沙盒以只读方式共享 Fontconfig 配置与字体缓存。旧镜像需要重新构建并重建 backend：
 
@@ -1044,6 +1045,10 @@ XPEECH_TEST_GO_NETWORK=1 uv run pytest tests/test_sandbox.py -k go_cross_compile
 ```bash
 uv run python -c "from xpeech.config.settings import settings; print(settings.model_dump())"
 ```
+
+### 内置 Office 技能来源与更新
+
+[office 技能](xpeech/agent/skills/buildin/office/SKILL.md) 移植自 DeepSeek Harness 的 `packages/skill/skill-office/assets/office/SKILL.md`（MIT）。更新时对照上游 `master` 分支的技能和文档工具。Xpeech 通过现有 `shell` 调用技能目录中的 `scripts/office.py` 执行选页和选区渲染、格式转换、公式重算及定点编辑，依赖按需加载到工作区。 [上游 Office 技能](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/skill/skill-office/assets/office/SKILL.md) · [上游文档工具](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/document/tool-document/README.md)
 
 ## Web 客户端
 

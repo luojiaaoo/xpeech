@@ -47,7 +47,6 @@ def test_public_builtin_short_descriptions_are_present_and_readable():
         "iso26262-fmea",
         "aspice-review",
         "misra-c-review",
-        "documents",
     ],
 )
 def test_engineering_skill_metadata_and_upstream_integrity(skill_name: str):
@@ -196,7 +195,7 @@ async def test_interactive_skill_filter_applies_to_list_and_prompt(
         ("algorithmic-poster-philosophy", "海报设计"),
         ("lark-skills", "飞书全能助手"),
         ("markdown-formatter", "Markdown 格式化"),
-        ("presentation-generation", "HTML 演示文稿生成"),
+        ("office", "Office 文档与演示文稿处理"),
         ("weather", "天气查询与预报"),
     ],
 )

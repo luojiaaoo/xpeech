@@ -56,6 +56,7 @@ def test_compress_image_returns_raw_and_mime_type():
     assert mime == "image/jpeg"
     with Image.open(BytesIO(raw)) as image:
         assert image.format == "JPEG"
+        assert image.size == (2, 2)
 
 
 @pytest.mark.asyncio

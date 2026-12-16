@@ -106,7 +106,7 @@ def build_file_tools(workspace: Path, max_result_chars: int = 10_000):
             raise ValueError(f"Not an image file: {path} (MIME: {mime or 'unknown'})")
 
         try:
-            raw, mime = compress_image(raw)
+            raw, mime = await anyio.to_thread.run_sync(compress_image, raw)
         except Exception as e:
             raise RuntimeError(f"Cannot read image file {path}: {e}") from e
 
