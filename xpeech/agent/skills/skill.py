@@ -22,7 +22,6 @@ BUILTIN_SKILLS_DIR = Path(__file__).parent / "buildin"
 LARK_SKILLS_DIR_NAME = "lark-skills"
 LARK_TOKEN_SKILLS_DIR_NAME = "lark-skills-token"
 LARK_CLI_AUTH_SKILL_DIR_NAME = "lark-cli-auth"
-INTERACTIVE_SKILL_NAMES = {"ask-user-question"}
 FRONTMATTER_PATTERN = re.compile(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.DOTALL)
 
 
@@ -166,14 +165,12 @@ class SkillsLoader:
         *,
         channel: str,
         user_organization: str | None = None,
-        not_interactive: bool = False,
         profile: str | None = None,
     ):
         self.workspace_skills = workspace.resolve() / "skills"
         self.builtin_skills = BUILTIN_SKILLS_DIR
         self.channel = channel
         self.user_organization = user_organization
-        self.not_interactive = not_interactive
         self.profile = profile
 
     async def _load_skill_info(
@@ -196,8 +193,6 @@ class SkillsLoader:
             if skill is None:
                 continue
             metadata = skill.metadata
-            if self.not_interactive and metadata.name in INTERACTIVE_SKILL_NAMES:
-                continue
             # Workspace skills are placed by the user and are not subject to access filters.
             if source == "builtin" and not filter_allows_access(metadata.filter, filter_context):
                 continue

@@ -35,7 +35,6 @@ async def register_tools(
     provider: Any,
     workspace: Path,
     config: ToolConfig,
-    not_interactive: bool = False,
     channel: str,
     user_organization: str | None = None,
     profile: str | None = None,
@@ -44,7 +43,7 @@ async def register_tools(
     workspace = workspace.resolve()
     skills_loader = SkillsLoader(
         workspace, channel=channel, user_organization=user_organization,
-        not_interactive=not_interactive, profile=profile,
+        profile=profile,
     )
     read_image, read_video, read_file, write_file, edit_file = build_file_tools(
         workspace=workspace,
@@ -65,7 +64,6 @@ async def register_tools(
         build_execution_request_tool(
             build_shell_tools(workspace=workspace, skills_loader=skills_loader),
             requires_confirmation=partial(shell_requires_confirmation, workspace=workspace),
-            not_interactive=not_interactive,
         )
     )
     provider.register_function_tool(web_fetch)
@@ -85,15 +83,14 @@ async def register_tools(
     provider.register_function_tool(build_document_tool(workspace=workspace))
     provider.register_function_tool(build_file_message_tools(workspace=workspace))
     provider.register_function_tool(sleep)
-    if not not_interactive:
-        provider.register_function_tool(ask_user_question)
+    provider.register_function_tool(ask_user_question)
     for tool in build_session_tools(
         user_id=user_id,
         history_path=settings.path.session_history_path,
         max_history_days=settings.llm.max_history_days,
     ):
         provider.register_function_tool(tool)
-    if channel == "feishu" and not not_interactive:
+    if channel == "feishu":
         for tool in (feishu_schedule_cron, feishu_schedule_once, feishu_schedule_list, feishu_schedule_cancel):
             provider.register_function_tool(tool)
 
@@ -124,7 +121,6 @@ async def register_tools(
             registration=registration,
             provider=provider,
             execution_request_tools=server_config.execution_request_tools,
-            not_interactive=not_interactive,
         )
         if task.done():
             register_bindings(task)

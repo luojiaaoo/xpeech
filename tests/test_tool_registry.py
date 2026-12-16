@@ -88,7 +88,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     provider = FakeProvider()
     config = ToolConfig(max_result_chars=1000)
     await registry.register_tools(
-        user_id="alice", channel="web_client", not_interactive=True,
+        user_id="alice", channel="web_client",
         provider=provider, workspace=workspace, config=config,
     )
     executor = ToolExecutor(
@@ -103,6 +103,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
             ToolCallRequest(id="skill", name="read_skill", arguments=arguments),
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            not_interactive=True,
         )
 
     result = await read_skill(name="custom")
@@ -139,9 +140,11 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
     assert not write.succeeded
     assert "Built-in skills are read-only" in write.value
 
+    question_skill = await read_skill(name="ask-user-question")
+    assert question_skill.succeeded and "Interactive instructions" in question_skill.value
     for name in (
         "workspace-folder", "child", "child-folder", "workspace-reference", "private", "private-child", "hidden-by-parent",
-        "ask-user-question", "../private",
+        "../private",
     ):
         assert not (await read_skill(name=name)).succeeded
 
@@ -312,7 +315,6 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         provider=provider,
         workspace=tmp_path,
         config=ToolConfig(),
-        not_interactive=not_interactive,
         channel="web_client",
     )
     command = {"allow": "pwd", "ask": "rm -rf ./build", "deny": "init 6"}[decision]
@@ -328,6 +330,7 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
             ],
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            not_interactive=not_interactive,
         )
     ]
     process.communicate.assert_awaited_once_with(command.encode())
@@ -398,7 +401,6 @@ async def test_registers_supported_default_and_mcp_tools(
         provider=provider,
         workspace=tmp_path,
         config=config,
-        not_interactive=not_interactive,
         channel=channel,
     )
     await registration.start_tool_discovery()
@@ -425,19 +427,10 @@ async def test_registers_supported_default_and_mcp_tools(
         "read_session",
         "query_unloaded_mcp_servers",
     ]
-    if channel == "feishu" and not not_interactive:
+    if channel == "feishu":
         expected_tools[-1:-1] = [
             "feishu_schedule_cron", "feishu_schedule_once", "feishu_schedule_list", "feishu_schedule_cancel",
         ]
-    if not_interactive:
-        interactive_names = {
-            "ask_user_question",
-            "feishu_schedule_cron",
-            "feishu_schedule_once",
-            "feishu_schedule_list",
-            "feishu_schedule_cancel",
-        }
-        expected_tools = [name for name in expected_tools if name not in interactive_names]
     assert provider.registered == expected_tools + [tool.__name__ for _, tool in mcp_tools]
     assert "execution_description" in get_tool_model_cls(provider.function_tools["shell"]).model_cls.model_fields
     for name in ("baidu_search", "bing_search"):
@@ -450,6 +443,7 @@ async def test_registers_supported_default_and_mcp_tools(
             [ToolCallRequest(id="shell-1", name="shell", arguments={"execution_description": "测试"})],
             tool_call_funcs=provider.function_tools,
             channel="web_client",
+            not_interactive=not_interactive,
         )
     ]
     if not_interactive:
@@ -464,7 +458,6 @@ async def test_registers_supported_default_and_mcp_tools(
     assert registration_kwargs["workspace"] == tmp_path
     loader = registration_kwargs["skills_loader"]
     assert loader.workspace_skills == tmp_path / "skills"
-    assert loader.not_interactive is not_interactive
 
 
 @pytest.mark.asyncio
@@ -643,7 +636,6 @@ async def test_mcp_confirmation_selection_at_registration(
             provider=provider,
             workspace=tmp_path,
             config=config,
-            not_interactive=not_interactive,
             channel="web_client",
         )
         await asyncio.gather(*(
@@ -651,9 +643,8 @@ async def test_mcp_confirmation_selection_at_registration(
             for registration in pooled_mcp_registrations()
         ))
         tools = {name: tool for name, tool in provider.default_tools.items() if name.startswith("mcp_")}
-        registered_names = enabled_names - expected_confirmation if not_interactive else enabled_names
-        assert set(tools) == {mcp_client._mcp_tool_name("demo", name) for name in registered_names}
-        for name in sorted(registered_names):
+        assert set(tools) == {mcp_client._mcp_tool_name("demo", name) for name in enabled_names}
+        for name in sorted(enabled_names):
             tool_name = mcp_client._mcp_tool_name("demo", name)
             needs_confirmation = name in expected_confirmation
             parameters = tools[tool_name].tool_json["function"]["parameters"]
@@ -669,6 +660,7 @@ async def test_mcp_confirmation_selection_at_registration(
                     [ToolCallRequest(id="1", name=tool_name, arguments=arguments)],
                     tool_call_funcs={tool_name: tools[tool_name].func},
                     channel="web_client",
+                    not_interactive=not_interactive,
                 )
             ]
             if needs_confirmation:
@@ -725,15 +717,16 @@ async def test_register_mcp_bindings_passes_confirmation_callback(
         registration=registration,
         provider=provider,
         execution_request_tools=["echo"],
-        not_interactive=not_interactive,
         requires_confirmation=check,
     )
     [(schema, tool)] = provider.mcp_tools
     arguments = {"text": "hello", "execution_description": "测试回调"}
     [result] = [result async for result in ToolExecutor(
         workspace=tmp_path, max_result_chars=10_000,
-    ).execute([ToolCallRequest(id="1", name="mcp__demo__echo", arguments=arguments)], tool_call_funcs={tool.__name__: tool},
-                                                                                    channel="web_client")]
+    ).execute(
+        [ToolCallRequest(id="1", name="mcp__demo__echo", arguments=arguments)],
+        tool_call_funcs={tool.__name__: tool}, channel="web_client", not_interactive=not_interactive,
+    )]
     check.assert_called_once()
     assert json.loads(check.call_args.args[0]) == arguments
     if async_check:

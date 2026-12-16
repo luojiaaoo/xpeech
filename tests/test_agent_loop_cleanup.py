@@ -1,6 +1,7 @@
 """Interrupted Agent turns must be durable before their owner task exits."""
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -16,7 +17,7 @@ from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION
-from xpeech.agent.tools.interactions import ExecutionRequest, QuestionRequest
+from xpeech.agent.tools.interactions import ExecutionRequest, QuestionRequest, SendFileRequest
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
 from xpeech.utils._model_messages import ReminderScope
 
@@ -176,6 +177,46 @@ async def test_interruption_persists_existing_context(turn, exit_kind):
             await task
     assert await saved_turn(agent, message) == [{"role": "user", "content": "hi"}]
     agent.records.append.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_noninteractive_turn_returns_interaction_errors_and_still_sends_files(turn):
+    agent, message = turn
+    agent.tool_executor = ToolExecutor(workspace=agent.workspace, max_result_chars=1000)
+
+    async def ask():
+        return QuestionRequest(question='{"fields":[]}')
+
+    async def confirm():
+        return ExecutionRequest()
+
+    async def send():
+        return SendFileRequest(source="report.pdf")
+
+    confirm.execution_function = AsyncMock()
+    functions = {"ask": ask, "confirm": confirm, "send": send}
+    agent.chat.side_effect = [
+        response(*(
+            ("tool_calls", ToolCallChunk(index=index, id=name, name=name, arguments="{}"))
+            for index, name in enumerate(functions)
+        ), tool_call_funcs=functions),
+        response(("content", "done")),
+    ]
+    events = []
+    async for event in agent.run(message, not_interactive=True):
+        assert event["event"] != "question"
+        events.append(event)
+
+    results = {
+        result["name"]: result["result"]
+        for result in (json.loads(event["context"]) for event in events if event["event"] == "tool_call_result")
+    }
+    assert "非交互模式下无法等待用户回答" in results["ask"]
+    assert "非交互模式下无法获取用户确认" in results["confirm"]
+    assert any(event["event"] == "send_file" and event["context"] == "report.pdf" for event in events)
+    assert any(event["event"] == "assistant" and event["context"] == "done" for event in events)
+    confirm.execution_function.assert_not_awaited()
+    assert (message.user_id, message.session_id) not in AgentLoop.SESSION_QUESTION_EVENT
 
 
 @pytest.mark.asyncio

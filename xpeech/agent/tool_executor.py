@@ -14,6 +14,7 @@ from ..provider.schema import ToolCallRequest, ToolFunc
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import format_exception2llm, format_now
 from .tools.helper import get_tool_model_cls
+from .tools.interactions import ExecutionRequest, QuestionRequest
 
 TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
@@ -72,6 +73,7 @@ class ToolExecutor:
         tool_call: ToolCallRequest,
         *,
         tool_call_funcs: dict[str, ToolFunc],
+        not_interactive: bool = False,
         loop_count: int | None = None,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -85,7 +87,7 @@ class ToolExecutor:
         async def invoke() -> Any:
             if tool_call_func is None:
                 raise ValueError(f"Tool is not registered for this request: {tool_call.name}")
-            return await self._call_tool_function(
+            value = await self._call_tool_function(
                 tool_call_func,
                 tool_call.arguments,
                 session_metadata=session_metadata,
@@ -94,6 +96,12 @@ class ToolExecutor:
                 channel=channel,
                 session_id=session_id,
             )
+            if not_interactive:
+                if isinstance(value, ExecutionRequest):
+                    raise PermissionError("非交互模式下无法获取用户确认，拒绝执行该工具。")
+                if isinstance(value, QuestionRequest):
+                    raise PermissionError("非交互模式下无法等待用户回答，请根据已有信息继续。")
+            return value
 
         return await self._run_tool_call(tool_call, invoke, loop_count=loop_count)
 
@@ -239,6 +247,7 @@ class ToolExecutor:
         *,
         channel: str | None = None,
         tool_call_funcs: dict[str, ToolFunc],
+        not_interactive: bool = False,
     ) -> AsyncIterator[ToolExecutionResult]:
         """并发执行工具调用，每完成一个就立即产出对应结果。"""
 
@@ -248,6 +257,7 @@ class ToolExecutor:
                 self.execute_one(
                     tool_call,
                     tool_call_funcs=tool_call_funcs,
+                    not_interactive=not_interactive,
                     loop_count=loop_count,
                     session_metadata=session_metadata,
                     user_id=user_id,

@@ -419,7 +419,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
 
 @pytest.mark.asyncio
-async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_path, monkeypatch):
+async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path, monkeypatch):
     finish_connecting = asyncio.Event()
     finish_offline = asyncio.Event()
 
@@ -453,7 +453,7 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
     }})
     try:
         await registry.register_tools(
-            user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm", not_interactive=True,
+            user_id="alice", provider=provider, workspace=tmp_path, config=config, channel="crm",
         )
         assert provider.total_defer_mcp_tools == {}
         activate_tools = provider.default_tools["activate_defer_mcp_tools"].func
@@ -479,7 +479,9 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
 
         finish_offline.set()
         await wait_for_discovery()
-        assert set(provider.total_defer_mcp_tools) == {restored_name, "mcp__crm__find_customer"}
+        assert set(provider.total_defer_mcp_tools) == {
+            restored_name, "mcp__crm__find_customer", "mcp__crm__delete_customer",
+        }
         assert {
             name for name in await provider._resolve_tools(messages=saved_messages) if name.startswith("mcp__")
         } == {restored_name}
@@ -494,6 +496,8 @@ async def test_search_ranks_exact_names_and_respects_non_interactive_filter(tmp_
         assert active_defer_mcp_tool_names(search_messages(result)) == (restored_name,)
         result = parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query="mcp__crm__find_customer")))
         assert result["activated_tools"] == ["mcp__crm__find_customer"]
+        result = parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query="mcp__crm__delete_customer")))
+        assert result["activated_tools"] == ["mcp__crm__delete_customer"]
         for query in ("nohits", missing_name):
             assert parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query=query))) == {
                 "activated_tools": [], "other_matches": [], "connecting_servers": [],

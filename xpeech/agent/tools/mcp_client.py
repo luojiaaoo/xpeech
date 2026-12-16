@@ -1010,7 +1010,6 @@ def _persistent_registration_key(registration: MCPServerRegistration) -> tuple[A
         registration.defer_loading,
         loader.channel if loader is not None else None,
         loader.user_organization if loader is not None else None,
-        loader.not_interactive if loader is not None else False,
         loader.profile if loader is not None else None,
     )
 
@@ -1210,7 +1209,6 @@ def register_mcp_bindings(
     registration: MCPServerRegistration,
     provider: Any,
     execution_request_tools: list[str],
-    not_interactive: bool,
     requires_confirmation: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None,
 ) -> None:
     if not task.done() or task.cancelled():
@@ -1225,13 +1223,10 @@ def register_mcp_bindings(
         tool_json, tool_func = binding.schema, binding.func
         original_name = tool_func.mcp_original_name
         if any(fnmatchcase(original_name, pattern) for pattern in execution_request_tools):
-            if not_interactive and requires_confirmation is None:
-                continue
             tool_func = build_execution_request_tool(
                 tool_func,
                 requires_confirmation=requires_confirmation,
-                not_interactive=not_interactive,
             )
             tool_func.mcp_original_name = original_name
-            tool_json = execution_request_schema(tool_json)
+            tool_json = execution_request_schema(tool_json, always_confirm=requires_confirmation is None)
         provider.register_mcp_tool(tool_func, tool_json=tool_json, defer_loading=registration.defer_loading)

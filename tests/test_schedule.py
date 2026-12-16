@@ -16,20 +16,22 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, inspect, text
 
 from xpeech.agent.server.api import app as backend_app
+from xpeech.agent.tool_executor import ToolExecutor
+from xpeech.agent.tools import registry
 from xpeech.agent.tools.schedule import client as tool_client
 from xpeech.agent.tools.schedule.schema import FeishuScheduleCreateRequest
 from xpeech.agent.tools.schedule.tool import (
-    feishu_schedule_cancel,
     feishu_schedule_cron,
     feishu_schedule_list,
     feishu_schedule_once,
 )
 from xpeech.agent.tools.schedule.tool_args import (
     FeishuScheduleArgs,
-    FeishuScheduleCancelArgs,
     FeishuScheduleCronArgs,
     FeishuScheduleOnceArgs,
 )
+from xpeech.config.settings import ToolConfig
+from xpeech.provider.schema import ToolCallRequest
 from xpeech.subapp.channel.feishu import app as service
 from xpeech.subapp.channel.feishu import schedule
 from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
@@ -225,23 +227,45 @@ async def test_upgrade_backfills_readable_details_from_legacy_jobs(database, req
 
 
 @pytest.mark.asyncio
-async def test_tools_query_then_cancel(api, monkeypatch):
+@pytest.mark.parametrize(("tool_name", "trigger"), [
+    ("feishu_schedule_cron", {"cron": "0 9 * * *"}),
+    ("feishu_schedule_once", {"run_at": "2099-01-01T09:00:00+08:00"}),
+])
+async def test_noninteractive_feishu_tools_create_query_and_cancel(api, monkeypatch, tmp_path, tool_name, trigger):
+    async def shell():
+        pytest.fail("Scheduling should not call the shell")
+
+    monkeypatch.setattr(registry, "build_shell_tools", lambda **_kwargs: shell)
     monkeypatch.setattr(backend_app.state, "feishu_url", "http://feishu.test", raising=False)
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         tool_client, "AsyncClient", lambda **kw: real_client(transport=httpx.ASGITransport(app=service.app), **kw)
     )
-    created = json.loads(
-        await feishu_schedule_cron(
-            FeishuScheduleCronArgs(prompt="task", cron="0 9 * * *"), {"open_id": "ou_alice"}, "Alice", "alice", "feishu"
-        )
+    tools = {}
+    provider = SimpleNamespace(
+        support_image=False, support_video=False,
+        register_function_tool=lambda tool: tools.update({tool.__name__: tool}),
     )
-    tasks = json.loads(await feishu_schedule_list("alice"))["tasks"]
-    assert tasks == [created["task"]]
-    result = json.loads(await feishu_schedule_cancel(FeishuScheduleCancelArgs(job_id=tasks[0]["job_id"]), "alice"))
-    assert result["cancelled"] is True
-    with pytest.raises(ValueError):
-        await feishu_schedule_cancel(FeishuScheduleCancelArgs(job_id=tasks[0]["job_id"]), "alice")
+    await registry.register_tools(
+        user_id="alice", provider=provider, workspace=tmp_path, config=ToolConfig(), channel="feishu",
+    )
+    executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
+
+    async def call(name, **arguments):
+        return await executor.execute_one(
+            ToolCallRequest(id=name, name=name, arguments=arguments),
+            tool_call_funcs=tools, not_interactive=True, channel="feishu", user_id="alice", sender_name="Alice",
+            session_metadata={"open_id": "ou_alice", "source": "scheduled_task"},
+        )
+
+    created = await call(tool_name, prompt="task", **trigger)
+    assert created.succeeded, created.value
+    task = json.loads(created.value)["task"]
+    listed = await call("feishu_schedule_list")
+    assert listed.succeeded and json.loads(listed.value)["tasks"] == [task]
+    cancelled = await call("feishu_schedule_cancel", job_id=task["job_id"])
+    assert cancelled.succeeded and json.loads(cancelled.value)["cancelled"] is True
+    assert not (await call("feishu_schedule_cancel", job_id=task["job_id"])).succeeded
 
 
 async def execute():

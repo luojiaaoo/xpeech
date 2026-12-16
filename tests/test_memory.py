@@ -116,7 +116,8 @@ class TestMemoryConsolidator:
                 tool_calls=[tool_call],
             )
 
-        async def execute_tools(tool_calls, *, tool_call_funcs):
+        async def execute_tools(tool_calls, *, tool_call_funcs, not_interactive):
+            assert not_interactive
             assert tool_calls == [tool_call]
             assert tool_call_funcs == {}
             yield ToolExecutionResult(

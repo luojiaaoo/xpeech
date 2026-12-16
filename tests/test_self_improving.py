@@ -126,9 +126,8 @@ async def test_symlink_memo_root_is_ignored(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("not_interactive", [False, True])
-async def test_self_improving_is_always_loaded_with_accessible_references(tmp_path, not_interactive):
-    loader = SkillsLoader(tmp_path, not_interactive=not_interactive, channel="web_client")
+async def test_self_improving_is_always_loaded_with_accessible_references(tmp_path):
+    loader = SkillsLoader(tmp_path, channel="web_client")
     skills = await loader.list_skill_info(builtin_only=True)
     skill = next(item for item in skills if item.metadata.name == "self-improving")
 

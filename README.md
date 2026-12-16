@@ -129,7 +129,7 @@ Skill 的 YAML frontmatter 和 MCP 配置都支持 `filter` 过滤表达式。�
 技能内容按文件版本缓存，每次加载重新应用会话过滤条件。
 技能列表和导入 API 将沙盒内路径序列化为 `path`，内部字段为 `sandbox_filepath`。
 过滤控制资源加载，不是工作区文件的访问控制。同一 `user_id` 的工作区和历史仍然共享；需要系统间数据隔离时应使用独立的用户 ID。
-MCP 在注册阶段过滤，不匹配时不会建立连接；同步聊天和定时任务也在注册阶段跳过追问、创建/查看/取消调度等交互式工具。
+MCP 在注册阶段过滤，不匹配时不会建立连接。同步聊天、定时任务和交互聊天使用相同的工具和技能注册规则。
 
 表达式是 Python 布尔表达式的极小子集，可用 `and` / `or` / `not` 和括号组合下列函数。
 
@@ -174,9 +174,7 @@ timeout = 10.0
 未配置查询命令、命令失败、超时（默认 10 秒）或输出为空时，用户组织视为未知，`org()` 不匹配任何前缀，
 此时只有不依赖 `org()` 的过滤器和未配置 `filter` 的公共资源可见。
 
-`not_interactive=True` 的同步聊天和定时任务也会从技能列表及系统提示词中跳过
-`ask-user-question`，即使它标记为 `always: true`。交互式技能名称在代码中维护，
-无需在 Skill 中添加标记；普通交互会话仍正常加载。
+同步聊天和定时任务仍会加载 `ask-user-question` 技能。调用 `ask_user_question` 需要等待用户回答时，执行器立即返回工具错误。
 
 ## 启动
 
@@ -419,7 +417,7 @@ docker compose up -d --force-recreate lark-token-manager backend nginx feishu we
 docker compose up -d --build --force-recreate backend
 ```
 
-飞书进程内管理和持久化定时任务。backend 的飞书交互聊天通过内部 JWT 调用飞书任务 API，
+飞书进程内管理和持久化定时任务。backend 的飞书通道工具通过内部 JWT 调用飞书任务 API，
 到期后由飞书携带用户 JWT 请求网关的 `/chat_sync`，并将结果直接发送到创建者的飞书私聊。
 任务保存在 PostgreSQL 的 `feishu_scheduled_jobs` 表，飞书进程必须保持单实例、单 worker。
 
@@ -479,8 +477,8 @@ docker compose up -d --build --force-recreate backend
 省略、空值或其他格式均返回 HTTP 422。
 Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥接使用其 channel 内定义的固定
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
-飞书流式交互会话向模型提供后台任务工具
-`feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`；`/chat_sync` 等非交互执行不提供这些工具。
+飞书通道的流式聊天和 `/chat_sync` 都提供定时任务工具
+`feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
 对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
 OAuth2 用户标识配置使用 `user_id_claim`。
 
@@ -650,7 +648,7 @@ XPEECH_TEST_DATABASE_URL='postgresql://test_user:test_password@127.0.0.1:5432/xp
 在飞书会话中可以直接用自然语言要求 Agent 创建、查看或取消定时任务，例如“明天上午 9 点提醒我
 提交周报”或“每天上午 9 点发送一份行业简报”。Agent 使用 `feishu_schedule_once` 创建单次任务，
 使用 `feishu_schedule_cron` 创建周期任务，使用 `feishu_schedule_list` 查看、`feishu_schedule_cancel` 取消任务。
-这四个工具仅在飞书交互聊天中提供；查看和取消操作只会
+这四个工具仅在飞书通道提供，查看和取消操作只会
 作用于当前用户拥有的任务。每个用户最多同时保留 4 个定时任务。
 
 创建任务时，两个工具都需要 `prompt`，并且只接收各自的时间字段：
@@ -862,8 +860,8 @@ MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
 `enabled_tools` 和 `execution_request_tools` 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。
 
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。
-命中的工具会增加必填的 `execution_description` 参数，并通过 `question` 表单等待用户确认；
-说明字段不会传给 MCP 服务器。非交互模式下，未提供 `requires_confirmation` 回调时，这些工具会在注册阶段被过滤；提供回调时，按每次调用的判断决定直接执行或拒绝执行。
+命中的工具会增加必填的 `execution_description` 参数，说明字段不会传给 MCP 服务器。
+需要确认时，交互模式通过 `question` 表单等待用户确认，非交互模式立即返回工具错误。
 
 ## 内置工具
 
@@ -903,7 +901,7 @@ Xpeech 提供丰富的内置工具，Agent 可以在对话中自动调用：
 
 `xpeech/agent/tools/registry.py` 通过 `build_execution_request_tool(tool)` 注册同名包装函数，
 默认返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后发出 `question` 事件，
-用户确认后才调用保存的真实函数；执行器无需处理特殊异常或额外结果字段。
+用户确认后才调用保存的真实函数。非交互模式下，执行器在主循环发出表单前将确认和追问请求转换为工具错误。
 Web 和飞书沿用现有 `/answer_question` 接口；后端直接检查整个回传字符串，不解析 JSON 或限定字段。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
 
@@ -954,7 +952,6 @@ provider.register_function_tool(
     build_execution_request_tool(
         build_shell_tools(workspace=workspace),
         requires_confirmation=requires_confirmation,
-        not_interactive=not_interactive,
     )
 )
 ```
@@ -968,14 +965,11 @@ provider.register_function_tool(
 
 回调必须返回枚举成员；旧的布尔值、`None` 和普通字符串均作为类型错误处理，不会执行工具。
 
-`not_interactive` 默认为 `False`。设置为 `True` 时，回调返回 `ExecutionDecision.CONFIRM` 会直接拒绝执行，
-返回 `ExecutionDecision.ALLOW` 仍直接执行，不发出 `question` 事件。此时必须提供 `requires_confirmation`，
-否则在构造包装器时抛出 `ValueError`，提示“请在注册的时候就屏蔽掉，而不是在运行时屏蔽”。
-`registry.py` 会把当前会话的 `not_interactive` 传给 Shell 和需要确认的 MCP 包装器。
+Agent 运行时将 `not_interactive` 传给工具执行器。需要确认的调用立即返回错误，回调返回 `ExecutionDecision.ALLOW` 的调用可以直接执行。
 
 直接执行时会移除 `execution_description`，仅把原工具参数传给原函数。
 MCP 包装也支持此回调，需在 `registry.py` 的 `register_mcp_bindings` 注册参数中传入；
-它是 Python 注册参数，不是 `conf.toml` 配置项。非交互模式下未提供回调时，需要确认的 MCP 工具不会注册。
+回调通过 Python 注册。省略回调时，匹配 `execution_request_tools` 的 MCP 工具每次调用都需要确认。
 
 工具文本结果超过 `[tool].max_result_chars`（默认 10,000）时不会丢弃尾部内容：完整结果会以
 文本文件保存到当前用户 workspace 的 `tool-results/`，工具消息返回原始内容前缀、总字符数和

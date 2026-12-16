@@ -986,7 +986,6 @@ async def test_connection_scope_and_cleanup(tmp_path, options, user_scoped):
 @pytest.mark.parametrize("access", [
     {"channel": "crm"},
     {"channel": "web_client", "user_organization": "company/engineering"},
-    {"channel": "web_client", "not_interactive": True},
 ])
 async def test_stdio_cache_separates_skill_visibility(tmp_path, stdio, access, monkeypatch):
     await mcp_client.close_all_mcp_connections()

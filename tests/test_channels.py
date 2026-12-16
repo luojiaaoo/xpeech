@@ -282,11 +282,10 @@ async def test_invalid_skill_filters_are_skipped(mock_builtin_skill_dirs, monkey
         ("CRM", None, ["public"]),
     ],
 )
-@pytest.mark.parametrize("not_interactive", [False, True])
 @pytest.mark.parametrize("include_public", [False, True])
 @pytest.mark.asyncio
 async def test_mcp_only_registers_public_and_matching_servers(
-    monkeypatch, tmp_path, channel, profile, expected, not_interactive, include_public
+    monkeypatch, tmp_path, channel, profile, expected, include_public
 ):
     async def shell():
         return "unused"
@@ -343,7 +342,6 @@ async def test_mcp_only_registers_public_and_matching_servers(
         workspace=tmp_path,
         config=config,
         channel=channel,
-        not_interactive=not_interactive,
         profile=profile,
     )
     assert requested == registered == expected

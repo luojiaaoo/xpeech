@@ -15,6 +15,8 @@ EXECUTION_DESCRIPTION = "execution_description"
 # 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
 EXECUTION_REQUEST = ExecutionRequest()
 _DESCRIPTION = "说明本次执行具体要做什么以及目的。"
+_ALWAYS_CONFIRM = "此工具每次调用都需要用户确认，非交互模式下不可用。"
+_CONDITIONAL_CONFIRM = "非交互模式下只能执行无需用户确认的操作。"
 
 
 class ExecutionDecision(StrEnum):
@@ -28,8 +30,6 @@ class ExecutionDecision(StrEnum):
 def build_execution_request_tool(
     function: Callable,
     requires_confirmation: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None,
-    *,
-    not_interactive: bool = False,
 ) -> Callable:
     """创建同名工具，默认返回标记，交由 Agent 询问用户后执行。
 
@@ -37,13 +37,8 @@ def build_execution_request_tool(
     字符串（仅包含调用时提供的字段），支持同步或异步函数。必须返回 ExecutionDecision：
     CONFIRM 时询问用户，ALLOW 时直接执行，DENY 时直接拒绝高危命令，不询问用户。
     异常或其他返回值按工具错误处理，不执行原函数。
-    not_interactive=True 时必须提供 requires_confirmation；无回调的工具应在注册时过滤。
-    回调判断需要确认的调用直接拒绝，不询问用户。
+    未提供回调时，每次调用都请求确认。是否能等待用户由执行器决定。
     """
-    if not_interactive and requires_confirmation is None:
-        raise ValueError(
-            "not_interactive=True 时必须提供 requires_confirmation；请在注册的时候就屏蔽掉，而不是在运行时屏蔽"
-        )
     model_info = get_tool_model_cls(function)
     if EXECUTION_DESCRIPTION in model_info.model_cls.model_fields:
         raise ValueError(f"Tool already defines reserved parameter: {EXECUTION_DESCRIPTION}")
@@ -66,8 +61,6 @@ def build_execution_request_tool(
         if decision is ExecutionDecision.DENY:
             raise PermissionError("发现高危命令，直接拒绝执行。")
         elif decision is ExecutionDecision.CONFIRM:
-            if not_interactive:
-                raise PermissionError("非交互模式下无法获取用户确认，拒绝执行该工具。")
             return EXECUTION_REQUEST
         elif decision is ExecutionDecision.ALLOW:
             arguments = args.model_dump(exclude={EXECUTION_DESCRIPTION}, exclude_unset=True)
@@ -76,12 +69,13 @@ def build_execution_request_tool(
 
     execution_request.__name__ = function.__name__
     execution_request.__annotations__ = {"args": model_cls, "return": Any}
-    execution_request.__doc__ = f"{function.__doc__ or function.__name__}\n\n{_DESCRIPTION}"
+    mode_notice = _ALWAYS_CONFIRM if check_confirmation is None else _CONDITIONAL_CONFIRM
+    execution_request.__doc__ = f"{function.__doc__ or function.__name__}\n\n{_DESCRIPTION}\n\n{mode_notice}"
     execution_request.execution_function = execution_function
     return execution_request
 
 
-def execution_request_schema(tool_json: dict[str, Any]) -> dict[str, Any]:
+def execution_request_schema(tool_json: dict[str, Any], *, always_confirm: bool = True) -> dict[str, Any]:
     """给 MCP 原始 schema 增加说明字段，保留其余约束且不修改服务器缓存。"""
     schema = deepcopy(tool_json)
     function = schema["function"]
@@ -96,5 +90,6 @@ def execution_request_schema(tool_json: dict[str, Any]) -> dict[str, Any]:
         "pattern": r"\S",
     }
     parameters.setdefault("required", []).append(EXECUTION_DESCRIPTION)
-    function["description"] = f"{function.get('description', '')}\n\n{_DESCRIPTION}".strip()
+    mode_notice = _ALWAYS_CONFIRM if always_confirm else _CONDITIONAL_CONFIRM
+    function["description"] = f"{function.get('description', '')}\n\n{_DESCRIPTION}\n\n{mode_notice}".strip()
     return schema

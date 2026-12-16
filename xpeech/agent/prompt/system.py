@@ -203,7 +203,7 @@ async def build_context_messages(
     memory_context = wrap_prompt_section("memory_context", await memory.get_memory_context())
     skills_context = wrap_prompt_section("skills_context", await SkillsLoader(
         workspace, channel=channel, user_organization=user_organization,
-        not_interactive=not_interactive, profile=profile,
+        profile=profile,
     ).build_skills_prompt())
 
     system_sections = (base_prompt, identity, workspace_instructions, memory_context, skills_context)
