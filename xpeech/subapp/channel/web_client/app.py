@@ -148,6 +148,7 @@ def create_app(config: WebConfig) -> FastAPI:
         response.headers["Cache-Control"] = "no-store"
         return {
             "system_name": custom.system_name if custom else config.system_name,
+            "footer_text": config.footer_text,
             "channel": channel,
             "recommended_questions": custom.recommended_questions if custom else None,
             "oauth2": {
@@ -282,6 +283,7 @@ def run(
         system_name=_configured_system_name(),
         cookie_name=settings.web_client.cookie_name,
         fallback_username=settings.web_client.fallback_username,
+        footer_text=settings.web_client.footer_text,
         oauth2=oauth2_config,
         redis=settings.redis,
     )

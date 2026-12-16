@@ -13,7 +13,7 @@ async function appHarness(search: string, currentUser: any = null, configError?:
   let effects: Function[] = [];
   let lazyIndex = 0;
   const channel = initialURL.searchParams.get('channel') ?? 'web_client';
-  const config = { system_name: channel === 'crm' ? '客户服务助手' : '默认助手', channel, recommended_questions: channel === 'crm' ? ['查询客户'] : null, oauth2: {} };
+  const config = { system_name: channel === 'crm' ? '客户服务助手' : '默认助手', channel, recommended_questions: channel === 'crm' ? ['查询客户'] : null, oauth2: {}, footer_text: '' };
   const user = { id: 1, user_id: 'admin', username: 'Admin', channel: 'crm', is_admin: false };
   const document = { title: '' };
   const context = vm.createContext({
@@ -102,6 +102,18 @@ function find(tree: any, type: string): any {
   if (tree.type === type) return tree;
   return Object.values(tree.props ?? {}).flat().map(child => find(child, type)).find(Boolean);
 }
+
+test('the configured attribution is passed only to the login page', async () => {
+  const app = await appHarness('?channel=crm');
+  app.config.footer_text = '出品方：示例团队\n产权方：示例公司';
+  app.render();
+  await app.flush();
+
+  const login = find(app.render(), 'LoginPage');
+  assert.equal(login.props.footerText, app.config.footer_text);
+  login.props.onLogin(app.user);
+  assert.equal(find(app.render(), 'ChatWorkspace').props.footerText, undefined);
+});
 
 test('custom login preserves the channel and fills the state draft without a feature switch', async () => {
   const app = await appHarness('?channel=crm&state=preserved#chat');

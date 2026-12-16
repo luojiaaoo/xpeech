@@ -414,7 +414,7 @@ class OAuth2Config(BaseModel):
 
 
 class WebClientConfig(BaseModel):
-    """Web client storage and login settings."""
+    """Web client display, storage, and login settings."""
 
     session_history_path: ConfigPath = Field(
         default=Path("data/web_client/session_history"),
@@ -428,6 +428,7 @@ class WebClientConfig(BaseModel):
     )
     oauth2: dict[OAuth2ProviderKey, OAuth2Config] = Field(default_factory=dict)
     fallback_username: str | None = None
+    footer_text: Annotated[str, AfterValidator(str.strip)] = ""
 
     @field_validator("fallback_username")
     @classmethod

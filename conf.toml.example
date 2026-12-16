@@ -90,6 +90,8 @@ session_history_path = "data/web_client/session_history"
 max_history_days = 30
 cookie_name = "xpeech_session"
 fallback_username = "Unknown" # 所有 OAuth2 服务商共用；未配置此项且无法提取用户名时，登录失败。
+# 登录卡片底部的版权署名。留空时隐藏，支持换行。
+# footer_text = "出品方：示例团队 · 产权方：示例公司"
 
 # Add a table with a distinct key for each provider. For link mode, use ?oauth2provider=feishu.
 [web_client.oauth2.feishu]
