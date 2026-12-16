@@ -9,8 +9,8 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from ..provider.schema import LLMParameters, LLMResponse, ToolCallRequest, ToolFunc
+from ..utils._model_messages import remove_system_messages
 from ..utils.file_io import LockedFile, ensure_path
-from .prompt.helper import remove_system_messages
 from .tool_executor import ToolExecutionResult
 
 ChatCallable = Callable[..., Awaitable[LLMResponse]]

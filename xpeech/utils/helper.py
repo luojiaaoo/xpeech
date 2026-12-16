@@ -18,6 +18,7 @@ from asyncer import asyncify
 from PIL import Image
 
 from ..exceptions import PathProtectionError
+from ._model_messages import messages_for_model
 
 # PIL.Image.ANTIALIAS is deprecated, use PIL.Image.Resampling.LANCZOS instead
 if not hasattr(Image, "ANTIALIAS"):
@@ -134,7 +135,7 @@ async def resolve_path_without_symlinks_async(path: Path) -> Path:
 async def token_counter(messages: list[dict], tools: list[dict] | None = None) -> int:
     from litellm import token_counter as _token_counter
 
-    cleaned_messages, video_tokens = await _strip_video_blocks_and_count_tokens(messages)
+    cleaned_messages, video_tokens = await _strip_video_blocks_and_count_tokens(messages_for_model(messages))
     return _token_counter(model="gpt-4o", messages=cleaned_messages, tools=tools) + video_tokens
 
 

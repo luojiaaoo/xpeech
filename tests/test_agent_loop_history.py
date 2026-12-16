@@ -7,10 +7,13 @@ import pytest
 
 import xpeech.agent.loop as loop_module
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.helper import build_system_reminder
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, LLMResponse, ToolCallChunk
+from xpeech.utils._model_messages import ReminderScope
 from xpeech.utils.helper import token_counter
 
 
@@ -46,9 +49,9 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
             yield chunk
 
     async def build_test_system_prompt(**_kwargs):
-        return {"role": "system", "content": "system"}
+        return ContextMessages({"role": "system", "content": "system"})
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
+    monkeypatch.setattr(loop_module, "build_context_messages", build_test_system_prompt)
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
 
     agent_loop = AgentLoop.__new__(AgentLoop)
@@ -92,12 +95,12 @@ async def test_final_response_is_emitted_and_persisted_when_model_returns_no_tex
 @pytest.mark.asyncio
 async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path, monkeypatch):
     async def build_test_system_prompt(**_kwargs):
-        return {"role": "system", "content": "system"}
+        return ContextMessages({"role": "system", "content": "system"})
 
     async def search() -> str:
         return "found"
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
+    monkeypatch.setattr(loop_module, "build_context_messages", build_test_system_prompt)
     provider = LiteLLMProvider(
         api_key="test",
         api_base="https://example.test",
@@ -149,14 +152,16 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("json_output", [False, True])
 async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_output):
+    reminder = build_system_reminder("当前处于非交互模式。", scope=ReminderScope.TURN)
+
     async def build_test_system_prompt(workspace: Path, *, channel, user_organization, not_interactive, profile):
         assert workspace == tmp_path
         assert user_organization == "公司/研发/平台"
         assert profile == "finance"
         assert not_interactive is True
-        return {"role": "system", "content": "system"}
+        return ContextMessages({"role": "system", "content": "system"}, reminder)
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
+    monkeypatch.setattr(loop_module, "build_context_messages", build_test_system_prompt)
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
 
     agent_loop = AgentLoop.__new__(AgentLoop)
@@ -215,6 +220,8 @@ async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatc
     assert "remove_interactive_tool" not in agent_loop.chat.await_args.kwargs
     assert agent_loop.chat.await_args.kwargs["json_output"] is json_output
     assert messages[0] == {"role": "system", "content": "system"}
+    assert messages[2] == reminder
+    assert reminder not in agent_loop.records.append.await_args.kwargs["messages"]
     assert all("valid JSON object" not in part["text"] for part in messages[1]["content"])
 
 
@@ -231,9 +238,9 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
         assert workspace == tmp_path
         assert user_organization is None
         assert not_interactive is expected_not_interactive
-        return {"role": "system", "content": "system"}
+        return ContextMessages({"role": "system", "content": "system"})
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
+    monkeypatch.setattr(loop_module, "build_context_messages", build_test_system_prompt)
 
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.workspace = tmp_path
@@ -279,13 +286,11 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     saved_user_id, saved_identifier, saved_messages = save.await_args.args
     assert saved_user_id == "session-1"
     assert saved_identifier == message.session_id
-    assert saved_messages[-1] == {
-        "role": "user",
-        "content": (
-            "The previous model call failed with this error: provider unavailable. "
-            "Please retry the request and adjust your approach if needed."
-        ),
-    }
+    assert saved_messages[-1] == build_system_reminder(
+        "The previous model call failed with this error: provider unavailable. "
+        "Please retry the request and adjust your approach if needed.",
+        scope=ReminderScope.CONVERSATION,
+    )
     assert any(
         part.get("text") == "hello"
         for part in saved_messages[-2]["content"]
@@ -296,9 +301,9 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
 @pytest.mark.asyncio
 async def test_request_yaml_retains_new_messages_across_multiple_compressions(tmp_path, monkeypatch):
     async def system_prompt(**_kwargs):
-        return {"role": "system", "content": "system"}
+        return ContextMessages({"role": "system", "content": "system"})
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", system_prompt)
+    monkeypatch.setattr(loop_module, "build_context_messages", system_prompt)
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
     agent_loop = AgentLoop.__new__(AgentLoop)
     agent_loop.workspace = tmp_path

@@ -14,6 +14,7 @@ from xpeech.agent.loop import AgentLoop
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.routes.chat import router
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
 from xpeech.utils.security.sandbox.shell_user_jwt import decode_shell_user_token
@@ -50,9 +51,9 @@ async def test_context_commands_continue_with_trailing_prompt(
         assert workspace == tmp_path
         assert user_organization == "公司/研发/平台"
         assert not_interactive is False
-        return {"role": "system", "content": "system"}
+        return ContextMessages({"role": "system", "content": "system"})
 
-    monkeypatch.setattr(loop_module, "build_system_prompt", build_test_system_prompt)
+    monkeypatch.setattr(loop_module, "build_context_messages", build_test_system_prompt)
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
 
     agent_loop = AgentLoop.__new__(AgentLoop)

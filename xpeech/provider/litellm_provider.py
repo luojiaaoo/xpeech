@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from ..agent.tools.helper import as_tool, get_custom_tool_func
 from ..agent.tools.interactions import InteractionRequest
 from ..agent.tools.mcp_search import active_defer_mcp_tool_names
+from ..utils._model_messages import messages_for_model
 from ..utils.helper import ensure_async, token_counter
 from .helper import LiteLLMRetryClient
 from .schema import (
@@ -210,7 +211,7 @@ class LiteLLMProvider:
             "model": self.default_model,
             "api_base": self.api_base,
             "api_key": self.api_key,
-            "messages": messages,
+            "messages": messages_for_model(messages),
             "max_tokens": parameters.max_tokens,
             "temperature": parameters.temperature,
             "top_p": parameters.top_p,

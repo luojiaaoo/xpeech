@@ -8,7 +8,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.agent.prompt.system import _get_identity, build_system_prompt
+from xpeech.agent.prompt.system import build_context_messages
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.api import app
 from xpeech.agent.skills.skill import SkillsLoader
@@ -31,22 +31,25 @@ def channels(monkeypatch):
     return channels
 
 
-def test_channel_prompt_replaces_identity_and_appends_custom_prompt(channels, monkeypatch, tmp_path):
+@pytest.mark.asyncio
+async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(channels, monkeypatch, tmp_path):
     monkeypatch.setattr(settings.llm, "system_identity_prompt", "Global identity")
     monkeypatch.setattr(settings.llm, "custom_system_prompt", "Global custom prompt")
     channels["crm"].system_identity_prompt = "CRM identity"
     channels["crm"].custom_system_prompt = "CRM custom prompt"
 
-    identity = _get_identity(tmp_path, channel="crm")
+    context = await build_context_messages(tmp_path, channel="crm")
+    prompt = context.system_message["content"]
 
-    assert "CRM identity" in identity
-    assert "Global identity" not in identity
-    assert identity.index("Global custom prompt") < identity.index("CRM custom prompt")
+    assert "<identity>\nCRM identity" in prompt
+    assert "Global identity" not in prompt
+    assert prompt.index("<instructions>") < prompt.index("Global custom prompt")
+    assert prompt.index("Global custom prompt") < prompt.index("CRM custom prompt") < prompt.index("</instructions>")
 
-    fallback_identity = _get_identity(tmp_path, channel="erp")
-    assert "Global identity" in fallback_identity
-    assert "Global custom prompt" in fallback_identity
-    assert "CRM custom prompt" not in fallback_identity
+    fallback = (await build_context_messages(tmp_path, channel="erp")).system_message["content"]
+    assert "<identity>\nGlobal identity" in fallback
+    assert "Global custom prompt" in fallback
+    assert "CRM custom prompt" not in fallback
 
 
 @pytest.mark.parametrize("name", ["internal", "", "bad name"])
@@ -253,8 +256,8 @@ async def test_always_skill_filter_restricts_builtin_skills_only(mock_builtin_sk
     skill = (await loader.list_skill_info())[0]
     assert skill.metadata.filter == expression
     assert "filter" not in skill.metadata.kwargs
-    system_prompt = await build_system_prompt(tmp_path, channel="crm", profile="finance")
-    assert "# CRM instructions" in system_prompt["content"]
+    context = await build_context_messages(tmp_path, channel="crm", profile="finance")
+    assert "# CRM instructions" in context.system_message["content"]
 
 
 @pytest.mark.parametrize("filter_yaml", ["channel()", "[1]", "['crm']", "import os", "123"])

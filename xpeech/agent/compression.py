@@ -5,10 +5,10 @@ from typing import Any
 from loguru import logger
 
 from ..provider.schema import LLMParameters, LLMResponse
+from ..utils._model_messages import get_system_messages, remove_system_messages, split_system_message_prefix
 from ..utils.helper import token_counter
 from .helper import is_timestamped_user_message
 from .prompt.compress import SUMMARY_PROMPT
-from .prompt.helper import prepend_system_messages, split_system_messages
 
 Message = dict[str, Any]
 
@@ -44,12 +44,11 @@ class ConversationCompressor:
         total_tokens = await self._token_counter(messages=messages)
         return total_tokens < self._target_tokens
 
-    async def _summarize_messages(self, messages: list[Message]) -> list[Message]:
-        """调用模型总结历史消息，并恢复原有系统消息。"""
-        system_messages, history_messages = split_system_messages(messages)
+    async def _summarize_messages(self, messages: list[Message]) -> Message:
+        """调用模型总结历史消息。"""
         messages_for_summary = [
             {"role": "system", "content": SUMMARY_PROMPT},
-            *history_messages,
+            *remove_system_messages(messages),
             {"role": "user", "content": "Please summarize the history messages."},
         ]
         try:
@@ -63,7 +62,7 @@ class ConversationCompressor:
         except Exception:
             logger.exception("Failed to summarize history")
             raise
-        return prepend_system_messages([{"role": "assistant", "content": summary or "(nothing)"}], system_messages)
+        return {"role": "assistant", "content": summary or "(nothing)"}
 
     @staticmethod
     def _keep_messages_for_days(days: int, messages: list[Message]) -> tuple[list[Message], list[Message]]:
@@ -93,64 +92,28 @@ class ConversationCompressor:
     async def compress(self, messages: list[Message]) -> list[Message]:
         """压缩到目标大小，同时保留最长的、结构完整的最近对话后缀。"""
         logger.info("Compressing messages messages={}", len(messages))
-        system_messages, history_messages = split_system_messages(messages)
+        prefix, history_messages = split_system_message_prefix(messages)
 
-        # 一级：摘要时间窗口前的历史，同时保留最近几天的原始消息。
-        for days in range(7, 1, -1):
-            historical_messages, recent_history_messages = self._keep_messages_for_days(days, history_messages)
-            recent_days_messages = prepend_system_messages(recent_history_messages, system_messages)
-            if not await self._is_within_target(recent_days_messages):
-                continue
+        def retained_from(split_index: int) -> list[Message]:
+            # 对应请求被摘要时，把本轮提醒保留在摘要之后。
+            reminders = get_system_messages(history_messages[:split_index])
+            return [*reminders, *history_messages[split_index:]]
 
-            if not historical_messages:
-                logger.info(
-                    "Compression finished by days={} without historical summary messages={}",
-                    days,
-                    len(recent_days_messages),
-                )
-                return recent_days_messages
+        # 先按最近天数尝试，再按完整回合逐步缩小保留范围。
+        day_indexes = [
+            len(self._keep_messages_for_days(days, history_messages)[0])
+            for days in range(7, 1, -1)
+        ]
+        turn_indexes = self._turn_start_indexes(history_messages)[-self._recent_turns_to_keep :]
+        split_index = len(history_messages)
+        for index in dict.fromkeys([*day_indexes, *turn_indexes]):
+            if await self._is_within_target([*prefix, *retained_from(index)]):
+                if index == 0:
+                    return messages
+                split_index = index
+                break
 
-            summarized_messages = await self._summarize_messages(
-                prepend_system_messages(historical_messages, system_messages)
-            )
-            compressed_messages = summarized_messages + recent_history_messages
-            logger.info(
-                "Compression finished by days with summary days={} messages={}",
-                days,
-                len(compressed_messages),
-            )
-            return compressed_messages
-
-        # 二级：从最多保留的最近回合数开始，按完整用户回合逐步缩小。
-        turn_start_indexes = self._turn_start_indexes(history_messages)
-        candidate_indexes = turn_start_indexes[-self._recent_turns_to_keep :]
-        for candidate_index, split_index in enumerate(candidate_indexes):
-            keep_turns = len(candidate_indexes) - candidate_index
-            recent_messages = history_messages[split_index:]
-            retained_messages = prepend_system_messages(recent_messages, system_messages)
-            if not await self._is_within_target(retained_messages):
-                continue
-
-            # 只有最终的“系统消息 + 摘要 + 最近消息”仍能放入目标时才保留摘要。
-            if split_index:
-                summarized_messages = await self._summarize_messages(
-                    prepend_system_messages(history_messages[:split_index], system_messages)
-                )
-                compressed_messages = summarized_messages + recent_messages
-                logger.info(
-                    "Compression finished by turns with summary keep_turns={} messages={}",
-                    keep_turns,
-                    len(compressed_messages),
-                )
-                return compressed_messages
-            else:
-                logger.info(
-                    "Compression finished by turns without summary messages={}",
-                    len(retained_messages),
-                )
-                return retained_messages
-
-        # 三级：直接将整个会话压缩为摘要；摘要长度由 summary_tokens 控制。
-        compressed_messages = await self._summarize_messages(messages)
-        logger.info("Compression finished by fallback summary messages={}", len(compressed_messages))
+        summary = await self._summarize_messages(history_messages[:split_index])
+        compressed_messages = [*prefix, summary, *retained_from(split_index)]
+        logger.info("Compression finished summarized_messages={} messages={}", split_index, len(compressed_messages))
         return compressed_messages

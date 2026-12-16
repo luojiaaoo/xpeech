@@ -15,6 +15,7 @@ from xpeech.agent import execute
 from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.dependencies import CHAT_GUARD
@@ -66,8 +67,8 @@ def streaming_chat(monkeypatch, tmp_path):
     monkeypatch.setattr(helper, "LLM_PARALLEL_SEMAPHORE", state.semaphore)
     monkeypatch.setattr(
         loop_module,
-        "build_system_prompt",
-        AsyncMock(return_value={"role": "system", "content": "system"}),
+        "build_context_messages",
+        AsyncMock(return_value=ContextMessages({"role": "system", "content": "system"})),
     )
     monkeypatch.setattr(loop_module, "build_user_prompt", AsyncMock(return_value={"role": "user", "content": "hi"}))
     provider = LiteLLMProvider(

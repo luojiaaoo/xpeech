@@ -16,18 +16,16 @@ from ..agent.server.schema import InputText
 from ..config.settings import settings
 from ..provider.litellm_provider import LiteLLMProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
+from ..utils._model_messages import ReminderScope, remove_system_messages
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
 from .commands.feishu import authorize_feishu
 from .compression import ConversationCompressor
-from .helper import strip_internal_message_metadata
 from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
-from .prompt.helper import (
-    build_user_prompt,
-    set_system_prompt,
-)
-from .prompt.system import build_system_prompt
+from .model_anomaly import ModelAnomalyGuard
+from .prompt.helper import build_system_reminder, build_user_prompt
+from .prompt.system import build_context_messages
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
 from .server.schema import InboundMessage
@@ -365,23 +363,20 @@ class AgentLoop:
             # 将命令后的内容作为清空上下文后的第一条用户消息。
             message.content[0].text = continuation
 
-        messages_yaml: list[dict] = (
+        history_messages = (
             []
             if not_interactive
             else await self.history.load(message.user_id, message.session_id, channel=message.channel)
         )
 
-        # 拼接系统提示词
-        messages_yaml = set_system_prompt(
-            messages_yaml,
-            await build_system_prompt(
-                workspace=self.workspace,
-                channel=self.channel,
-                user_organization=self.user_organization,
-                not_interactive=not_interactive,
-                profile=self.profile,
-            ),
+        context = await build_context_messages(
+            workspace=self.workspace,
+            channel=self.channel,
+            user_organization=self.user_organization,
+            not_interactive=not_interactive,
+            profile=self.profile,
         )
+        messages_yaml = [context.system_message, *remove_system_messages(history_messages)]
         # 拼接用户消息（给user添加时间戳字典，用于二级压缩）
         turn_messages: list[dict[str, Any]] = []
         _append_turn_message(
@@ -391,7 +386,10 @@ class AgentLoop:
                 workspace=self.workspace,
             ),
         )
+        if context.dynamic_system_message is not None:
+            messages_yaml.append(context.dynamic_system_message)
 
+        anomaly_guard = ModelAnomalyGuard()
         try:
             final_content = None
             final_content_error = False
@@ -445,13 +443,11 @@ class AgentLoop:
                     )
                     _append_turn_message(
                         messages_yaml, turn_messages,
-                        {
-                            "role": "user",
-                            "content": (
-                                f"The previous model call failed with this error: {exc}. "
-                                "Please retry the request and adjust your approach if needed."
-                            ),
-                        }
+                        build_system_reminder(
+                            f"The previous model call failed with this error: {exc}. "
+                            "Please retry the request and adjust your approach if needed.",
+                            scope=ReminderScope.CONVERSATION,
+                        ),
                     )
                     raise HTTPException(
                         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -479,6 +475,8 @@ class AgentLoop:
                     )) as tool_events:
                         async for i in tool_events:
                             yield i
+                    for reminder in anomaly_guard.observe_tool_calls(response.tool_calls):
+                        _append_turn_message(messages_yaml, turn_messages, reminder)
                 else:
                     # 没有工具，结束循环
                     final_content = response.content
@@ -493,10 +491,7 @@ class AgentLoop:
                     )
                     _append_turn_message(
                         messages_yaml, turn_messages,
-                        {
-                            "role": "user",
-                            "content": self.ITERATION_STOP_PROMPT,
-                        }
+                        build_system_reminder(self.ITERATION_STOP_PROMPT, scope=ReminderScope.TURN),
                     )
 
             if final_content is None:
@@ -579,11 +574,11 @@ class AgentLoop:
 
     async def _count_context_tokens(self, messages: list[dict[str, Any]]) -> int:
         """按实际请求统计消息及工具定义的上下文占用。"""
-        return await self.provider.chat_count_tokens(messages=strip_internal_message_metadata(messages), tools=self.tools)
+        return await self.provider.chat_count_tokens(messages=messages, tools=self.tools)
 
     async def chat(self, messages: list[dict[str, Any]], **kwargs) -> LLMResponse:
-        """移除内部元数据后调用模型提供方。"""
-        response = await self.provider.chat(messages=strip_internal_message_metadata(messages), **kwargs)
+        """调用模型提供方并记录用量。"""
+        response = await self.provider.chat(messages=messages, **kwargs)
         self._model_call_count += 1
         response.add_completion_callback(self._record_usage)
         return response

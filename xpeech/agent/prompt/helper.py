@@ -1,41 +1,22 @@
 from pathlib import Path
 from textwrap import dedent
-from typing import Any
 
 from ...agent.server.schema import InboundMessage, InputText
+from ...utils._model_messages import CONTEXT_SCOPE, ReminderScope
 
 
-def is_system_message(message: dict[str, Any]) -> bool:
-    return message["role"] == "system"
+def wrap_prompt_section(tag: str, content: str) -> str:
+    content = content.strip()
+    return f"<{tag}>\n{content}\n</{tag}>" if content else ""
 
 
-def split_system_messages(messages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    system_messages = []
-    other_messages = []
-    for message in messages:
-        if is_system_message(message):
-            system_messages.append(message)
-        else:
-            other_messages.append(message)
-    return system_messages, other_messages
-
-
-def remove_system_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return split_system_messages(messages)[1]
-
-
-def prepend_system_messages(
-    messages: list[dict[str, Any]],
-    system_messages: list[dict[str, Any]],
-) -> list[dict[str, Any]]:
-    return [*system_messages, *messages]
-
-
-def set_system_prompt(
-    messages: list[dict[str, Any]],
-    system_prompt: dict[str, Any],
-) -> list[dict[str, Any]]:
-    return [system_prompt, *remove_system_messages(messages)]
+def build_system_reminder(content: str, *, scope: ReminderScope) -> dict[str, str]:
+    """生成带保留范围的运行时提醒。"""
+    return {
+        "role": "user",
+        "content": wrap_prompt_section("system-reminder", content),
+        CONTEXT_SCOPE: scope.value,
+    }
 
 
 def build_inbound_message_metadata(*metas: dict[str, str], sort: bool = False) -> str:

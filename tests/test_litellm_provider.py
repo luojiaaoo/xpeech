@@ -358,13 +358,23 @@ async def test_chat_delegates_stream_defaults_to_retry_client():
     )
     provider._retry_client = RetryClient()
 
+    messages = [
+        {"role": "user", "content": "hello", "timestamp": 123.0},
+        {"role": "user", "content": "<system-reminder>current context</system-reminder>", "context_scope": "turn"},
+    ]
     response = await provider.chat(
-        messages=[{"role": "user", "content": "hello"}],
+        messages=messages,
         parameters=LLMParameters(max_tokens=1024),
     )
     await response.flush()
 
     assert captured_kwargs is not None
+    assert captured_kwargs["messages"] == [
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "<system-reminder>current context</system-reminder>"},
+    ]
+    assert messages[0]["timestamp"] == 123.0
+    assert messages[1]["context_scope"] == "turn"
     assert "stream" not in captured_kwargs
     assert "stream_options" not in captured_kwargs
     assert captured_kwargs["max_tokens"] == 1024

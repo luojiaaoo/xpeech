@@ -11,11 +11,14 @@ from fastapi import HTTPException
 from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.loop import AgentLoop
+from xpeech.agent.prompt.helper import build_system_reminder
+from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION
 from xpeech.agent.tools.interactions import ExecutionRequest, QuestionRequest
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
+from xpeech.utils._model_messages import ReminderScope
 
 
 def response(*chunks, tool_call_funcs=None):
@@ -29,7 +32,11 @@ def response(*chunks, tool_call_funcs=None):
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "test-request")
-    monkeypatch.setattr(loop_module, "build_system_prompt", AsyncMock(return_value={"role": "system", "content": "sys"}))
+    monkeypatch.setattr(
+        loop_module,
+        "build_context_messages",
+        AsyncMock(return_value=ContextMessages({"role": "system", "content": "sys"})),
+    )
     monkeypatch.setattr(loop_module, "build_user_prompt", AsyncMock(return_value={"role": "user", "content": "hi"}))
     agent = AgentLoop.__new__(AgentLoop)
     agent.workspace = tmp_path
@@ -56,6 +63,57 @@ def turn(monkeypatch, tmp_path):
 async def saved_turn(agent, message):
     agent.history.save.assert_awaited_once()
     return await agent.history.load(message.user_id, message.session_id, channel=message.channel)
+
+
+@pytest.mark.asyncio
+async def test_repeated_tool_reminder_follows_results_and_replays(turn):
+    agent, message = turn
+    agent.max_iterations = 10
+    agent.tool_executor = ToolExecutor(workspace=agent.workspace, max_result_chars=1000)
+    reminder = build_system_reminder("current context", scope=ReminderScope.TURN)
+    loop_module.build_context_messages.return_value.dynamic_system_message = reminder
+
+    async def lookup():
+        return "found"
+
+    model_requests = []
+
+    async def chat(*, messages, **_kwargs):
+        model_requests.append(list(messages))
+        if len(model_requests) != 1:
+            return response(("content", "done"))
+        return response(
+            *(
+                ("tool_calls", ToolCallChunk(index=i, id=f"call-{i}", name="lookup", arguments="{}"))
+                for i in range(3)
+            ),
+            tool_call_funcs={"lookup": lookup},
+        )
+
+    agent.chat = chat
+    _events = [event async for event in agent.run(message)]
+
+    first_request, second_request = model_requests
+    assert first_request.count(reminder) == 1
+    assert first_request[-2:] == [{"role": "user", "content": "hi"}, reminder]
+    notice = second_request[-1]
+    assert notice["context_scope"] == "conversation"
+    assert "same input 3 times" in notice["content"]
+    assert [item["tool_call_id"] for item in second_request[-4:-1]] == ["call-0", "call-1", "call-2"]
+    loaded = await saved_turn(agent, message)
+    assert reminder not in loaded
+    assert loaded[-2] == notice
+    assert agent.records.append.await_args.kwargs["messages"][-2] == notice
+
+    _events = [event async for event in agent.run(message)]
+    replay = model_requests[-1]
+    assert replay.count(reminder) == 1
+    assert replay[-4:] == [
+        notice,
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "hi"},
+        reminder,
+    ]
 
 
 @pytest.mark.asyncio

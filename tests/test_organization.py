@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import xpeech.config.settings as settings_module
-from xpeech.agent.prompt.system import build_system_prompt
+from xpeech.agent.prompt.system import build_context_messages
 from xpeech.agent.server.api import app
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tools import mcp_client, registry
@@ -84,15 +84,15 @@ async def test_skills_and_always_prompt_filter_by_organization(mock_builtin_skil
     assert set(skills) == expected_engineering
     assert skills["engineering"].metadata.filter == 'org("公司/研发/", "公司/研发/")'
     assert "filter" not in skills["engineering"].metadata.kwargs
-    system = await build_system_prompt(tmp_path, user_organization="公司/研发/平台", channel="web_client")
-    assert "# Instructions for engineering" in system["content"]
+    system = await build_context_messages(tmp_path, user_organization="公司/研发/平台", channel="web_client")
+    assert "# Instructions for engineering" in system.system_message["content"]
     if source == "workspace":
         # 工作区技能由用户自己放置，不受过滤表达式限制。
-        assert "# Instructions for sales" in system["content"]
-        assert "<name>sales</name>" in system["content"]
+        assert "# Instructions for sales" in system.system_message["content"]
+        assert "<name>sales</name>" in system.system_message["content"]
     else:
-        assert "# Instructions for sales" not in system["content"]
-        assert "<name>sales</name>" not in system["content"]
+        assert "# Instructions for sales" not in system.system_message["content"]
+        assert "<name>sales</name>" not in system.system_message["content"]
 
 
 @pytest.mark.asyncio

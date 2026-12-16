@@ -9,7 +9,6 @@ from uuid6 import uuid7
 
 from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
-from xpeech.agent.prompt.helper import is_system_message
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
@@ -18,6 +17,7 @@ from xpeech.agent.tools.mcp_search import ActivateDeferMCPToolsArgs, active_defe
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
+from xpeech.utils._model_messages import is_system_message
 
 
 @pytest.fixture(autouse=True)

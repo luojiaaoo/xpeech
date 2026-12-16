@@ -1,8 +1,10 @@
 import pytest
 
 from xpeech.agent.compression import ConversationCompressor
-from xpeech.agent.helper import is_timestamped_user_message, strip_internal_message_metadata
+from xpeech.agent.helper import is_timestamped_user_message
+from xpeech.agent.prompt.helper import build_system_reminder
 from xpeech.provider.schema import LLMResponse
+from xpeech.utils._model_messages import ReminderScope, messages_for_model
 
 
 def make_response(content: str) -> LLMResponse:
@@ -20,7 +22,7 @@ class TestMessageUtils:
             {"role": "user", "content": "generated"},
         ]
 
-        cleaned = strip_internal_message_metadata(messages)
+        cleaned = messages_for_model(messages)
 
         assert "timestamp" not in cleaned[1]
         assert messages[1]["timestamp"] == 123.0
@@ -217,10 +219,15 @@ class TestConversationCompressor:
 
     @pytest.mark.asyncio
     async def test_fallback_summarizes_an_oversized_latest_turn(self):
-        async def count_tokens(*, messages):
-            return sum(len(message.get("content", "")) for message in messages)
+        reminder = build_system_reminder("current context", scope=ReminderScope.TURN)
+        notice = build_system_reminder("a repeated tool call", scope=ReminderScope.CONVERSATION)
 
-        async def summarize(**_kwargs):
+        async def count_tokens(*, messages):
+            return sum(1 if message == reminder else len(message.get("content", "")) for message in messages)
+
+        async def summarize(*, messages, **_kwargs):
+            assert reminder not in messages
+            assert notice in messages
             return make_response("summary")
 
         compressor = ConversationCompressor(
@@ -235,9 +242,12 @@ class TestConversationCompressor:
             [
                 {"role": "system", "content": "s"},
                 {"role": "user", "timestamp": 1.0, "content": "too-large"},
+                reminder,
+                notice,
             ]
         )
 
         assert compressed[0] == {"role": "system", "content": "s"}
         assert compressed[1] == {"role": "assistant", "content": "summary"}
+        assert compressed[2:] == [reminder]
         assert await compressor._is_within_target(compressed)
