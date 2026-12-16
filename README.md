@@ -794,7 +794,7 @@ description = "查询 CRM 客户资料和订单；客户、订单相关任务可
 url = "https://mcp.example.com/sse"
 defer_loading = true
 transport = "sse"
-command_authorization_token = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
+command_authorization_token_template = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
 headers = { Authorization = "Bearer ${authorization_token}", X-User-ID = "$user_id" }
 verify_tls = true
 enabled_tools = ["search", "read_record"]
@@ -831,8 +831,8 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `url`：连接远程 MCP Server。`/sse` 结尾的地址使用 SSE transport，其他地址默认使用 streamable HTTP。
 - `transport`：可选，显式指定 `stdio`、`sse` 或 `streamable-http`。省略时按 `command` 或 URL 自动判断。
 - `env`：仅用于 stdio Server 的环境变量，例如 `env = { API_KEY = "your-key" }`；HTTP/SSE 不允许配置。禁止设置 `PATH` 和 `HOME`，两者统一由沙盒管理。
-- `command_authorization_token`：连接远程 MCP Server 前执行的取 token 命令，stdout 作为 `authorization_token`。
-- `user_scoped`：是否按用户隔离远程 MCP 连接，默认 `false`；stdio 始终按用户隔离，远程 MCP 配置 `command_authorization_token` 时也强制隔离。
+- `command_authorization_token_template`：连接远程 MCP Server 前执行的取 token 命令，stdout 作为 `authorization_token`。
+- `user_scoped`：是否按用户隔离远程 MCP 连接，默认 `false`；stdio 始终按用户隔离，远程 MCP 配置 `command_authorization_token_template` 时也强制隔离。
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
@@ -841,15 +841,15 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。
 - `tool_timeout`：单次 MCP 工具调用超时时间，单位秒。
 
-`command` 和 `url` 只能二选一。`command_authorization_token` 仅适用于远程 MCP，每次
+`command` 和 `url` 只能二选一。`command_authorization_token_template` 仅适用于远程 MCP，每次
 建立或重建用户连接时执行；命令中的 `$user_id` 和 `${user_id}` 会替换为当前用户 ID，
 但命令不经过 shell。命令必须在 10 秒内成功退出，并在 stdout 输出非空 UTF-8 token。
 
 `headers` 的值支持 `$user_id` / `${user_id}` 和 `$authorization_token` /
-`${authorization_token}`。后两者由 `command_authorization_token` 的 stdout 提供。其他 MCP 配置不做
+`${authorization_token}`。后两者由 `command_authorization_token_template` 的 stdout 提供。其他 MCP 配置不做
 运行时字符串替换。仅使用用户 ID 请求头而不配置取 token 命令时，需设置 `user_scoped = true`。
 
-stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token` 或 `user_scoped = true` 时同样隔离，
+stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
 各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
 MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
