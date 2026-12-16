@@ -939,14 +939,15 @@ button.question-pages-option:focus-visible,
   transform: translateY(-2px);
 }
 .login-card .ant-btn:active { transform: translateY(0); }
-.login-safe-tip {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 22px;
+.login-attribution {
+  display: block;
+  margin-top: 18px;
   font-size: 11px;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
+.login-attribution .anticon { margin-inline-end: 4px; }
 .statistics-overlay { position: fixed; z-index: 2000; inset: 0; overflow: hidden; background: #061426; }
 .statistics-overlay-loading { height: 100%; padding: 64px; background: #061426; }
 .statistics-dashboard {

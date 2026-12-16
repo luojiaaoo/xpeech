@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  CopyrightOutlined,
   ExportOutlined,
   LockOutlined,
   ScanOutlined,
@@ -16,11 +17,13 @@ function oauth2LoginKey(providerKey: string) {
 
 export default function LoginPage({
   systemName,
+  footerText,
   channel,
   oauth2,
   onLogin,
 }: {
   systemName: string;
+  footerText: string;
   channel: string;
   oauth2: AppConfig['oauth2'];
   onLogin: (user: User) => void;
@@ -259,9 +262,11 @@ export default function LoginPage({
               ]}
             />
           ) : passwordLogin}
-          <Typography.Text type="secondary" className="login-safe-tip">
-            <SafetyCertificateOutlined /> 智能 · 可靠
-          </Typography.Text>
+          {footerText ? (
+            <Typography.Text type="secondary" className="login-attribution">
+              <CopyrightOutlined aria-hidden="true" />{footerText}
+            </Typography.Text>
+          ) : null}
         </div>
       </section>
     </main>

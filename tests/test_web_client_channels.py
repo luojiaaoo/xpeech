@@ -8,7 +8,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.config.settings import JWTChannelConfig, JWTConfig, WebExtraChannelConfig, settings
+from xpeech.config.settings import JWTChannelConfig, JWTConfig, WebClientConfig, WebExtraChannelConfig, settings
 from xpeech.subapp.channel.helper import _backend_headers
 from xpeech.subapp.channel.web_client.dao import User
 from xpeech.subapp.channel.web_client.session import authorize_web_channel
@@ -209,6 +209,28 @@ def test_config_channel_comes_from_url_even_with_a_custom_channel_cookie(configu
         assert (custom["channel"], custom["system_name"]) == ("crm", "客户服务助手")
         assert custom["recommended_questions"] == ["如何查询客户资料？", "整理跟进计划"]
     dao.get_user_for_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("config", "expected"), [
+    ({}, ""),
+    ({"footer_text": " \n "}, ""),
+    ({"footer_text": "  出品方：示例团队\n产权方：示例公司  "}, "出品方：示例团队\n产权方：示例公司"),
+])
+async def test_public_config_uses_the_configured_footer_for_all_channels(
+    configured_channels, monkeypatch, tmp_path, config, expected,
+):
+    monkeypatch.setattr(settings, "web_client", WebClientConfig(session_history_path=tmp_path, **config))
+    server = MagicMock()
+    monkeypatch.setattr(web.uvicorn, "run", server)
+    web.run()
+
+    transport = httpx.ASGITransport(app=server.call_args.args[0])
+    async with httpx.AsyncClient(transport=transport, base_url="http://web.test") as client:
+        for url in ("/api/config", "/api/config?channel=crm"):
+            response = await client.get(url)
+            assert response.status_code == 200
+            assert response.json()["footer_text"] == expected
 
 
 def test_url_selects_branding_independently_of_login_and_apis_cannot_override_the_channel(channel_client):
