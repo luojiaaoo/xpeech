@@ -268,6 +268,9 @@ async def test_sync_execution_identity_and_result(running):
         data = parse_qs(request.content.decode())
         prompt = json.loads(data["content"][0])[0]["text"]
         assert "memory/HISTORY.md" in prompt and prompt.endswith("original task")
+        assert "请在最终回复中说明未完成的部分和具体原因" in prompt
+        assert "直接在最终回复中给出消息内容" in prompt
+        assert "不要调用 lark-cli 或其他消息发送工具" in prompt
         assert json.loads(data["session_metadata"][0]) == {"open_id": "ou_alice", "source": "scheduled_task"}
         return httpx.Response(
             200, json=[{"event": "assistant", "context": "first"}, {"event": "assistant", "context": "final result"}]
