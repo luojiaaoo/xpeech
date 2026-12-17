@@ -54,11 +54,12 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(channe
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("channel", ["feishu", "web_client"])
-async def test_only_feishu_system_prompt_recommends_trying_tasks_before_scheduling(tmp_path, channel):
+async def test_only_feishu_system_prompt_includes_scheduled_task_instructions(tmp_path, channel):
     context = await build_context_messages(tmp_path, channel=channel)
-    instruction = "ask them to run the same task manually in the current Feishu chat"
+    prompt = context.system_message["content"]
 
-    assert (instruction in context.system_message["content"]) == (channel == "feishu")
+    assert ("Scheduled tasks run in non-interactive mode" in prompt) == (channel == "feishu")
+    assert ("ask them to run the same task manually in the current Feishu chat" in prompt) == (channel == "feishu")
 
 
 @pytest.mark.parametrize("name", ["internal", "", "bad name"])
