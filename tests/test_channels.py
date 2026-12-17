@@ -52,6 +52,15 @@ async def test_channel_prompt_replaces_identity_and_appends_custom_prompt(channe
     assert "CRM custom prompt" not in fallback
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel", ["feishu", "web_client"])
+async def test_only_feishu_system_prompt_recommends_trying_tasks_before_scheduling(tmp_path, channel):
+    context = await build_context_messages(tmp_path, channel=channel)
+    instruction = "ask them to run the same task manually in the current Feishu chat"
+
+    assert (instruction in context.system_message["content"]) == (channel == "feishu")
+
+
 @pytest.mark.parametrize("name", ["internal", "", "bad name"])
 def test_custom_channels_reject_reserved_or_invalid_names(name):
     config = settings.jwt.model_dump()
