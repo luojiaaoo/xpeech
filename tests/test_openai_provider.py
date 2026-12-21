@@ -44,9 +44,10 @@ async def test_affinity_header_is_scoped_to_each_model_call():
             finally:
                 model_affinity_id_var.reset(token)
 
-    assert [request.headers.get("model_affinity_id") for request in requests] == [first, second, first, None]
+    assert [request.headers.get("X-Model-Affinity-Id") for request in requests] == [first, second, first, None]
     assert all(request.headers["authorization"] == "Bearer test" for request in requests)
     assert all("x-session-id" not in request.headers for request in requests)
+    assert all("model_affinity_id" not in request.headers for request in requests)
 
 
 @pytest.mark.asyncio

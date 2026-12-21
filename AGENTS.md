@@ -182,11 +182,11 @@ timeout = 10.0
 聊天通过 OpenAI 原生 `AsyncOpenAI` SDK 调用 `llm.api_base`，`llm.default_model` 直接填写上游服务接受的模型名，
 不添加提供商前缀。SDK 负责 Bearer 认证，不再手工重复注入 Authorization 请求头。
 
-Xpeech 向模型网关发送 `model_affinity_id` 请求头，值为从 `user_id` 和 `session_id` 派生的稳定 UUIDv5。
+Xpeech 向模型网关发送 `X-Model-Affinity-Id` 请求头，值为从 `user_id` 和 `session_id` 派生的稳定 UUIDv5。
 同一会话的多轮对话、工具调用后的续答、记忆整理和上下文压缩共用该值。不同用户即使使用相同的
 飞书默认会话 ID，也会得到不同的值。
 使用 New API 时，开启渠道亲和性，将 [示例规则](examples/new-api-channel-affinity.json) 追加到已有规则列表。
-该规则优先读取 `model_affinity_id`，缺失时依次尝试 ZCode 的 `X-Session-Id` 和请求体的
+该规则优先读取 `X-Model-Affinity-Id`，缺失时依次尝试 ZCode 的 `X-Session-Id` 和请求体的
 `prompt_cache_key`，按模型和分组优先复用渠道 1 小时。
 如果上游按账号隔离缓存，建议每个账号单独建渠道，避免同一渠道内轮换不同账号的密钥。
 

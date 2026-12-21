@@ -222,7 +222,7 @@ class OpenAIProvider:
         completion_kwargs = {key: value for key, value in completion_kwargs.items() if value is not None}
 
         if model_affinity_id := get_model_affinity_id():
-            completion_kwargs["extra_headers"] = {"model_affinity_id": model_affinity_id}
+            completion_kwargs["extra_headers"] = {"X-Model-Affinity-Id": model_affinity_id}
 
         # 注入工具
         if tool_jsons:
