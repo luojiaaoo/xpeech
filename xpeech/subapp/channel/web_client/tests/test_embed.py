@@ -18,6 +18,7 @@ from xpeech.config.settings import JWTChannelConfig, settings
 from xpeech.subapp.channel.helper import BackendJWTParams, ChatStream
 from xpeech.subapp.channel.web_client.dao import AuthenticationSession, User, WebClientDAO
 from xpeech.utils.database import get_async_database_engine, get_database_engine
+from xpeech.utils.ids import validate_session_id
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
@@ -192,8 +193,7 @@ def test_business_jwt_is_forwarded_unchanged_for_chat_answers_and_files(client, 
         if request.url.path == "/chat_sync":
             assert request.headers["accept"] == "application/json"
             assert unquote(request.headers["x-sender-name"]) == "张三"
-            # 同步执行由后端生成独立会话，不透传 x-session-id。
-            assert "x-session-id" not in request.headers
+            assert validate_session_id(request.headers["x-session-id"]) != SESSION_ID
             return httpx.Response(200, json=[{"event": "assistant", "context": "hello"}])
         return httpx.Response(200, content=b'data: {"event":"assistant_end","context":""}\n\n')
 
@@ -319,7 +319,7 @@ def test_local_cookie_login_signs_backend_jwt_with_explicit_session(client, monk
         assert jwt.get_unverified_header(token)["kid"] == "web_client"
         assert jwt.decode(token, secret, algorithms=[settings.jwt.algorithm])["sub"] == "admin"
         if request.url.path == "/chat_sync":
-            assert "x-session-id" not in request.headers  # 同步执行由后端生成独立会话
+            assert validate_session_id(request.headers["x-session-id"]) != session_id
         else:
             assert request.headers["x-session-id"] == session_id
         return httpx.Response(200, content=b'data: {"event":"assistant_end","context":""}\n\n')
@@ -327,9 +327,10 @@ def test_local_cookie_login_signs_backend_jwt_with_explicit_session(client, monk
     async_client = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: async_client(**kwargs, transport=httpx.MockTransport(backend)))
     headers = {"x-channel-name": "crm", "x-session-id": session_id}
-    for path in ("/api/chat", "/api/chat_sync", "/api/answer_question"):
+    for path in ("/api/chat", "/api/chat_sync", "/api/chat_sync", "/api/answer_question"):
         assert send(client, path, headers).status_code == 200
-    assert len(calls) == 3
+    assert len(calls) == 4
+    assert calls[1].headers["x-session-id"] != calls[2].headers["x-session-id"]
     assert client.post("/api/auth/logout").status_code == 204
     assert client.get("/api/auth/me").status_code == 401
 

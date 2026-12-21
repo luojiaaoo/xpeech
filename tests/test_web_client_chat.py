@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from xpeech.subapp.channel.helper import ChatStream
+from xpeech.utils.ids import validate_session_id
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
@@ -84,7 +85,6 @@ def test_web_client_forwards_chat_metadata_without_channel_injection(
         "source": "browser",
     }
     if endpoint == "chat_sync":
-        # 同步执行由后端生成独立会话，不透传会话 ID。
-        assert "session_id" not in opener.await_args.kwargs
+        assert validate_session_id(opener.await_args.kwargs["session_id"]) != "018f0000-0000-7000-8000-000000000001"
     else:
         backend_client.aclose.assert_awaited_once()

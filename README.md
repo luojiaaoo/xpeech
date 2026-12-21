@@ -477,6 +477,9 @@ docker compose up -d --build --force-recreate backend
 省略、空值或其他格式均返回 HTTP 422。
 Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥接使用其 channel 内定义的固定
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
+直接调用后端 `/chat_sync` 时，每次请生成新的 UUIDv7 作为 `x-session-id`。
+同步执行从空历史开始，复用已有 ID 会覆盖同一通道、同一用户的对应会话历史。
+Web 代理和飞书定时任务会在每次同步执行前自动生成新 ID。
 飞书通道的流式聊天和 `/chat_sync` 都提供定时任务工具
 `feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
 对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
@@ -496,6 +499,14 @@ OAuth2 用户标识配置使用 `user_id_claim`。
 备忘录目录和适用的非交互模式说明。加载历史和整理记忆时过滤本轮提醒，压缩时保留当前轮的提醒。
 连续三次调用同一个工具且参数相同时，整批工具结果之后会追加一条可随历史回放的会话提醒，等待工具除外。
 发送模型请求和估算上下文时会移除提醒范围和用户时间戳等内部字段。
+
+Xpeech 向模型网关发送 `model_affinity_id` 请求头，值为从 `user_id` 和 `session_id` 派生的稳定 UUIDv5。
+同一会话的多轮对话、工具调用后的续答、记忆整理和上下文压缩共用该值。不同用户即使使用相同的
+飞书默认会话 ID，也会得到不同的值。
+使用 New API 时，开启渠道亲和性，将 [示例规则](examples/new-api-channel-affinity.json) 追加到已有规则列表。
+该规则优先读取 `model_affinity_id`，缺失时依次尝试 ZCode 的 `X-Session-Id` 和请求体的
+`prompt_cache_key`，按模型和分组优先复用渠道 1 小时。
+如果上游按账号隔离缓存，建议每个账号单独建渠道，避免同一渠道内轮换不同账号的密钥。
 
 同一会话同时只允许一个 `/chat` 请求，重复请求返回 HTTP 409；同一用户的不同会话可以并发运行，
 并共享 workspace。文件读写和锁统一由 `xpeech/utils/file_io.py` 管理，同一路径的单次读写互斥，

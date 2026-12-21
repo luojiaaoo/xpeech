@@ -3,10 +3,12 @@ import inspect
 import threading
 from contextlib import aclosing
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
 
+from xpeech.agent.server.context import derive_model_affinity_id, model_affinity_id_var
 from xpeech.provider import helper
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, RegisteredTool, ToolCallChunk, ToolCallRequest
@@ -67,6 +69,32 @@ def stream_chunk(*, delta=None, finish_reason=None, usage=None):
     if delta is not None or finish_reason is not None:
         choices.append(SimpleNamespace(delta=delta, finish_reason=finish_reason))
     return SimpleNamespace(choices=choices, usage=usage)
+
+
+@pytest.mark.asyncio
+async def test_affinity_header_is_scoped_to_each_model_call(monkeypatch):
+    headers = {"Authorization": "Bearer test"}
+    provider = LiteLLMProvider(
+        api_key="test", api_base="https://example.test", default_model="test", parameters=LLMParameters(),
+        extra_headers=headers,
+    )
+    completion = Mock()
+    monkeypatch.setattr(provider._retry_client, "acompletion", completion)
+    first = derive_model_affinity_id("alice", "shared")
+    second = derive_model_affinity_id("bob", "shared")
+    for affinity_id in (first, second, None):
+        token = model_affinity_id_var.set(affinity_id)
+        try:
+            await provider.chat(messages=[])
+        finally:
+            model_affinity_id_var.reset(token)
+    assert first and second and first != second
+    assert headers == {"Authorization": "Bearer test"}
+    assert [call.kwargs["extra_headers"] for call in completion.call_args_list] == [
+        {**headers, "model_affinity_id": first},
+        {**headers, "model_affinity_id": second},
+        headers,
+    ]
 
 
 def test_chat_exposes_llm_parameter_overrides_as_one_object():

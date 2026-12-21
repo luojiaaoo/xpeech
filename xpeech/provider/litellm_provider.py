@@ -7,6 +7,7 @@ import litellm
 from fastapi import HTTPException, status
 from pydantic import BaseModel
 
+from ..agent.server.context import get_model_affinity_id
 from ..agent.tools.helper import as_tool, get_custom_tool_func
 from ..agent.tools.interactions import InteractionRequest
 from ..agent.tools.mcp_search import active_defer_mcp_tool_names
@@ -207,6 +208,9 @@ class LiteLLMProvider:
             }.items()
             if value is not None
         }
+        extra_headers = dict(self.extra_headers or {})
+        if model_affinity_id := get_model_affinity_id():
+            extra_headers["model_affinity_id"] = model_affinity_id
         completion_kwargs = {
             "model": self.default_model,
             "api_base": self.api_base,
@@ -218,7 +222,7 @@ class LiteLLMProvider:
             "presence_penalty": parameters.presence_penalty,
             "extra_body": extra_body or None,
             "response_format": {"type": "json_object"} if json_output else None,
-            "extra_headers": self.extra_headers,
+            "extra_headers": extra_headers or None,
             "reasoning_effort": parameters.reasoning_effort,
         }
         completion_kwargs = {key: value for key, value in completion_kwargs.items() if value is not None}

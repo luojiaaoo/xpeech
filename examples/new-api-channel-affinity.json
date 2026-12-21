@@ -1,0 +1,16 @@
+{
+  "name": "openai-session",
+  "model_regex": [".*"],
+  "path_regex": ["^/v1/(chat/completions|responses)$"],
+  "key_sources": [
+    {"type": "request_header", "key": "model_affinity_id"},
+    {"type": "request_header", "key": "X-Session-Id"},
+    {"type": "gjson", "path": "prompt_cache_key"}
+  ],
+  "ttl_seconds": 3600,
+  "session_mode": "prefer",
+  "skip_retry_on_failure": false,
+  "include_using_group": true,
+  "include_model_name": true,
+  "include_rule_name": true
+}

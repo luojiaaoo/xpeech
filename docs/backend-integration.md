@@ -169,7 +169,7 @@ SSE 一旦建立，不会因 Token 在流中途过期而中断；`/answer_questi
 | --- | --- | --- |
 | `Authorization` | 是 | `Bearer <token>`，见第 2 节 |
 | JWT `sub` | 是 | 用户 ID，长度 1–128，只允许 ASCII 字母、数字、空格、连字符 `-` 和下划线 `_` |
-| `x-session-id` | `/chat`、`/chat/status`、`/chat/stop`、`/answer_question` 必填；`/chat_sync` 不需要 | 规范的小写连字符 UUIDv7，例如 `018f0000-0000-7000-8000-000000000001`；所有通道均遵循此规则 |
+| `x-session-id` | `/chat`、`/chat_sync`、`/chat/status`、`/chat/stop`、`/answer_question` 必填 | 规范的小写连字符 UUIDv7，例如 `018f0000-0000-7000-8000-000000000001`。每次同步执行请生成新 ID。 |
 | `x-sender-name` | 是 | 展示用用户名，不能为空或纯空白；非 ASCII 字符使用 UTF-8 URL 编码 |
 | `Accept` | 建议 | `text/event-stream` |
 
@@ -230,11 +230,14 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 
 ### 3.4 同步接口 `POST /chat_sync`
 
-请求头、表单字段与 `/chat` 相同，但不需要 `x-session-id`。接口阻塞到 Agent 运行结束，一次性返回 JSON 事件列表：
+与 `/chat` 一样，调用方必须提供 `x-session-id`。**每次同步执行请生成新的 UUIDv7**，避免覆盖已有会话历史。
+接口等待 Agent 运行结束后一次性返回 JSON 事件列表。以下示例在项目根目录运行。
 
 ```bash
+SESSION_ID="$(uv run python -c 'from uuid6 import uuid7; print(uuid7())')"
 curl --fail-with-body -X POST "http://localhost:7878/chat_sync" \
   -H "Authorization: Bearer <JWT>" \
+  -H "x-session-id: $SESSION_ID" \
   -H "x-sender-name: demo-user" \
   -F 'content=[{"text":"你好，请介绍一下自己"}]'
 ```
@@ -247,7 +250,7 @@ curl --fail-with-body -X POST "http://localhost:7878/chat_sync" \
 ```
 
 - 保留事件顺序，合并连续的 `assistant`、`thinking` 分片，过滤 `assistant_end`、`thinking_end`；文本不会跨结束标记合并，其他事件保留。
-- 与 `/chat` 共享用户工作区，但不占用会话并发锁，可与 `/chat` 或其他同步调用并发。每次同步调用在服务端生成独立会话 ID，从空的历史开始，不读取已有聊天上下文；本轮历史另存为非交互类型，不影响流式会话历史。需要连续多轮上下文时请使用 `/chat`。
+- 与 `/chat` 共享用户工作区，不占用会话并发锁。同步执行从空历史开始，按 `channel + user_id + session_id` 保存本轮历史。复用相同组合会覆盖该会话的历史。需要连续多轮上下文时请使用 `/chat`。
 - 与同通道的流式聊天使用相同的工具和技能。需要用户回答或确认的调用立即返回带错误说明的 `tool_call_result`，不发送 `question` 事件。飞书通道可创建单次或周期任务、查看和取消调度。
 - 同步模式不拦截 `/help`、`/new`、`/clear`、`/feishu-auth` 等内置命令，这些内容按普通消息处理。
 - 客户端和网关需为整个任务设置足够的等待时间。
@@ -575,7 +578,7 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 | 同一通道的上一轮 `/chat` 结束后发下一条消息 | 正常，沿用该用户、会话的流式历史 |
 | 同一用户换新会话 ID 或换通道 | 隔离流式历史，文件工作区与记忆仍共享 |
 | 不同用户使用相同会话 ID | 按用户隔离 |
-| `x-session-id` 缺失、空值或非规范 UUIDv7 | 返回 `422`（仅 `/chat`、`/chat/status`、`/chat/stop`、`/answer_question`；`/chat_sync` 不需要该头） |
+| `x-session-id` 缺失、空值或非规范 UUIDv7 | `/chat`、`/chat_sync`、`/chat/status`、`/chat/stop`、`/answer_question` 返回 `422` |
 
 请以响应结束作为释放本地会话队列的时机；收到 `token_usage` 后继续读取至 EOF，再发送下一轮。
 
@@ -887,7 +890,7 @@ python xpeech_question_demo.py
 | GET | `/docs`、`/redoc`、`/openapi.json` | 无 | API 文档 |
 | POST | `/token` | HTTP Basic 通道名与通道密钥 | 表单 `username` 指定用户，换取短期 JWT |
 | POST | `/chat` | 通道 JWT，含用户 `sub` | 发送消息并返回 SSE 事件流 |
-| POST | `/chat_sync` | 通道 JWT，含用户 `sub` | 非交互执行，一次性返回合并后的事件列表；服务端生成独立会话，不需要 `x-session-id`，不占会话并发锁 |
+| POST | `/chat_sync` | 通道 JWT，含用户 `sub` | 非交互执行，每次由调用方传入新的 `x-session-id`，一次性返回合并后的事件列表，不占会话并发锁 |
 | POST | `/answer_question` | 通道 JWT，含同一用户 `sub` | 提交当前会话的追问答案 |
 | POST | `/chat/stop` | 通道 JWT，含同一用户 `sub` | 停止指定会话的 SSE 生成，回收大模型并发名额 |
 | GET | `/chat/status` | 通道 JWT，含同一用户 `sub` | 查询指定会话是否仍被请求占用 |

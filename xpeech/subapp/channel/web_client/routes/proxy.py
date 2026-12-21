@@ -29,7 +29,7 @@ from yarl import URL
 
 from .....exceptions import PathProtectionError
 from .....utils.channel_jwt import UserJWTAuth
-from .....utils.ids import validate_session_id
+from .....utils.ids import generate_session_id, validate_session_id
 from .....utils.internal_jwt import create_internal_access_token
 from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat
 from ..backend import chat_status, open_chat, open_chat_sync, submit_question
@@ -244,7 +244,7 @@ def create_proxy_router(
             )
         synchronous = request.url.path.endswith("/chat_sync")
         if synchronous:
-            # 同步执行：后端为每次调用生成独立会话，不传 x-session-id，返回完整 JSON 事件数组。
+            # 同步执行使用独立会话，避免覆盖当前页面的对话历史。
             upstream = await open_chat_sync(
                 backend_auth,
                 sender_name,
@@ -252,6 +252,7 @@ def create_proxy_router(
                 json.dumps(metadata, ensure_ascii=False),
                 str(URL(backend_url) / "chat_sync"),
                 files=upload_data,
+                session_id=generate_session_id(),
                 profile=profile,
             )
             return Response(

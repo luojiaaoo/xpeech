@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import UploadFile
 
 from ..utils.file_io import save_to_workspace
-from ..utils.ids import generate_session_id, validate_session_id
+from ..utils.ids import validate_session_id
 from .runner import AgentRunner
 from .server.schema import InboundMessage, InputContent
 
@@ -81,18 +81,19 @@ async def execute_chat(
     content: InputContent,
     sender_name: str,
     channel: str,
+    session_id: str,
     session_metadata: dict[str, str] | None = None,
     files: list[UploadFile] | None = None,
     json_output: bool = False,
     profile: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Run a non-interactive Agent call in a freshly generated session and return all events."""
+    """Run a non-interactive Agent call in the caller's session and return all events."""
     runner, message = await _prepare_chat(
         user_id,
         content=content,
         sender_name=sender_name,
         channel=channel,
-        session_id=generate_session_id(),
+        session_id=session_id,
         session_metadata=session_metadata,
         files=files,
         json_output=json_output,
