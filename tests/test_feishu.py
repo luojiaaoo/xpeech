@@ -457,8 +457,8 @@ async def test_on_message_forwards_quoted_card_to_backend(monkeypatch, wrap_card
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("has_children", [True, False])
-async def test_parse_quote_expands_merged_forward(has_children):
+@pytest.mark.parametrize(("has_children", "has_attachment"), [(True, True), (True, False), (False, False)])
+async def test_parse_quote_expands_merged_forward(has_children, has_attachment):
     channel = XpeechFeishuChannel(app_id="cli_test", app_secret="secret", name_lookup=AsyncMock(return_value={}))
     bridge = _bridge_with_channel(channel)
     source = _inbound_message(TextContent(text="请总结这段聊天记录"))
@@ -467,17 +467,18 @@ async def test_parse_quote_expands_merged_forward(has_children):
         "message_id": "om_forward", "chat_id": "oc_chat", "msg_type": "merge_forward",
         "body": {"content": "Merged and Forwarded Message"},
     }]
+    base_url = "https://example.feishu.cn/base/PROJECT"
+    if has_attachment:
+        items.append({
+            "message_id": "om_image", "upper_message_id": "om_forward", "msg_type": "image",
+            "body": {"content": '{"image_key": "img_forward"}'}, "create_time": "2000",
+        })
     if has_children:
-        items.extend([
-            {
-                "message_id": "om_image", "upper_message_id": "om_forward", "msg_type": "image",
-                "body": {"content": '{"image_key": "img_forward"}'}, "create_time": "2000",
-            },
-            {
-                "message_id": "om_text", "upper_message_id": "om_forward", "msg_type": "text",
-                "body": {"content": '{"text": "项目已完成"}'}, "create_time": "1000",
-            },
-        ])
+        items.append({
+            "message_id": "om_post", "upper_message_id": "om_forward", "msg_type": "post",
+            "body": {"content": json.dumps({"content_v2": [[{"tag": "a", "text": "项目记录", "href": base_url}]]})},
+            "create_time": "1000",
+        })
     channel.client.im.v1.message.aget = AsyncMock(return_value=GetMessageResponse({
         "code": 0, "data": {"items": items},
     }))
@@ -490,12 +491,19 @@ async def test_parse_quote_expands_merged_forward(has_children):
     assert current == TextData(text="请总结这段聊天记录")
     if has_children:
         assert quote.text.startswith("引用的飞书消息\n> <forwarded_messages>\n")
-        assert quote.text.index("项目已完成") < quote.text.index("img_forward")
+        assert f"[项目记录]({base_url})" in quote.text
+        assert "多维表格、在线文档" in quote.text
+        assert "通过 `lark-cli` 主动获取内容" in quote.text
+    else:
+        assert quote == TextData(text="引用的飞书消息无法读取。")
+    if has_attachment:
+        assert quote.text.index(base_url) < quote.text.index("img_forward")
+        assert "通过 `lark-cli` 主动下载" in quote.text
         assert json.loads(quote.text.splitlines()[-1].removeprefix("> ")) == [
             {"message_id": "om_forward", "file_key": "img_forward", "type": "image"},
         ]
     else:
-        assert quote == TextData(text="引用的飞书消息无法读取。")
+        assert "飞书合并转发附件引用" not in quote.text
     channel.download_resource_to_file.assert_not_awaited()
 
 
@@ -688,7 +696,9 @@ async def test_merge_forward_event_submits_one_ordered_transcript():
     assert "李四:\n    @张三 好的" in part.text
     ordered = ["能看到吗？", "好的", "详细说明", "img_child", "/stop"]
     assert [part.text.index(text) for text in ordered] == sorted(part.text.index(text) for text in ordered)
-    _, _, attachment_refs = part.text.partition("\n\n飞书合并转发附件引用\n")
+    transcript, _, attachment_refs = part.text.partition("\n\n飞书合并转发附件引用\n")
+    assert "通过 `lark-cli` 主动获取内容" in transcript
+    assert transcript.endswith("如果需要读取附件内容，请查阅 `lark-im` 技能，并通过 `lark-cli` 主动下载。")
     assert json.loads(attachment_refs) == [
         {"message_id": "om_forward", "file_key": "img_child", "type": "image"},
         {"message_id": "om_forward", "file_key": "file_video", "type": "file", "file_name": "演示.mp4"},

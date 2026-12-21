@@ -58,6 +58,10 @@ def _normalize_forwarded_content(content: MergeForwardContent) -> MergeForwardCo
 
 def _render_forwarded_content(message_id: str, content: MergeForwardContent) -> str:
     text, attachments = flatten_content(_normalize_forwarded_content(content))
+    text += (
+        "\n\n如果本轮任务需要读取转发消息中的飞书链接（如多维表格、在线文档、电子表格或知识库），"
+        "请查阅对应的飞书技能，并通过 `lark-cli` 主动获取内容。"
+    )
     attachment_refs = []
     for attachment in attachments:
         if attachment.type not in {"image", "file", "audio", "video"}:
@@ -72,7 +76,11 @@ def _render_forwarded_content(message_id: str, content: MergeForwardContent) -> 
             ref["file_name"] = attachment.file_name
         attachment_refs.append(ref)
     if attachment_refs:
-        text += "\n\n飞书合并转发附件引用\n" + json.dumps(attachment_refs, ensure_ascii=False)
+        text += (
+            "\n\n如果需要读取附件内容，请查阅 `lark-im` 技能，并通过 `lark-cli` 主动下载。"
+            "\n\n飞书合并转发附件引用\n"
+            + json.dumps(attachment_refs, ensure_ascii=False)
+        )
     return text
 
 
