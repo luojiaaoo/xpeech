@@ -824,7 +824,14 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 ## MCP 工具
 
-外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。服务名须至少包含一个英文字母、数字或连字符，以便生成工具名前缀。
+外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。
+Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的连字符。例如 `_-crm_ops--` 显示为 `crm-ops`，`crm__hr` 显示为 `crm--hr`。
+处理后的服务名必须由 1 至 32 个英文字母、数字或连字符组成。名称不合规或处理后重名时配置加载失败。
+服务名预处理后，按 DeepSeek Harness（DSH）的规则生成 `mcp__<server>__<tool>`。完整名称只含英文字母、数字、下划线和连字符且不超过 64 个字符时原样保留。
+解析时只按前两处 `__` 分割，工具名中的前导、末尾和连续下划线均保留。
+如果含有非法字符或超过长度上限，将非法字符的每个 UTF-16 码元替换为一个下划线，最多保留前 51 个字符，再追加下划线和 12 位十六进制哈希。哈希由预处理后的服务名、空字节和原始工具名拼接后按 UTF-8 编码计算 SHA-256 得到。
+例如 `automotive-intelligence-research` 正好 32 个字符，工具名在 25 个合法字符以内时可完整保留。调用 MCP 时仍使用原始工具名。
+同一服务的多个已启用工具如果生成相同的注册名，该服务本次工具发现失败。
 已有的 `[tool.mcp_servers.<name>]` 配置仍可读取。两种写法同时出现时，以 `[tool.mcpServers]` 下的配置为准。
 升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 

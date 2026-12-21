@@ -507,14 +507,14 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
 
 @pytest.mark.asyncio
 async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, monkeypatch, make_openai_sdk_client):
-    raw_names = ("crm", "crm 财务", "crm 人事", "crm-" + "quarterly-reports-" * 5, "-")
+    raw_names = ("crm", "crm_ops", "_-crm__hr-_", "automotive-intelligence-research")
     finish_connecting = asyncio.Event()
 
     async def connect(registration):
         await finish_connecting.wait()
         registration._session = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=[
             {"name": "export_report", "description": "Export a report"},
-            {"name": "find_customer", "description": "Search customer profile"},
+            {"name": "_find__customer_", "description": "Search customer profile"},
         ])))
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
@@ -531,8 +531,7 @@ async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, m
         assert status_tool.mcp_server_name is None
         activate_tools = provider.default_tools["activate_defer_mcp_tools"].func
         shown_names = [line.removeprefix("- ").split(" | ", 1)[0] for line in (await status_tool.func()).splitlines()]
-        assert shown_names == [mcp_client.mcp_server_name_for_model(name) for name in raw_names]
-        assert len(set(shown_names)) == len(raw_names)
+        assert shown_names == ["crm", "crm-ops", "crm--hr", "automotive-intelligence-research"]
         description = status_tool.tool_json["function"]["description"]
         assert all(f"- {name} |" in description for name in shown_names)
         assert parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query=shown_names[0]))) == {
@@ -541,11 +540,13 @@ async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, m
 
         finish_connecting.set()
         await wait_for_discovery()
-        for raw_name, shown_name in zip(raw_names, shown_names, strict=True):
-            registered_name = mcp_client._mcp_tool_name(raw_name, "export_report")
-            find_name = mcp_client._mcp_tool_name(raw_name, "find_customer")
+        for shown_name in shown_names:
+            registered_name = mcp_client._mcp_tool_name(shown_name, "export_report")
+            find_name = f"mcp__{shown_name}___find__customer_"
             for query, expected in (
-                (shown_name, [registered_name, find_name]),
+                (shown_name, [find_name, registered_name]),
+                (find_name, [find_name]),
+                (registered_name, [registered_name]),
                 (f"{shown_name}\t export_report", [registered_name]),
                 (f"{shown_name} nonexistent", []),
             ):

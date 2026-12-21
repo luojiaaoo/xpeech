@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
 
+from ...config.settings import normalize_mcp_server_name
 from ...provider.schema import RegisteredTool
-from .mcp_client import mcp_server_name_for_model
 
 if TYPE_CHECKING:
     from .mcp_client import MCPServerRegistration
@@ -129,7 +129,7 @@ def build_activate_defer_mcp_tools(
     registrations: Sequence[MCPServerRegistration],
 ) -> Callable[[ActivateDeferMCPToolsArgs], Awaitable[str]]:
     servers = {
-        mcp_server_name_for_model(registration.config.server_name): registration for registration in registrations
+        normalize_mcp_server_name(registration.config.server_name): registration for registration in registrations
     }
 
     async def activate_defer_mcp_tools(args: ActivateDeferMCPToolsArgs) -> str:

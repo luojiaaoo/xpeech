@@ -30,7 +30,7 @@ import httpx
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from ...config.settings import MCPServerSettings, ToolConfig, settings
+from ...config.settings import MCPServerSettings, ToolConfig, normalize_mcp_server_name, settings
 from ...utils.command_template import execute_command_template
 from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filter
 from ...utils.security.sandbox import wrap_sandbox_command
@@ -50,11 +50,9 @@ _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
         "ConnectionError",
     )
 )
-_SANITIZE_RE = re.compile(r"_+")
+_INVALID_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 _MAX_TOOL_NAME_LENGTH = 64
 _HASH_LENGTH = 12
-_MAX_SERVER_NAME_LENGTH = (_MAX_TOOL_NAME_LENGTH - _HASH_LENGTH - 2) // 2
-_SERVER_HASH_SUFFIX_RE = re.compile(rf"_[0-9a-f]{{{_HASH_LENGTH}}}$")
 MCPTransport = Literal["stdio", "sse", "streamable-http"]
 MCP_CONNECTION_TTL_SECONDS = 20 * 60
 MCP_CONNECT_TIMEOUT_SECONDS = 30
@@ -85,42 +83,18 @@ class MCPToolError(RuntimeError):
     """MCP 调用失败，供统一执行器记录失败状态。"""
 
 
-def _sanitize_name(name: str) -> str:
-    return _SANITIZE_RE.sub("_", re.sub(r"[^a-zA-Z0-9_-]", "_", name)).strip("_")
-
-
-def _sanitize_server_name(server_name: str) -> str:
-    name = _sanitize_name(server_name)
-    if not name:
-        raise ValueError("MCP server name cannot be empty after sanitization")
-    return name
-
-
-def mcp_server_name_for_model(server_name: str) -> str:
-    """生成服务目录、搜索和工具名共用的服务名字段。"""
-    server = _sanitize_server_name(server_name)
-    if server == server_name and len(server) <= _MAX_SERVER_NAME_LENGTH and not _SERVER_HASH_SUFFIX_RE.search(server):
-        return server
-
-    # Reserve the hash suffix for rewritten names so an ordinary name cannot shadow one.
-    digest = hashlib.sha256(server_name.encode("utf-8")).hexdigest()[:_HASH_LENGTH]
-    stem = server[:_MAX_SERVER_NAME_LENGTH - _HASH_LENGTH - 1].rstrip("_")
-    return f"{stem}_{digest}"
-
-
 def _mcp_tool_name(server_name: str, tool_name: str) -> str:
-    prefix = f"mcp__{mcp_server_name_for_model(server_name)}__"
-    tool = _sanitize_name(tool_name) or "tool"
-    name = prefix + tool
-    if tool == tool_name and len(name) <= _MAX_TOOL_NAME_LENGTH:
+    """预处理服务名后，按 DSH 的 publicToolName 规则生成注册名。"""
+    server_name = normalize_mcp_server_name(server_name)
+    name = f"mcp__{server_name}__{tool_name}"
+    # DSH 的 JavaScript 正则按 UTF-16 码元替换，补充平面字符占两个码元。
+    normalized = _INVALID_NAME_CHARS.sub(lambda m: "__" if ord(m[0]) > 0xFFFF else "_", name)
+    if normalized == name and len(name) <= _MAX_TOOL_NAME_LENGTH:
         return name
 
-    # Hash the raw pair when normalization or truncation loses information.
-    identity = json.dumps((server_name, tool_name)).encode("ascii")
+    identity = f"{server_name}\0{tool_name}".encode()
     digest = hashlib.sha256(identity).hexdigest()[:_HASH_LENGTH]
-    suffix = f"__{digest}"
-    tool_budget = _MAX_TOOL_NAME_LENGTH - len(prefix) - len(suffix)
-    return prefix + tool[:tool_budget].rstrip("_") + suffix
+    return f"{normalized[:_MAX_TOOL_NAME_LENGTH - _HASH_LENGTH - 1]}_{digest}"
 
 
 def iter_visible_mcp_servers(config: ToolConfig, context: FilterContext) -> Iterator[tuple[str, MCPServerSettings]]:
@@ -314,7 +288,7 @@ def _schema_to_model(tool_name: str, schema: dict[str, Any]) -> type[BaseModel]:
         default = ... if name in required else None
         fields[name] = (Any, Field(default, description=description))
 
-    model_name = re.sub(r"[^a-zA-Z0-9_]", "_", _sanitize_name(tool_name)).title().replace("_", "")
+    model_name = re.sub(r"[^a-zA-Z0-9_]", "_", tool_name).title().replace("_", "")
     if not model_name or not re.match(r"^[a-zA-Z_]", model_name):
         model_name = f"MCP{model_name}"
 
@@ -422,7 +396,7 @@ class MCPServerConfig:
     description: str = ""
 
     def __post_init__(self) -> None:
-        _sanitize_server_name(self.server_name)
+        normalize_mcp_server_name(self.server_name)
         if not self.command and not self.url:
             raise ValueError("MCP server must define either command or url")
         if self.command and self.url:
@@ -870,14 +844,18 @@ class MCPServerRegistration:
         )
         tool_defs = _iter_tools(tools_result)
         bindings: list[MCPToolBinding] = []
+        registered_names: set[str] = set()
 
         for tool_def in tool_defs:
             original_name = _get_attr_or_key(tool_def, "name")
             if not original_name:
                 continue
-            wrapped_name = _mcp_tool_name(self.config.server_name, str(original_name))
             if not any(fnmatchcase(str(original_name), pattern) for pattern in self.config.enabled_tools):
                 continue
+            wrapped_name = _mcp_tool_name(self.config.server_name, str(original_name))
+            if wrapped_name in registered_names:
+                raise ValueError(f"Duplicate MCP tool name: {wrapped_name}")
+            registered_names.add(wrapped_name)
 
             description = _get_attr_or_key(tool_def, "description") or f"MCP tool {original_name}"
             raw_schema = (
@@ -1247,7 +1225,7 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
             if registration.defer_loading:
                 purpose = status.get("description", purpose)
             description = " ".join(purpose.splitlines()).strip() or "未配置用途说明"
-            yield mcp_server_name_for_model(name), description, status["status"], registration.defer_loading
+            yield normalize_mcp_server_name(name), description, status["status"], registration.defer_loading
 
     async def query_unloaded_mcp_servers() -> str:
         """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回模型可见的服务名、用途、状态和是否延迟加载。
