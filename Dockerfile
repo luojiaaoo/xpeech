@@ -39,7 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/larksuite/cli/internal/build.Version=${LARK_CLI_VERSION#v}" -o /out/lark-cli . && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli-auth ./cmd/xpeech-lark-cli-auth
 
-FROM docker.1panel.live/library/ubuntu:22.04
+FROM m.daocloud.io/docker.io/library/ubuntu:24.04
 
 COPY --from=lark-cli-builder /usr/local/go /usr/local/go
 
@@ -62,9 +62,10 @@ ARG DEBIAN_FRONTEND=noninteractive
 # 软件源与 CA 证书：供后续 apt、curl、Git 等工具校验 HTTPS 证书。
 RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     sed -i \
-        -e 's|http://archive.ubuntu.com/ubuntu/|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' \
-        -e 's|http://security.ubuntu.com/ubuntu/|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' \
-        /etc/apt/sources.list && \
+        -e 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        -e 's|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        -e 's|http://ports.ubuntu.com/ubuntu-ports|https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g' \
+        /etc/apt/sources.list.d/ubuntu.sources && \
     apt-get -o Acquire::https::Verify-Peer=false update && \
     apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates
 
@@ -140,7 +141,7 @@ RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 RUN --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
         fontconfig fonts-dejavu-core fonts-noto-cjk fonts-wqy-microhei \
-        fonts-arphic-ukai fonts-liberation2 fonts-noto-color-emoji
+        fonts-arphic-ukai fonts-liberation fonts-noto-color-emoji
 
 RUN fc-cache -f && \
     test -n "$(fc-list :lang=zh file)" && \
@@ -184,6 +185,23 @@ RUN MDBOOK_VERSION=0.5.4 && \
     install -m 0755 "$MDBOOK_TMP_DIR/mdbook" /usr/local/bin/mdbook && \
     rm -rf "$MDBOOK_TMP_DIR" && \
     mdbook --version
+
+# 安装 Lightpanda，供 stdio MCP 使用。
+RUN LIGHTPANDA_VERSION=1.0.10 && \
+    LIGHTPANDA_ARCH="$(uname -m)" && \
+    case "$LIGHTPANDA_ARCH" in \
+        x86_64) LIGHTPANDA_SHA256="72b2d02b9deddbd168e9aef5ee57636fd016585413d26f6d5846d48944343e82" ;; \
+        aarch64) LIGHTPANDA_SHA256="3e48324f29e8894e37794f32d6169b8f5a69bbbeda4744389f8511f0ce6c1260" ;; \
+        *) echo "Unsupported Lightpanda architecture: $LIGHTPANDA_ARCH" >&2; exit 1 ;; \
+    esac && \
+    LIGHTPANDA_TMP="$(mktemp)" && \
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 \
+        "https://gitee.com/luojiaaoo/browser/releases/download/${LIGHTPANDA_VERSION}/lightpanda-${LIGHTPANDA_ARCH}-linux" \
+        -o "$LIGHTPANDA_TMP" && \
+    printf '%s  %s\n' "$LIGHTPANDA_SHA256" "$LIGHTPANDA_TMP" | sha256sum -c - && \
+    install -m 0755 "$LIGHTPANDA_TMP" /usr/local/bin/lightpanda && \
+    rm -f "$LIGHTPANDA_TMP" && \
+    lightpanda version
 
 RUN ARCH=$(uname -m) && \
     if [ "$ARCH" = "aarch64" ]; then NODE_ARCH="arm64"; else NODE_ARCH="x64"; fi && \
