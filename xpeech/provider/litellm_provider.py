@@ -210,7 +210,7 @@ class LiteLLMProvider:
         }
         extra_headers = dict(self.extra_headers or {})
         if model_affinity_id := get_model_affinity_id():
-            extra_headers["model_affinity_id"] = model_affinity_id
+            extra_headers["X-Model-Affinity-Id"] = model_affinity_id
         completion_kwargs = {
             "model": self.default_model,
             "api_base": self.api_base,

@@ -3,7 +3,7 @@
   "model_regex": [".*"],
   "path_regex": ["^/v1/(chat/completions|responses)$"],
   "key_sources": [
-    {"type": "request_header", "key": "model_affinity_id"},
+    {"type": "request_header", "key": "X-Model-Affinity-Id"},
     {"type": "request_header", "key": "X-Session-Id"},
     {"type": "gjson", "path": "prompt_cache_key"}
   ],

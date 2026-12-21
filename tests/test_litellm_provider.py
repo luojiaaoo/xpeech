@@ -91,8 +91,8 @@ async def test_affinity_header_is_scoped_to_each_model_call(monkeypatch):
     assert first and second and first != second
     assert headers == {"Authorization": "Bearer test"}
     assert [call.kwargs["extra_headers"] for call in completion.call_args_list] == [
-        {**headers, "model_affinity_id": first},
-        {**headers, "model_affinity_id": second},
+        {**headers, "X-Model-Affinity-Id": first},
+        {**headers, "X-Model-Affinity-Id": second},
         headers,
     ]
 
