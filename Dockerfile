@@ -39,7 +39,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/larksuite/cli/internal/build.Version=${LARK_CLI_VERSION#v}" -o /out/lark-cli . && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli-auth ./cmd/xpeech-lark-cli-auth
 
-FROM docker.1panel.live/library/ubuntu:22.04
+FROM m.daocloud.io/docker.io/library/ubuntu:24.04
 
 COPY --from=lark-cli-builder /usr/local/go /usr/local/go
 
@@ -58,10 +58,10 @@ ENV PYTHONUNBUFFERED=1 \
 RUN go version
 
 RUN sed -i \
-        -e 's|http://archive.ubuntu.com/ubuntu/|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' \
-        -e 's|http://security.ubuntu.com/ubuntu/|https://mirrors.tuna.tsinghua.edu.cn/ubuntu/|g' \
-        /etc/apt/sources.list && \
-    apt-get update && \
+        -e 's|http://archive.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        -e 's|http://security.ubuntu.com/ubuntu|https://mirrors.tuna.tsinghua.edu.cn/ubuntu|g' \
+        -e 's|http://ports.ubuntu.com/ubuntu-ports|https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports|g' \
+        /etc/apt/sources.list.d/ubuntu.sources && \
     apt-get -o Acquire::https::Verify-Peer=false update && \
     apt-get -o Acquire::https::Verify-Peer=false install -y --no-install-recommends ca-certificates && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -93,6 +93,23 @@ RUN DCG_ARCH="$(uname -m)" && \
     install -m 0755 "${DCG_TMP_DIR}/dcg" /usr/local/bin/dcg && \
     rm -rf "$DCG_TMP_DIR" && \
     dcg --version
+
+# 安装 Lightpanda，供 stdio MCP 使用。
+RUN LIGHTPANDA_VERSION=1.0.10 && \
+    LIGHTPANDA_ARCH="$(uname -m)" && \
+    case "$LIGHTPANDA_ARCH" in \
+        x86_64) LIGHTPANDA_SHA256="72b2d02b9deddbd168e9aef5ee57636fd016585413d26f6d5846d48944343e82" ;; \
+        aarch64) LIGHTPANDA_SHA256="3e48324f29e8894e37794f32d6169b8f5a69bbbeda4744389f8511f0ce6c1260" ;; \
+        *) echo "Unsupported Lightpanda architecture: $LIGHTPANDA_ARCH" >&2; exit 1 ;; \
+    esac && \
+    LIGHTPANDA_TMP="$(mktemp)" && \
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 \
+        "https://gitee.com/luojiaaoo/browser/releases/download/${LIGHTPANDA_VERSION}/lightpanda-${LIGHTPANDA_ARCH}-linux" \
+        -o "$LIGHTPANDA_TMP" && \
+    printf '%s  %s\n' "$LIGHTPANDA_SHA256" "$LIGHTPANDA_TMP" | sha256sum -c - && \
+    install -m 0755 "$LIGHTPANDA_TMP" /usr/local/bin/lightpanda && \
+    rm -f "$LIGHTPANDA_TMP" && \
+    lightpanda version
 
 RUN ARCH=$(uname -m) && \
     if [ "$ARCH" = "aarch64" ]; then NODE_ARCH="arm64"; else NODE_ARCH="x64"; fi && \
