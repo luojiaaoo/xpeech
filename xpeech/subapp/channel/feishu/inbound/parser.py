@@ -12,6 +12,7 @@ from typing import Any
 import anyio
 from lark_channel import (
     FileContent,
+    FolderContent,
     ImageContent,
     InboundMessage,
     InteractiveContent,
@@ -25,9 +26,12 @@ from lark_channel import (
 from lark_channel.channel.normalize.mentions import extract_mentions, resolve_mentions
 from loguru import logger
 
+from .....utils.helper import stack_ensure_aclosing
 from ...schema import FileData, Message, TextData
 from ..channel import XpeechFeishuChannel
 from ..config import FEISHU_CACHE_DIR
+from ..delivery import ensure_send_success
+from ..folder import archive_message_folder
 
 
 class UnsupportedFeishuMessageError(ValueError):
@@ -87,7 +91,7 @@ async def parse_message(
     channel: XpeechFeishuChannel,
     get_user_identity: Callable[[str], Awaitable[tuple[str, str | None]]],
 ) -> Message:
-    """解析飞书私聊消息，引用附件的临时文件由调用方的资源栈清理。"""
+    """解析飞书私聊消息，引用附件和文件夹归档由调用方的资源栈清理。"""
 
     async def parse_quote(parent_id: str) -> list[TextData | FileData]:
         # The SDK requests user_card_content, which includes the full CardKit body.
@@ -175,6 +179,31 @@ async def parse_message(
                 kwargs["file_name"] = file_name
             return await channel.download_resource_to_file(file_key, **kwargs)
 
+        async def save_folder(file_key: str | None, folder_name: str | None) -> list[TextData | FileData]:
+            try:
+                async with stack_ensure_aclosing() as folder_resources:
+                    directory = await folder_resources.enter_async_context(
+                        anyio.TemporaryDirectory(prefix="xpeech-feishu-folder-", dir=FEISHU_CACHE_DIR),
+                    )
+                    saved_file = await archive_message_folder(
+                        channel, inbound_msg.message_id, file_key, folder_name, Path(directory),
+                    )
+                    # 归档成功后移交清理回调，让调用方在发送 ZIP 后再清理临时目录。
+                    resources.push_async_callback(folder_resources.pop_all().aclose)
+                    return [FileData(file=saved_file)]
+            except Exception:  # noqa: BLE001 - 单个文件夹失败时仍处理同一消息的其他内容。
+                logger.exception("Failed to archive Feishu folder message_id={}", inbound_msg.message_id)
+            try:
+                result = await channel.send(
+                    to=inbound_msg.chat_id,
+                    message={"text": "读取飞书文件夹失败，请将文件夹压缩为 ZIP 后重新发送。"},
+                    opts={"reply_to": inbound_msg.message_id},
+                )
+                ensure_send_success(result, operation="send folder failure notice")
+            except Exception:  # noqa: BLE001 - 回复失败时仍处理同一消息的其他内容。
+                logger.exception("Failed to notify Feishu folder failure message_id={}", inbound_msg.message_id)
+            return []
+
         async def parse_post(content: PostContent) -> list[TextData | FileData]:
             """按原顺序输出富文本和内嵌图片，最后追加 files 中的附件。"""
             parsed_content: list[TextData | FileData] = []
@@ -219,9 +248,10 @@ async def parse_message(
 
             post_files = post.get("files") or []
             for file_item in post_files:
-                if file_item.get("is_folder"):
-                    continue
                 file_key = file_item.get("file_key")
+                if file_item.get("is_folder") is True:
+                    parsed_content.extend(await save_folder(file_key, file_item.get("file_name")))
+                    continue
                 if not file_key:
                     continue
                 saved_file = await save_resource(file_key, "file", file_item.get("file_name"))
@@ -245,6 +275,8 @@ async def parse_message(
         if isinstance(content, (FileContent, MediaContent)):
             resource_type = "video" if isinstance(content, MediaContent) else "file"
             return [FileData(file=await save_resource(content.file_key, resource_type, content.file_name))]
+        if isinstance(content, FolderContent):
+            return await save_folder(content.file_key, content.file_name)
         if isinstance(content, PostContent):
             return await parse_post(content)
         raise unsupported_message()
