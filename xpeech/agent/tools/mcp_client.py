@@ -1234,7 +1234,7 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
     def unloaded_services():
         for name, registration in registrations.items():
             status = registration.get_status()
-            if status["status"] in {"ready", "connected"} and not registration.defer_loading:
+            if status["status"] in {"ready", "connected", "idle"} and not registration.defer_loading:
                 continue
             purpose = registration.config.description
             if registration.defer_loading:
@@ -1245,9 +1245,11 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
     async def query_unloaded_mcp_servers() -> str:
         """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回模型可见的服务名、用途、状态和是否延迟加载。
 
-        根据服务描述判断当前任务是否需要等待相关 MCP。已加载的普通服务会省略，查询不探测远端可用性。
-        connecting 表示正在连接或发现工具，connected 表示已连接但尚未重新发现工具，
-        ready 表示已就绪，idle 表示空闲回收，unavailable 表示上次连接或发现失败，disconnected 表示未连接。
+        已加载的普通服务会省略，查询不探测远端可用性。
+        idle 表示连接因空闲已回收，无需等待。已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
+        connecting 表示正在连接或发现工具，请根据服务用途判断是否需要等待。
+        connected 表示已连接但尚未重新发现工具，ready 表示已就绪。
+        unavailable 表示上次连接或发现失败，disconnected 表示未连接。
         """
         lines = []
         for name, purpose, status, defer in unloaded_services():

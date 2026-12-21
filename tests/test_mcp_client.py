@@ -956,7 +956,8 @@ async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_di
 
 
 @pytest.mark.asyncio
-async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatch):
+@pytest.mark.parametrize("defer_loading", [False, True])
+async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatch, defer_loading):
     started, release = asyncio.Event(), asyncio.Event()
     attempts = 0
 
@@ -981,7 +982,8 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
 
     async def acquire():
         return await mcp_client.get_session_mcp_registration_from_config(
-            "alice", "demo", MCPServerSettings(url="https://demo.test/mcp", user_scoped=True),
+            "alice", "demo",
+            MCPServerSettings(url="https://demo.test/mcp", user_scoped=True, defer_loading=defer_loading),
             tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"),
         )
 
@@ -1006,14 +1008,22 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
         await expire()
         assert registration._session is None
         assert scope not in mcp_client.MCP_CONNECTIONS
-        assert "状态 idle | 延迟加载 否" in await unloaded()
+        assert registration.get_status()["status"] == "idle"
+        if defer_loading:
+            assert "状态 idle | 延迟加载 是" in await unloaded()
+            assert "无需等待" in unloaded.__doc__ and "调用时自动重连" in unloaded.__doc__
+        else:
+            assert await unloaded() == "当前没有未加载的 MCP 服务。"
         assert attempts == 1
         current, first, second = await asyncio.gather(acquire(), binding.func(args), binding.func(args))
         assert current is registration
         assert first == second == "ok"
         assert attempts == 2
         assert registration.get_status()["status"] == "connected"
-        assert await unloaded() == "当前没有未加载的 MCP 服务。"
+        if defer_loading:
+            assert "状态 connected | 延迟加载 是" in await unloaded()
+        else:
+            assert await unloaded() == "当前没有未加载的 MCP 服务。"
         await current.start_tool_discovery()
         assert current.get_status()["status"] == "ready"
         await expire()
