@@ -8,6 +8,7 @@ import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -18,6 +19,63 @@ from xpeech.agent.tools import mcp_client
 from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
 
 pytestmark = pytest.mark.usefixtures("sandbox_test_user")
+
+
+@pytest.mark.parametrize("name", ["", "a" * 33, "crm.ops", "客户服务", "crm ops", "crm\n", "--__-", "-", "_"])
+def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_path, name):
+    with pytest.raises(ValueError, match="MCP server name"):
+        ToolConfig.model_validate({"mcpServers": {name: {"url": "https://example.test/mcp"}}})
+    with pytest.raises(ValueError, match="MCP server name"):
+        mcp_client.create_mcp_registration(
+            server_name=name, url="https://example.test/mcp", workspace=tmp_path,
+            skills_loader=SkillsLoader(tmp_path, channel="web_client"),
+        )
+
+
+def test_mcp_server_names_must_be_unique_after_normalization():
+    with pytest.raises(ValueError, match="both normalize to 'crm-ops'"):
+        ToolConfig.model_validate({"mcpServers": {"crm-ops": {}, "_crm_ops--": {}}})
+
+
+def test_mcp_public_tool_names_preserve_valid_names_and_hash_rewritten_names():
+    tool_name = mcp_client._mcp_tool_name
+    server = "automotive-intelligence-research"
+    assert tool_name(server, "x" * 25) == f"mcp__{server}__" + "x" * 25
+    assert tool_name("crm", "x" * 54) == "mcp__crm__" + "x" * 54
+    assert tool_name("sales", "ops_list") == "mcp__sales__ops_list"
+    assert tool_name("sales", "ops__list") == "mcp__sales__ops__list"
+    assert tool_name("_-crm_ops--_", "_find") == "mcp__crm-ops___find"
+    assert tool_name("crm__ops", "get_id") == "mcp__crm--ops__get_id"
+    assert tool_name("sales_", "ops.list") == tool_name("sales", "ops.list")
+    assert tool_name(f"__{server}-", "ping") == f"mcp__{server}__ping"
+    assert tool_name("sales", "ops.list") == "mcp__sales__ops_list_99c371e396cc"
+    assert tool_name("crm", "导出客户") == "mcp__crm_______bbc1bc8b1569"
+    assert tool_name("a", "🔎find") == "mcp__a____find_8fad8ab6647b"
+
+    tool = "find_records_by_manufacturer_and_model_year"
+    assert tool_name(server, tool) == f"mcp__{server}__find_records_9531065e2ee4"
+    assert len(tool_name(server, tool)) == 64
+    assert tool_name(server, tool) != tool_name(server, tool + "_v2")
+
+
+def test_mcp_tool_name_preserves_underscores_at_hash_boundary():
+    server = "automotive-intelligence-research"
+    tool = "x" * 11 + "_" + "y" * 20
+    name = mcp_client._mcp_tool_name(server, tool)
+    assert len(name) == 64
+    assert name.startswith(f"mcp__{server}__" + "x" * 11 + "__")
+
+
+@pytest.mark.asyncio
+async def test_mcp_rejects_duplicate_public_tool_names(tmp_path):
+    registration = mcp_client.create_mcp_registration(
+        server_name="sales", url="https://example.test/mcp", workspace=tmp_path,
+        skills_loader=SkillsLoader(tmp_path, channel="web_client"),
+    )
+    tools = [{"name": "ops.list"}, {"name": "ops_list_99c371e396cc"}]
+    registration._session = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=tools)))
+    with pytest.raises(ValueError, match="Duplicate MCP tool name: mcp__sales__ops_list_99c371e396cc"):
+        await registration._discover_tool_bindings()
 
 
 @pytest.fixture
@@ -1125,6 +1183,30 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
         assert first.config.workspace.is_dir()
         assert len({id(first), id(changed_config), id(scoped)}) == 3
         assert scoped.config.workspace == tmp_path
+    finally:
+        await mcp_client.close_all_mcp_connections()
+
+
+@pytest.mark.asyncio
+async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_path):
+    config = MCPServerSettings(url="https://example.test/mcp", enabled_tools=["ping"])
+    skills_loader = SkillsLoader(tmp_path, channel="web_client")
+    server_names = ("crm-api", "crm_ops", "_CRM")
+
+    try:
+        registrations = [
+            await mcp_client.get_session_mcp_registration_from_config(
+                "test-user", name, config, tmp_path, skills_loader=skills_loader,
+            )
+            for name in server_names
+        ]
+        assert tuple(registration.config.server_name for registration in registrations) == server_names
+        roots = {registration.config.workspace for registration in registrations}
+        assert len(roots) == len(server_names)
+        assert all(root.is_dir() for root in roots)
+
+        names = [mcp_client._mcp_tool_name(registration.config.server_name, "ping") for registration in registrations]
+        assert names == ["mcp__crm-api__ping", "mcp__crm-ops__ping", "mcp__CRM__ping"]
     finally:
         await mcp_client.close_all_mcp_connections()
 

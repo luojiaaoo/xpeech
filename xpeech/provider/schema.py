@@ -26,7 +26,7 @@ class RegisteredTool:
         if self.source != "mcp_tools":
             return None
 
-        parts = getattr(self.func, "__name__", "").split("__", 2)
+        parts = self.func.__name__.split("__", 2)
         if len(parts) == 3 and parts[0] == "mcp" and parts[1] and parts[2]:
             return parts[1]
         return None

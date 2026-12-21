@@ -113,6 +113,13 @@ class ShellConfig(BaseModel):
     sandbox_idle_timeout_seconds: float = Field(default=600.0, gt=0, allow_inf_nan=False)
 
 
+def normalize_mcp_server_name(name: str) -> str:
+    name = name.replace("_", "-").strip("-")
+    if not re.fullmatch(r"[A-Za-z0-9-]{1,32}", name):
+        raise ValueError("MCP server name must contain 1-32 ASCII letters, digits or '-' after normalization")
+    return name
+
+
 class ToolConfig(BaseModel):
     """Tool safety configuration settings."""
 
@@ -121,6 +128,17 @@ class ToolConfig(BaseModel):
     browser_preview: BrowserPreviewConfig = Field(default_factory=BrowserPreviewConfig)
     shell: ShellConfig = Field(default_factory=ShellConfig)
     mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict, validation_alias="mcpServers")
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def validate_mcp_server_names(cls, servers: dict[str, "MCPServerSettings"]) -> dict[str, "MCPServerSettings"]:
+        seen: dict[str, str] = {}
+        for name in servers:
+            normalized = normalize_mcp_server_name(name)
+            if normalized in seen:
+                raise ValueError(f"MCP server names {seen[normalized]!r} and {name!r} both normalize to {normalized!r}")
+            seen[normalized] = name
+        return servers
 
 
 class MCPServerSettings(BaseModel):
