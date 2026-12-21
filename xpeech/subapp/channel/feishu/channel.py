@@ -2,14 +2,26 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from lark_channel import FeishuChannel
+from lark_channel import FeishuChannel, MergeForwardContent
 from lark_channel.api.cardkit.v1.model.patch_card_element_request import PatchCardElementRequest
 from lark_channel.api.cardkit.v1.model.patch_card_element_request_body import PatchCardElementRequestBody
+from lark_channel.channel.normalize.merge_forward import MergeForwardExpander
 from lark_channel.core import AccessTokenType, BaseRequest, HttpMethod
 
 
 class XpeechFeishuChannel(FeishuChannel):
     """Keep card answers independent of messages waiting for those answers."""
+
+    async def fetch_merge_forward(self, message_id: str) -> MergeForwardContent:
+        """Fetch and expand all children of a merged-forward message."""
+        config = self.config.inbound
+        expander = MergeForwardExpander(
+            fetch_message=self.fetch_message,
+            resolve_names=self._identity_resolver.resolve_names,
+            max_depth=config.merge_forward_max_depth,
+            max_items=config.merge_forward_max_items,
+        )
+        return await expander.expand(message_id)
 
     async def list_message_folder(self, message_id: str, file_key: str) -> list[dict[str, Any]]:
         """List the immediate children of a folder attached to a chat message."""

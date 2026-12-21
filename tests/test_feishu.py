@@ -23,10 +23,13 @@ from lark_channel import (
     ImageContent,
     InboundMessage,
     MediaContent,
+    MergeForwardContent,
     PostContent,
+    ReplyRef,
     SendResult,
     TextContent,
 )
+from lark_channel.api.im.v1.model.get_message_response import GetMessageResponse
 from lark_channel.channel.safety.pipeline import SafetyPipeline
 from lark_channel.core import AccessTokenType, HttpMethod
 
@@ -47,7 +50,6 @@ from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
 from xpeech.subapp.channel.feishu.inbound import FeishuInbound
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType, FileData, Message, TextData
 from xpeech.utils.answer import ExecutionConfirmationContext
-
 
 CHOICE_QUESTION = {
     "question": "请选择？",
@@ -405,6 +407,159 @@ async def test_parse_text_message_allows_missing_email():
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wrap_card", [False, True])
+async def test_on_message_forwards_quoted_card_to_backend(monkeypatch, wrap_card):
+    channel = XpeechFeishuChannel(app_id="cli_test", app_secret="secret")
+    bridge = _bridge_with_channel(channel)
+    monkeypatch.setattr(channel._pipeline._deps, "resolve_names", AsyncMock(return_value={"ou_sender": "Alice"}))
+    monkeypatch.setattr(channel, "add_reaction", AsyncMock())
+    source = await channel._pipeline.normalize(
+        message_event={
+            "message_id": "om_message", "parent_id": "om_card", "root_id": "om_card",
+            "chat_id": "oc_chat", "chat_type": "p2p", "create_time": "123000",
+            "message_type": "text", "content": '{"text": "继续修改这份 PPT"}',
+        },
+        sender={"sender_id": {"open_id": "ou_sender"}, "sender_type": "user"},
+    )
+    assert source.reply is None
+    card = {
+        "schema": "2.0",
+        "body": {"elements": [{"tag": "markdown", "content": "已重做 PPT\n共 10 页。", "element_id": "main"}]},
+    }
+    payload = {"user_dsl": json.dumps(card), "elements": []} if wrap_card else card
+    get_message = AsyncMock(return_value={"code": 0, "data": {"items": [{
+        "message_id": "om_card", "chat_id": "oc_chat", "msg_type": "interactive",
+        "body": {"content": json.dumps(payload)},
+    }]}})
+    monkeypatch.setattr(channel.client.im.v1.message, "aget", get_message)
+    forwarded = []
+
+    async def events():
+        yield {"event": "user", "context": ""}
+
+    @asynccontextmanager
+    async def open_chat_stream(_auth, _sender, content, _metadata, _url, *, session_id, files):
+        forwarded.extend(json.loads(content))
+        yield httpx.Response(200, request=httpx.Request("POST", "http://backend.test/chat")), events()
+
+    monkeypatch.setattr(feishu_backend, "open_chat_stream", open_chat_stream)
+
+    await bridge._on_message(source)
+
+    request = get_message.await_args.args[0]
+    assert request.paths["message_id"] == "om_card"
+    assert ("card_msg_content_type", "user_card_content") in request.queries
+    assert forwarded == [
+        {"text": "引用的飞书消息\n> 已重做 PPT\n> 共 10 页。"},
+        {"text": "继续修改这份 PPT"},
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_children", [True, False])
+async def test_parse_quote_expands_merged_forward(has_children):
+    channel = XpeechFeishuChannel(app_id="cli_test", app_secret="secret", name_lookup=AsyncMock(return_value={}))
+    bridge = _bridge_with_channel(channel)
+    source = _inbound_message(TextContent(text="请总结这段聊天记录"))
+    source.reply = ReplyRef(message_id="om_forward")
+    items = [{
+        "message_id": "om_forward", "chat_id": "oc_chat", "msg_type": "merge_forward",
+        "body": {"content": "Merged and Forwarded Message"},
+    }]
+    if has_children:
+        items.extend([
+            {
+                "message_id": "om_image", "upper_message_id": "om_forward", "msg_type": "image",
+                "body": {"content": '{"image_key": "img_forward"}'}, "create_time": "2000",
+            },
+            {
+                "message_id": "om_text", "upper_message_id": "om_forward", "msg_type": "text",
+                "body": {"content": '{"text": "项目已完成"}'}, "create_time": "1000",
+            },
+        ])
+    channel.client.im.v1.message.aget = AsyncMock(return_value=GetMessageResponse({
+        "code": 0, "data": {"items": items},
+    }))
+    channel.download_resource_to_file = AsyncMock()
+
+    async with AsyncExitStack() as resources:
+        message = await bridge.inbound.parse_message(source, resources)
+
+    quote, current = message.content
+    assert current == TextData(text="请总结这段聊天记录")
+    if has_children:
+        assert quote.text.startswith("引用的飞书消息\n> <forwarded_messages>\n")
+        assert quote.text.index("项目已完成") < quote.text.index("img_forward")
+        assert json.loads(quote.text.splitlines()[-1].removeprefix("> ")) == [
+            {"message_id": "om_forward", "file_key": "img_forward", "type": "image"},
+        ]
+    else:
+        assert quote == TextData(text="引用的飞书消息无法读取。")
+    channel.download_resource_to_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_parse_quote_downloads_attachment_from_parent_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(feishu_inbound, "FEISHU_CACHE_DIR", tmp_path)
+    source = _inbound_message(TextContent(text="请解读这张图"))
+    source.reply = ReplyRef(message_id="om_image")
+    source.raw = {"parent_id": "om_image", "root_id": "om_older_message"}
+
+    async def download(file_key, *, resource_type, message_id, dest_dir, file_name):
+        assert (file_key, resource_type, message_id, file_name) == ("img_parent", "image", "om_image", None)
+        saved_file = dest_dir / "parent.png"
+        saved_file.write_bytes(b"original image")
+        return saved_file
+
+    bridge = _bridge_with_channel(SimpleNamespace(
+        fetch_quoted_context=AsyncMock(return_value=SimpleNamespace(
+            message_id="om_image", content_type="image",
+            raw={"chat_id": "oc_chat", "body": {"content": '{"image_key": "img_parent"}'}},
+        )),
+        download_resource_to_file=download,
+    ))
+
+    async with AsyncExitStack() as resources:
+        message = await bridge.inbound.parse_message(source, resources)
+        saved_file = message.content[1].file
+        assert saved_file.read_bytes() == b"original image"
+        assert message.content[2] == TextData(text="请解读这张图")
+
+    assert not saved_file.exists()
+    bridge.channel.fetch_quoted_context.assert_awaited_once_with("om_image")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, deleted", [("oc_other_chat", False), ("oc_chat", True)])
+async def test_parse_message_keeps_reply_if_quote_is_unavailable(chat_id, deleted):
+    channel = SimpleNamespace(fetch_quoted_context=AsyncMock(return_value=SimpleNamespace(
+        message_id="om_parent", content_type="text",
+        raw={"chat_id": chat_id, "deleted": deleted, "body": {"content": '{"text": "原消息"}'}},
+    )))
+    bridge = _bridge_with_channel(channel)
+    source = _inbound_message(TextContent(text="继续"))
+    source.reply = ReplyRef(message_id="om_parent")
+
+    async with AsyncExitStack() as resources:
+        message = await bridge.inbound.parse_message(source, resources)
+
+    assert message.content == [TextData(text="引用的飞书消息无法读取。"), TextData(text="继续")]
+
+
+@pytest.mark.asyncio
+async def test_parse_message_keeps_slash_command_when_replying():
+    bridge = _bridge_with_channel(SimpleNamespace(fetch_quoted_context=AsyncMock()))
+    source = _inbound_message(TextContent(text="/schedule"))
+    source.reply = ReplyRef(message_id="om_parent")
+
+    async with AsyncExitStack() as resources:
+        message = await bridge.inbound.parse_message(source, resources)
+
+    assert message.content == [TextData(text="/schedule")]
+    bridge.channel.fetch_quoted_context.assert_not_awaited()
+
+
 @pytest.mark.parametrize("cancelled", [False, True])
 @pytest.mark.asyncio
 async def test_on_message_keeps_request_cleanup_with_its_owner_and_does_not_block_sdk_scope(cancelled):
@@ -458,6 +613,108 @@ async def test_on_message_ignores_unsupported_message(monkeypatch: pytest.Monkey
     args = warning.call_args.args
     assert str(args[1]) == "Unsupported Feishu message: chat_type=group, content_type=TextContent, message_id=om_message"
     assert json.loads(args[2]) == inbound_message.raw
+
+
+@pytest.mark.asyncio
+async def test_merge_forward_event_submits_one_ordered_transcript():
+    channel = XpeechFeishuChannel(
+        app_id="cli_test",
+        app_secret="secret",
+        name_lookup=AsyncMock(return_value={"ou_a": "张三", "ou_b": "李四", "ou_sender": "Alice"}),
+    )
+    bridge = FeishuBridge("http://backend.test", "cli_test", "secret", channel=channel)
+    bridge.inbound.get_user_identity = AsyncMock(return_value=("E1001", "alice@example.com"))
+    bridge.consume = AsyncMock()
+    bridge._stop = AsyncMock()
+    channel.download_resource_to_file = AsyncMock()
+
+    def item(message_id, message_type, content, sender, time_ms, parent_id=None, mentions=None):
+        return {
+            "message_id": message_id,
+            "upper_message_id": parent_id,
+            "msg_type": message_type,
+            "sender": {"id": sender, "id_type": "open_id", "sender_type": "user"},
+            "create_time": str(time_ms),
+            "body": {"content": json.dumps(content, ensure_ascii=False)},
+            "mentions": mentions,
+        }
+
+    channel.client.im.v1.message.aget = get_message = AsyncMock(return_value=GetMessageResponse({
+        "code": 0,
+        "msg": "success",
+        "data": {"items": [
+            item("om_forward", "merge_forward", "Merged and Forwarded Message", "ou_sender", 123_000),
+            item("om_nested", "merge_forward", "Merged and Forwarded Message", "ou_b", 5_000, "om_forward"),
+            item("om_image", "image", {"image_key": "img_child"}, "ou_b", 4_000, "om_forward"),
+            item("om_second", "text", {"text": "@_user_1 好的"}, "ou_b", 2_000, "om_forward", [
+                {"key": "@_user_1", "id": "ou_a", "id_type": "open_id", "name": "张三"},
+            ]),
+            item("om_post", "post", {"content_v2": [[{"tag": "text", "text": "详细说明"}]]},
+                 "ou_b", 3_000, "om_forward"),
+            item("om_first", "text", {"text": "@_user_1 能看到吗？"}, "ou_a", 1_000, "om_forward", [
+                {"key": "@_user_1", "id": "ou_b", "id_type": "open_id", "name": "李四"},
+            ]),
+            item("om_nested_text", "text", {"text": "/stop"}, "ou_a", 1_000, "om_nested"),
+            item("om_nested_video", "media", {"file_key": "file_video", "file_name": "演示.mp4"},
+                 "ou_a", 2_000, "om_nested"),
+            item("om_sticker", "sticker", {"file_key": "file_sticker"}, "ou_b", 6_000, "om_forward"),
+        ]},
+    }))
+
+    await channel._handle_message_event(SimpleNamespace(event=SimpleNamespace(
+        message={
+            "message_id": "om_forward",
+            "chat_id": "oc_chat",
+            "chat_type": "p2p",
+            "create_time": "123000",
+            "message_type": "merge_forward",
+            "content": "Merged and Forwarded Message",
+        },
+        sender={"sender_id": {"open_id": "ou_sender"}, "sender_type": "user"},
+    )))
+
+    get_message.assert_awaited_once()
+    assert get_message.await_args.args[0].paths == {"message_id": "om_forward"}
+    bridge.inbound.get_user_identity.assert_awaited_once_with("ou_sender")
+    bridge.consume.assert_awaited_once()
+    [message], = bridge.consume.await_args.args
+    assert (message.message_id, message.chat_id, message.user_id, message.sender_name) == (
+        "om_forward", "oc_chat", "E1001", "Alice",
+    )
+    [part] = message.content
+    assert isinstance(part, TextData)
+    assert part.text.count("<forwarded_messages>") == 2
+    assert "张三:\n    @李四 能看到吗？" in part.text
+    assert "李四:\n    @张三 好的" in part.text
+    ordered = ["能看到吗？", "好的", "详细说明", "img_child", "/stop"]
+    assert [part.text.index(text) for text in ordered] == sorted(part.text.index(text) for text in ordered)
+    _, _, attachment_refs = part.text.partition("\n\n飞书合并转发附件引用\n")
+    assert json.loads(attachment_refs) == [
+        {"message_id": "om_forward", "file_key": "img_child", "type": "image"},
+        {"message_id": "om_forward", "file_key": "file_video", "type": "file", "file_name": "演示.mp4"},
+    ]
+    bridge._stop.assert_not_awaited()
+    channel.download_resource_to_file.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_empty_merge_forward_logs_and_skips_message(monkeypatch):
+    channel = SimpleNamespace(send=AsyncMock())
+    bridge = _bridge_with_channel(channel)
+    bridge.consume = AsyncMock()
+    log_error = MagicMock()
+    monkeypatch.setattr(feishu_inbound, "logger", SimpleNamespace(error=log_error))
+    inbound = _inbound_message(MergeForwardContent(error="empty_payload"), message_id="om_forward")
+
+    await bridge._on_message(inbound)
+
+    log_error.assert_called_once_with(
+        "Feishu merged forward has no readable child messages message_id={}, error={}",
+        "om_forward",
+        "empty_payload",
+    )
+    channel.send.assert_not_awaited()
+    bridge.consume.assert_not_awaited()
 
 
 @pytest.mark.asyncio
