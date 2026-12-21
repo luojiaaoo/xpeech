@@ -74,10 +74,6 @@ def ensure_markdown(content: str, max_chars: int | None = None) -> str:
     return content
 
 
-def close_markdown_fence(content: str) -> str:
-    return "".join(part for part, _ in _markdown_parts(content, close_unfinished=True))
-
-
 class OutputEventType(TypedDict):
     content: str | None | type(Ellipsis)
     text_size: NotRequired[str | dict[str, Any]]
@@ -271,4 +267,6 @@ class FeishuEventFormatter:
         """展开普通工具调用只显示输出。"""
         output = OUTPUT_EVENT_TYPES[ChatEventType.TOOL_CALL]
         text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        return close_markdown_fence(self._truncate(text, output.get("max_result_chars")))
+        return "".join(part for part, _ in _markdown_parts(
+            self._truncate(text, output.get("max_result_chars")), close_unfinished=True,
+        ))

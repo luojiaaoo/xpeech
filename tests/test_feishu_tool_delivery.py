@@ -405,11 +405,7 @@ async def test_background_receipts_are_distinct_from_success_in_tool_and_confirm
         assert all('color="blue"' in header for header in headers[:2])
         assert 'color="green"' in headers[2]
     else:
-        assert headers == [
-            "> 第 1 批 · 结果已收齐（1/1 已返回） · 1 项后台执行",
-            "> 第 2 批 · 结果已收齐（1/1 已返回） · 1 项后台执行",
-            "> 第 3 批 · 结果已收齐（1/1 已返回）",
-        ]
+        assert headers == ["> 完成工具调用"]
         summaries = [call.args[2]["text"]["content"] for call in channel.patch_card_element.await_args_list
                      if call.args[1] == "main"]
         assert summaries[-1].splitlines() == [
@@ -428,20 +424,12 @@ async def test_brief_mode_marks_only_the_background_call_when_results_arrive_out
     await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
         "tool_call_id": "b", "name": "shell", "background_task_id": "b" * 32, "success": True,
     }))
-    channel = bridge.channel
-    assert channel.patch_card_element.await_args.args[2]["header"]["title"]["content"] == (
-        "> 第 1 批 · 调用工具中（1/2 已返回） · 1 项后台执行"
-    )
     await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL_RESULT, {
         "tool_call_id": "a", "name": "shell", "success": True,
     }))
     assert brief.text.splitlines() == ['shell · {"command":"a"}', '【已转入后台执行】shell · {"command":"b"}']
-    assert channel.patch_card_element.await_args.args[2]["header"]["title"]["content"] == (
-        "> 第 1 批 · 结果已收齐（2/2 已返回） · 1 项后台执行"
-    )
-    update_count = channel.patch_card_element.await_count
     await brief.finish_tool_progress()
-    assert channel.patch_card_element.await_count == update_count
+    assert "已转入后台执行" in bridge.channel.patch_card_element.await_args.args[2]["header"]["title"]["content"]
 
 
 @pytest.mark.asyncio
@@ -730,10 +718,10 @@ async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_whe
 
 
 @pytest.mark.asyncio
-async def test_brief_mode_appends_all_assistant_replies_and_tool_calls_to_two_cards(monkeypatch):
+async def test_brief_mode_combines_only_tool_calls_between_assistant_replies(monkeypatch):
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
-    channel = bridge.channel
+    bridge.delivery.channel_send = AsyncMock()
     consumed = []
     long_content = "<svg>" + "图" * 3_000 + "</svg>"
 
@@ -742,9 +730,14 @@ async def test_brief_mode_appends_all_assistant_replies_and_tool_calls_to_two_ca
         yield "private thought"
         consumed.append("end")
 
-    async def assistant_text(*chunks):
-        for chunk in chunks:
-            yield chunk
+    async def assistant_text():
+        yield "Continuing"
+
+    async def send_reply(**kwargs):
+        assert kwargs["message_type"] == ChatEventType.ASSISTANT
+        bridge.channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=3)
+
+    bridge.delivery.channel_send.side_effect = send_reply
 
     async def events(*_args, **_kwargs):
         yield ChatEvent(event=ChatEventType.THINKING, context=thinking())
@@ -758,11 +751,6 @@ async def test_brief_mode_appends_all_assistant_replies_and_tool_calls_to_two_ca
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
             "tool_call_id": "one", "success": False, "result": "private result",
         })
-        assert channel.patch_card_element.await_args.args[2]["header"]["title"]["content"] == (
-            "> 第 1 批 · 结果已收齐（1/1 已返回） · 1 项失败"
-        )
-        yield ChatEvent(event=ChatEventType.ASSISTANT, context=assistant_text("Continuing", "\n```xml\n<a/>"))
-        channel.finish_streaming_card.assert_not_awaited()
         yield tool_event(ChatEventType.TOOL_CALL, [
             {
                 "tool_call_id": "write", "name": "write_file",
@@ -774,61 +762,46 @@ async def test_brief_mode_appends_all_assistant_replies_and_tool_calls_to_two_ca
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"tool_call_id": "write", "success": True, "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"tool_call_id": "two", "success": True, "result": ""})
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {"tool_call_id": "three", "success": False, "result": ""})
-        yield ChatEvent(event=ChatEventType.ASSISTANT, context=assistant_text(""))
+        bridge.channel.finish_streaming_card.assert_not_awaited()
+        yield ChatEvent(event=ChatEventType.ASSISTANT, context=assistant_text())
         yield tool_event(ChatEventType.TOOL_CALL, [
             {"tool_call_id": "next", "name": "echo", "arguments": {}},
         ])
         yield tool_event(ChatEventType.TOOL_CALL_RESULT, {
             "tool_call_id": "next", "success": True, "result": "",
         })
-        yield ChatEvent(event=ChatEventType.ASSISTANT, context=assistant_text("Finished <ok>"))
-        channel.finish_streaming_card.assert_not_awaited()
 
     first_entry = 'shell · {"command":"`echo` **text** [link](example) <&>"}'
     argument_prefix = '{"content":"<svg>'
     preview = argument_prefix + "图" * (159 - len(argument_prefix)) + "…"
     summary = f"{first_entry}\nwrite_file · {preview}\nread_file · {{}}\nanother…"
     monkeypatch.setattr(conversation_module, "iter_chat_events", events)
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     monkeypatch.setattr(tools, "BRIEF_TOOL_LIST_MAX_CHARS", len(summary))
     await bridge.consume([message()])
 
+    channel = bridge.channel
     assert channel.create_card_instance.await_count == 2
-    tool_card, reply_card = [call.args[0] for call in channel.create_card_instance.await_args_list]
-    [panel] = tool_card["body"]["elements"]
-    assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
-    assert panel["header"]["title"]["content"] == "> 第 1 批 · 调用工具中（0/1 已返回）"
-    assert panel["elements"] == [{
-        "tag": "div", "element_id": "main", "text": {"tag": "plain_text", "content": first_entry},
-    }]
-    [reply] = reply_card["body"]["elements"]
-    assert reply["tag"] == "markdown" and reply["element_id"] == "main"
-    assert channel.send_card_by_reference.await_count == 2
-    channel.send_card_by_reference.assert_any_await("chat", "card-1", reply_to="input")
-    updates = channel.update_card_element_content.await_args_list
-    assert [update.args for update in updates] == [
-        ("card-1", "main", "Continuing"),
-        ("card-1", "main", "Continuing\n```xml\n<a/>"),
-        ("card-1", "main", "Continuing\n```xml\n<a/>\n```\n\n---\n\nFinished &lt;ok&gt;"),
+    for call, text in zip(channel.create_card_instance.await_args_list, [first_entry, "echo · {}"], strict=True):
+        [panel] = call.args[0]["body"]["elements"]
+        assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
+        assert panel["header"]["title"]["content"] == "> 调用工具中..."
+        assert panel["elements"] == [{
+            "tag": "div", "element_id": "main", "text": {"tag": "plain_text", "content": text},
+        }]
+    channel.update_card_element_content.assert_not_awaited()
+    channel.patch_card_element.assert_any_await(
+        "card-0", "main", {"text": {"tag": "plain_text", "content": summary}}, sequence=1,
+    )
+    assert [
+        (call.args[0], call.args[2]["header"]["title"]["content"])
+        for call in channel.patch_card_element.await_args_list if call.args[1] == "panel"
+    ] == [
+        ("card-0", "> 完成工具调用"), ("card-1", "> 完成工具调用"),
     ]
-    assert [update.kwargs["sequence"] for update in updates] == [1, 2, 3]
-    patches = channel.patch_card_element.await_args_list
-    assert [patch.args[2]["text"]["content"] for patch in patches if patch.args[1] == "main"] == [summary]
-    assert [patch.args[2]["header"]["title"]["content"] for patch in patches if patch.args[1] == "panel"] == [
-        "> 第 1 批 · 结果已收齐（1/1 已返回） · 1 项失败",
-        "> 第 2 批 · 调用工具中（0/3 已返回）",
-        "> 第 2 批 · 调用工具中（1/3 已返回）",
-        "> 第 2 批 · 调用工具中（2/3 已返回）",
-        "> 第 2 批 · 结果已收齐（3/3 已返回） · 1 项失败",
-        "> 第 3 批 · 调用工具中（0/1 已返回）",
-        "> 第 3 批 · 结果已收齐（1/1 已返回）",
-    ]
-    assert {patch.args[0] for patch in patches} == {"card-0"}
-    assert [patch.kwargs["sequence"] for patch in patches] == list(range(1, len(patches) + 1))
     assert channel.finish_streaming_card.await_count == 2
-    channel.finish_streaming_card.assert_any_await("card-0", sequence=len(patches) + 1)
-    channel.finish_streaming_card.assert_any_await("card-1", sequence=4)
+    channel.finish_streaming_card.assert_awaited_with("card-1", sequence=2)
+    bridge.delivery.channel_send.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -849,10 +822,7 @@ async def test_brief_card_does_not_mark_truncated_call_complete_without_a_result
 
     channel = bridge.channel
     channel.create_card_instance.assert_awaited_once()
-    channel.patch_card_element.assert_any_await(
-        "card-0", "main", {"text": {"tag": "plain_text", "content": summary}}, sequence=2,
+    channel.patch_card_element.assert_awaited_once_with(
+        "card-0", "main", {"text": {"tag": "plain_text", "content": summary}}, sequence=1,
     )
-    assert channel.patch_card_element.await_args.args[2]["header"]["title"]["content"] == (
-        "> 第 2 批 · 本轮已结束（0/1 已返回）"
-    )
-    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=5)
+    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=2)
