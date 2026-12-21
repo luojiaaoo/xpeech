@@ -785,7 +785,11 @@ def echo(message: Message):
 
 设置 `defer_loading = true` 后，发现的工具先进入目录，模型通过 `activate_defer_mcp_tools` 按需查找。可以使用服务名列举工具，在服务名后加名称或关键词进行搜索，也可按完整注册名查找单个工具。每次最多激活 8 个命中，另列出最多 16 个备选。工具定义从下一次模型请求起可用。只要调用及其结果仍保留在当前上下文中，激活就会继续生效。
 
-`query_unloaded_mcp_servers` 即时列出尚未就绪或启用了延迟加载的服务，包含模型可见服务名、用途和状态（`connecting`、`ready`、`unavailable`、`disconnected`）。连接失败后，下次对话会在后台重试。对于延迟服务，用途优先取服务端的初始化说明，其次取服务端描述和本地配置的 `description`。只有通过当前通道、组织和 profile 过滤条件的服务才会连接并出现在工具目录中。
+`query_unloaded_mcp_servers` 即时列出未加载或启用了延迟加载的服务，包含模型可见服务名、用途和状态。查询只读取本地状态，不等待连接或探测远端。
+普通服务完成工具发现（`ready`）或通过已注册工具重连成功但尚未重新发现工具（`connected`）后，从结果中省略。延迟加载的服务始终列出。
+其他状态包括正在连接或发现工具（`connecting`）、空闲回收（`idle`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。
+
+连接失败后，下次对话会在后台重试。对于延迟服务，用途优先取服务端的初始化说明，其次取服务端描述和本地配置的 `description`。只有通过当前通道、组织和 profile 过滤条件的服务才会连接并出现在工具目录中。
 
 stdio Server 示例：
 
@@ -865,7 +869,8 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
 各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
-MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
+MCP 工具调用后续期 20 分钟。空闲超时后自动关闭连接，正在连接、发现工具或执行调用时推迟回收。
+空闲回收后，当前对话已注册的工具可在下一次调用时重新连接。显式关闭用户连接或关闭服务后，旧工具不能重新建立连接。失败的工具调用不会自动重放。
 
 模型可见的工具名称采用 `mcp__<server>__<tool>` 格式，例如 `mcp__filesystem__read_file`。服务字段最多 25 字符，完整名称最多 64 字符。需要规范化或截短时，以原始名称计算哈希后缀。
 `enabled_tools` 和 `execution_request_tools` 均只匹配 MCP 原始工具名，支持 `*`、`?`、`[abc]`，区分大小写。

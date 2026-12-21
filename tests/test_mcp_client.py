@@ -876,7 +876,6 @@ async def test_collect_mcp_tool_skips_unavailable_server(tmp_path, monkeypatch: 
 @pytest.mark.parametrize("transport", ["stdio", "sse", "streamable-http"])
 async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_dirs, monkeypatch: pytest.MonkeyPatch, user_scoped, transport):
     await mcp_client.close_all_mcp_connections()
-    monkeypatch.setattr(mcp_client, "MCP_CONNECTION_TTL_SECONDS", 0.06)
     mock_builtin_skill_dirs([])
 
     class FakeSession:
@@ -932,13 +931,98 @@ async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_di
     await isolated._get_tool_bindings()
     model = binding.func.__annotations__["args"]
 
-    await asyncio.sleep(0.04)
+    previous_handle = mcp_client._SESSION_EXPIRY_HANDLES[first.connection_scope]
     assert await binding.func(model(text="ok")) == "ok"
-    await asyncio.sleep(0.04)
+    assert previous_handle.cancelled()
+    await mcp_client._expire_session(first.connection_scope, previous_handle)
+
+    if isolated_by_user:
+        isolated_handle = mcp_client._SESSION_EXPIRY_HANDLES[isolated.connection_scope]
+        isolated_handle.cancel()
+        await mcp_client._expire_session(isolated.connection_scope, isolated_handle)
+
     assert set(mcp_client.MCP_CONNECTIONS) == {first.connection_scope}
-    await asyncio.sleep(0.03)
+    current_handle = mcp_client._SESSION_EXPIRY_HANDLES[first.connection_scope]
+    current_handle.cancel()
+    await mcp_client._expire_session(first.connection_scope, current_handle)
     assert mcp_client.MCP_CONNECTIONS == {}
+    assert first.get_status()["status"] == "idle"
+    assert await binding.func(model(text="after idle")) == "after idle"
+    assert first.get_status()["status"] == "connected"
+    assert first.connection_scope in mcp_client.MCP_CONNECTIONS
+    assert first.connection_scope in mcp_client._SESSION_EXPIRY_HANDLES
     await mcp_client.close_all_mcp_connections()
+    assert await binding.func(model(text="after shutdown")) == "(MCP server is temporarily unavailable)"
+
+
+@pytest.mark.asyncio
+async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+    attempts = 0
+
+    class Session:
+        async def list_tools(self):
+            return SimpleNamespace(tools=[{"name": "echo"}])
+
+        async def call_tool(self, name, arguments):
+            started.set()
+            await release.wait()
+            return {"content": [{"type": "text", "text": "ok"}]}
+
+    async def run_connection(registration, ready, close_event):
+        nonlocal attempts
+        attempts += 1
+        registration._session = Session()
+        ready.set_result(None)
+        await close_event.wait()
+        registration._session = None
+
+    monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
+
+    async def acquire():
+        return await mcp_client.get_session_mcp_registration_from_config(
+            "alice", "demo", MCPServerSettings(url="https://demo.test/mcp", user_scoped=True),
+            tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"),
+        )
+
+    registration = await acquire()
+    scope = registration.connection_scope
+    unloaded = mcp_client.build_unloaded_mcp_servers_tool(registrations={"demo": registration})
+
+    async def expire():
+        handle = mcp_client._SESSION_EXPIRY_HANDLES[scope]
+        handle.cancel()
+        await mcp_client._expire_session(scope, handle)
+
+    try:
+        [binding] = await registration.start_tool_discovery()
+        args = binding.func.__annotations__["args"]()
+        call = asyncio.create_task(binding.func(args))
+        await asyncio.wait_for(started.wait(), 1)
+        await expire()
+        release.set()
+        assert await call == "ok"
+        assert registration.get_status()["status"] == "ready"
+        await expire()
+        assert registration._session is None
+        assert scope not in mcp_client.MCP_CONNECTIONS
+        assert "状态 idle | 延迟加载 否" in await unloaded()
+        assert attempts == 1
+        current, first, second = await asyncio.gather(acquire(), binding.func(args), binding.func(args))
+        assert current is registration
+        assert first == second == "ok"
+        assert attempts == 2
+        assert registration.get_status()["status"] == "connected"
+        assert await unloaded() == "当前没有未加载的 MCP 服务。"
+        await current.start_tool_discovery()
+        assert current.get_status()["status"] == "ready"
+        await expire()
+        await mcp_client.close_session_mcp_connections("alice")
+        assert await binding.func(args) == "(MCP server is temporarily unavailable)"
+        assert attempts == 2
+    finally:
+        release.set()
+        await mcp_client.close_all_mcp_connections()
 
 
 @pytest.mark.asyncio

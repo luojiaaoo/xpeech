@@ -398,6 +398,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
         )
         await wait_for_discovery()
         activate = provider.default_tools["activate_defer_mcp_tools"].func
+        status_tool = provider.default_tools["query_unloaded_mcp_servers"].func
         first = await activate(ActivateDeferMCPToolsArgs(query="archive"))
         response = await provider.chat(messages=search_messages(first))
         assert "temporarily unavailable" in (await execute("mcp__crm__archive", response)).value
@@ -408,10 +409,12 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
         response = await provider.chat(messages=search_messages(result))
         failed = await execute("mcp__crm__report", response)
         assert "temporarily unavailable" in failed.value
+        assert "状态 unavailable | 延迟加载 是" in await status_tool()
         assert attempts == 2
 
         retried = await execute("mcp__crm__report", response)
         assert retried.succeeded and retried.value == "ok"
+        assert "状态 connected | 延迟加载 是" in await status_tool()
         assert attempts == 3
         list_tools.assert_awaited_once()
     finally:
