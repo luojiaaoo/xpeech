@@ -119,16 +119,15 @@ class FeishuConversation:
                     formatted = self.formatter._format_chat_event(event)
                     if formatted:
                         message, iter_content = formatted
-                        if event.event == ChatEventType.ASSISTANT:
-                            await progress.before_assistant_reply()
+                        is_reply = event.event == ChatEventType.ASSISTANT
+                        opts = {"reply_to": reply_to} if is_reply and reply_to is not None else None
+                        if is_reply and progress.mode == "brief" and iter_content is not None:
+                            await progress.append_brief_reply(chat_id, message, iter_content, opts)
+                            continue
                         await self.delivery.channel_send(
                             to=chat_id,
                             message=message,
-                            opts=(
-                                {"reply_to": reply_to}
-                                if event.event == ChatEventType.ASSISTANT and reply_to is not None
-                                else None
-                            ),
+                            opts=opts,
                             user_id=user_id,
                             sender_name=sender_name,
                             message_type=event.event,
