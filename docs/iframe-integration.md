@@ -181,7 +181,7 @@ const unsubscribe = assistant.onReply(({ session_id, turn_id, text }) => {
 
 `chatSync(text, { files?, timeoutMs? })` 使用当前 JWT、发送者名称和初始化时的元数据，在后台独立执行。
 它保持聊天窗口、草稿和待发送附件的状态，上传的附件由本次调用的 `files` 指定。有附件时可传空文本。
-后端为每次同步执行创建独立的非交互会话，无需用户回答追问，同步结果也不会加入界面的对话历史。
+Web 代理为每次同步执行生成独立的 UUIDv7 会话 ID，无需用户回答追问，同步结果也不会加入界面的对话历史。
 
 ```typescript
 type ChatSyncResult = Promise<{

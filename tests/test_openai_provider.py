@@ -5,16 +5,48 @@ from contextlib import aclosing
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from fastapi import HTTPException
+from openai import AsyncOpenAI
 from openai.types.chat.chat_completion_chunk import ChoiceDelta
 
+from xpeech.agent.server.context import derive_model_affinity_id, model_affinity_id_var
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, RegisteredTool, ToolCallChunk, ToolCallRequest
 from xpeech.utils.helper import token_counter
 
 pytestmark = pytest.mark.usefixtures("fake_vllm_tokenizer")
+
+
+@pytest.mark.asyncio
+async def test_affinity_header_is_scoped_to_each_model_call():
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, content=b"data: [DONE]\n\n")
+
+    first = derive_model_affinity_id("alice", "shared")
+    second = derive_model_affinity_id("bob", "shared")
+    assert first and second and first != second
+    async with AsyncOpenAI(
+        api_key="test", base_url="https://example.test/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+    ) as client:
+        provider = OpenAIProvider(client=client, default_model="test", parameters=LLMParameters())
+        for affinity_id in (first, second, first, None):
+            token = model_affinity_id_var.set(affinity_id)
+            try:
+                response = await provider.chat(messages=[{"role": "user", "content": "hello"}])
+                await response.flush()
+            finally:
+                model_affinity_id_var.reset(token)
+
+    assert [request.headers.get("model_affinity_id") for request in requests] == [first, second, first, None]
+    assert all(request.headers["authorization"] == "Bearer test" for request in requests)
+    assert all("x-session-id" not in request.headers for request in requests)
 
 
 @pytest.mark.asyncio

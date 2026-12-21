@@ -1,6 +1,7 @@
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import NAMESPACE_URL, uuid5
 
 import httpx
 import jwt
@@ -10,6 +11,7 @@ from fastapi.testclient import TestClient
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server import server
 from xpeech.agent.server.api import app
+from xpeech.agent.server.context import get_model_affinity_id, get_session_id
 from xpeech.agent.server.dependencies import settings
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import CHAT_GUARD
@@ -17,7 +19,6 @@ from xpeech.utils.channel_jwt import UserTokenParams, create_token
 
 UUID7_SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 BUSY_UUID7_SESSION_ID = "018f0000-0000-7000-8000-000000000002"
-GENERATED_SESSION_ID = "018f0000-0000-7000-8000-0000000000ff"
 
 
 def chat_headers(**extra):
@@ -37,6 +38,8 @@ class FakeRunner:
         self.messages = []
 
     async def run_not_interactive(self, message):
+        assert get_session_id() == message.session_id
+        assert get_model_affinity_id() == str(uuid5(NAMESPACE_URL, f"xpeech:{message.user_id}:{message.session_id}"))
         self.messages.append(message)
         return [
             {"event": "assistant", "context": "final answer"},
@@ -87,8 +90,7 @@ def test_chat_endpoints_share_client_for_backend_lifespan(monkeypatch, tmp_path)
     assert not hasattr(app.state, "openai_client")
 
 
-def test_chat_sync_returns_collected_events(fake_runner, monkeypatch, backend_openai_client):
-    monkeypatch.setattr("xpeech.agent.execute.generate_session_id", lambda: GENERATED_SESSION_ID)
+def test_chat_sync_returns_collected_events(fake_runner, backend_openai_client):
     response = TestClient(app).post(
         "/chat_sync",
         headers=chat_headers(**{"x-session-id": UUID7_SESSION_ID}),
@@ -112,8 +114,7 @@ def test_chat_sync_returns_collected_events(fake_runner, monkeypatch, backend_op
         "kwargs": {"openai_client": backend_openai_client, "not_interactive": True, "channel": "web_client"},
     }
     [message] = fake_runner.messages
-    # 会话 ID 由服务端生成，忽略请求头里的 x-session-id。
-    assert message.session_id == GENERATED_SESSION_ID
+    assert response.headers["x-session-id"] == message.session_id == UUID7_SESSION_ID
     assert message.sender_name == "Alice"
     assert message.channel == "web_client"
     assert message.session_metadata == {"trace": "t1"}
@@ -161,10 +162,7 @@ def test_channel_jwt_signed_with_another_channels_key_is_rejected(fake_runner):
     assert fake_runner.messages == []
 
 
-def test_chat_sync_initializes_non_interactive_tools_without_session_header(
-    fake_runner,
-    backend_openai_client,
-):
+def test_chat_sync_rejects_missing_session_before_creating_runner(fake_runner):
     headers = chat_headers()
     del headers["x-session-id"]
 
@@ -174,10 +172,8 @@ def test_chat_sync_initializes_non_interactive_tools_without_session_header(
         data={"content": '[{"text":"hello"}]'},
     )
 
-    assert response.status_code == 200
-    assert fake_runner.created["kwargs"] == {
-        "openai_client": backend_openai_client, "not_interactive": True, "channel": "web_client",
-    }
+    assert response.status_code == 422
+    assert not fake_runner.created
 
 
 def test_chat_sync_recognizes_json_output_keyword(monkeypatch, fake_runner):
@@ -244,7 +240,7 @@ async def test_chat_sync_ignores_the_session_chat_guard(fake_runner):
     finally:
         await CHAT_GUARD.release("user", BUSY_UUID7_SESSION_ID, inbox)
 
-    # chat_sync 不占用会话并发锁：同一会话正在 /chat 时也可并发执行。
+    # 独立的同步执行不受正在进行的流式会话影响。
     assert response.status_code == 200
     assert len(fake_runner.messages) == 1
 

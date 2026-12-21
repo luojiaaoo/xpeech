@@ -6,6 +6,7 @@ from typing import Any
 from fastapi import HTTPException, status
 from openai import AsyncOpenAI
 
+from ..agent.server.context import get_model_affinity_id
 from ..agent.tools.helper import as_tool
 from ..agent.tools.mcp_search import active_defer_mcp_tool_names
 from ..agent.tools.postprocess import PostProcessRequest
@@ -219,6 +220,9 @@ class OpenAIProvider:
             "reasoning_effort": parameters.reasoning_effort,
         }
         completion_kwargs = {key: value for key, value in completion_kwargs.items() if value is not None}
+
+        if model_affinity_id := get_model_affinity_id():
+            completion_kwargs["extra_headers"] = {"model_affinity_id": model_affinity_id}
 
         # 注入工具
         if tool_jsons:

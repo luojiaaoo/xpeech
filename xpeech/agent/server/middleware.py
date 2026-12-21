@@ -13,6 +13,8 @@ from ...utils.internal_jwt import decode_internal_access_token
 from ...utils.channel_jwt import ChannelJWTAuth
 from .auth import _authenticate_channel_token
 from .context import (
+    derive_model_affinity_id,
+    model_affinity_id_var,
     request_id_var,
     session_id_var,
     user_id_var,
@@ -50,10 +52,12 @@ class ContextASGIMiddleware:
         headers = Headers(scope=scope)
         user_id, channel = _request_identity(headers)
         session_id = headers.get("x-session-id")
+        model_affinity_id = derive_model_affinity_id(user_id, session_id)
         request_id = str(uuid4())
 
         user_id_token = user_id_var.set(user_id)
         session_id_token = session_id_var.set(session_id)
+        model_affinity_id_token = model_affinity_id_var.set(model_affinity_id)
         request_id_token = request_id_var.set(request_id)
 
         async def send_wrapper(message: Message):
@@ -74,5 +78,6 @@ class ContextASGIMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             request_id_var.reset(request_id_token)
+            model_affinity_id_var.reset(model_affinity_id_token)
             session_id_var.reset(session_id_token)
             user_id_var.reset(user_id_token)

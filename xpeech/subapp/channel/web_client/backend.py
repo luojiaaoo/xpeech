@@ -18,13 +18,12 @@ async def open_chat_sync(
     chat_url: str,
     *,
     files: Any = None,
+    session_id: str,
 ) -> httpx.Response:
-    """Call the non-interactive /chat_sync and wait for the full JSON event list.
-
-    No ``x-session-id`` is sent: the backend generates a fresh session per run.
-    """
+    """Call /chat_sync in a separate session and wait for the full JSON event list."""
     headers = _backend_headers(auth, sender_name)
     headers.update({
+        "x-session-id": session_id,
         "Accept": "application/json",
         "Cache-Control": "no-store",
     })

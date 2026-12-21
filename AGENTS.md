@@ -182,6 +182,14 @@ timeout = 10.0
 聊天通过 OpenAI 原生 `AsyncOpenAI` SDK 调用 `llm.api_base`，`llm.default_model` 直接填写上游服务接受的模型名，
 不添加提供商前缀。SDK 负责 Bearer 认证，不再手工重复注入 Authorization 请求头。
 
+Xpeech 向模型网关发送 `model_affinity_id` 请求头，值为从 `user_id` 和 `session_id` 派生的稳定 UUIDv5。
+同一会话的多轮对话、工具调用后的续答、记忆整理和上下文压缩共用该值。不同用户即使使用相同的
+飞书默认会话 ID，也会得到不同的值。
+使用 New API 时，开启渠道亲和性，将 [示例规则](examples/new-api-channel-affinity.json) 追加到已有规则列表。
+该规则优先读取 `model_affinity_id`，缺失时依次尝试 ZCode 的 `X-Session-Id` 和请求体的
+`prompt_cache_key`，按模型和分组优先复用渠道 1 小时。
+如果上游按账号隔离缓存，建议每个账号单独建渠道，避免同一渠道内轮换不同账号的密钥。
+
 所有上下文 token 计数都由独立的 vLLM render 服务完成，包括系统提示词、历史消息、工具 schema、图片和视频。
 后端将完整 OpenAI 聊天请求发送到 `POST /tokenize`，由 vLLM 使用与实际模型一致的聊天模板和多模态预处理返回
 `count`；没有本地 tokenizer、字符估算或视频时长折算，也没有服务不可用时的估算降级。
@@ -567,6 +575,9 @@ docker compose up -d --build --force-recreate backend
 省略、空值或其他格式均返回 HTTP 422。
 Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥接使用其 channel 内定义的固定
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
+直接调用后端 `/chat_sync` 时，每次请生成新的 UUIDv7 作为 `x-session-id`。
+同步执行从空历史开始，复用已有 ID 会覆盖同一通道、同一用户的对应会话历史。
+Web 代理和飞书定时任务会在每次同步执行前自动生成新 ID。
 飞书通道的流式聊天和 `/chat_sync` 均向模型提供后台任务工具
 `feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
 对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
@@ -1143,7 +1154,7 @@ backend 先通过 `LockedFile` 创建含 `running` 状态和截止时间的文�
 后台只保存可重复读取的文本、消息列表或错误。已转入后台的任务返回任何 `PostProcessRequest` 都会记为失败。
 发送文件和问卷工具只在前台执行，由 `AgentLoop` 分发事件，`wait_tool` 不触发这些操作。
 运行中的任务依赖原 backend 进程，重启后不会恢复执行。
-`/chat_sync` 每次生成新的 `session_id`，模型应在返回前读取所需结果。
+调用方每次请求 `/chat_sync` 时应生成新的 `session_id`，模型应在返回前读取所需结果。
 
 注册时通过 `register_tool(provider, tool, background=True)` 启用后台等待，默认关闭。
 注册前检查原工具的返回类型注解。如果声明返回 `PostProcessRequest` 或其子类（含联合类型中的分支），

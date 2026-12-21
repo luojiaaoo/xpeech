@@ -31,7 +31,7 @@ from .....exceptions import PathProtectionError
 from .....utils.answer import InteractionType
 from .....utils.channel_jwt import UserJWTAuth
 from .....utils.command_template import CommandTemplateError
-from .....utils.ids import validate_session_id
+from .....utils.ids import generate_session_id, validate_session_id
 from .....utils.internal_jwt import create_internal_access_token
 from ...helper import (
     BackendAuthParams,
@@ -225,12 +225,14 @@ def create_proxy_router(
                     ),
                 )
             )
+        # 同步执行使用独立会话，避免覆盖当前页面的对话历史。
         upstream = await open_chat_sync(
             backend_auth,
             sender_name,
             content,
             json.dumps(metadata, ensure_ascii=False),
             str(URL(backend_url) / "chat_sync"),
+            session_id=generate_session_id(),
             files=upload_data,
         )
         return Response(

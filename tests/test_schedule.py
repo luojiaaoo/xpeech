@@ -33,6 +33,7 @@ from xpeech.agent.tools.schedule.tool_args import (
 from xpeech.subapp.channel.feishu import app as service
 from xpeech.subapp.channel.feishu import schedule
 from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
+from xpeech.utils.ids import validate_session_id
 from xpeech.utils.internal_jwt import create_internal_access_token
 
 
@@ -279,7 +280,9 @@ async def test_sync_execution_identity_and_result(running):
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         schedule._runtime = schedule.FeishuScheduleRuntime("http://backend.test", client, running.channel)
         await execute()
-    assert len(requests) == 1
+        await execute()
+    assert len(requests) == 2
+    assert len({validate_session_id(request.headers["x-session-id"]) for request in requests}) == 2
     args = running.channel.send.await_args.kwargs
     assert args["to"] == "ou_alice"
     assert "final result" in str(args["message"])

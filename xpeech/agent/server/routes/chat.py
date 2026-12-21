@@ -131,6 +131,7 @@ async def chat_sync(
     request: Request,
     auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
     user_id: Annotated[str, Depends(authenticated_user_id)],
+    session_id: Annotated[str, Depends(session_id_header)],
     sender_name: Annotated[str, Depends(sender_name_header)],
     session_metadata: Annotated[dict[str, str], Depends(session_metadata)],
     content: Annotated[InputContent, Depends(content)],
@@ -139,7 +140,7 @@ async def chat_sync(
 ) -> list[dict[str, Any]]:
     """接收用户消息，阻塞运行 Agent，并一次性返回合并后的全部事件。
 
-    每次调用在服务端生成独立会话，不占用会话并发锁，可与 `/chat` 或其他同步调用并发。
+    调用方每次应传入新的 UUIDv7。同步调用从空历史开始，按传入的会话 ID 保存结果，不占用会话并发锁。
     """
     return await execute_chat(
         user_id,
@@ -147,6 +148,7 @@ async def chat_sync(
         content=content,
         sender_name=sender_name,
         channel=auth.channel,
+        session_id=session_id,
         session_metadata=session_metadata,
         files=files,
         json_output=json_output,

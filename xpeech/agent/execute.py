@@ -12,7 +12,7 @@ from uuid6 import uuid7
 
 from ..exceptions import PathProtectionError
 from ..utils.file_io import save_to_workspace
-from ..utils.ids import generate_session_id, validate_session_id
+from ..utils.ids import validate_session_id
 from .runner import AgentRunner
 from .server.chat_streams import CHAT_STREAMS
 from .server.schema import CommandReply, InboundMessage, InputContent
@@ -149,11 +149,12 @@ async def execute_chat(
     content: InputContent,
     sender_name: str,
     channel: str,
+    session_id: str,
     session_metadata: dict[str, str] | None = None,
     files: list[UploadFile] | None = None,
     json_output: bool = False,
 ) -> list[dict[str, Any]]:
-    """Run a non-interactive Agent call in a freshly generated session and return all events."""
+    """Run a non-interactive Agent call in the caller's session and return all events."""
     with _workspace_http_errors():
         runner = await AgentRunner.create(
             user_id, openai_client=openai_client, not_interactive=True, channel=channel,
@@ -163,7 +164,7 @@ async def execute_chat(
             content=content,
             sender_name=sender_name,
             channel=channel,
-            session_id=generate_session_id(),
+            session_id=session_id,
             workspace=runner.workspace,
             session_metadata=session_metadata,
             files=files,

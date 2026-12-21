@@ -20,6 +20,7 @@ from sqlalchemy.engine import Engine
 from ....agent.tools.schedule.schema import ScheduledTask
 from ....agent.tools.schedule.tool_args import parse_schedule_cron
 from ....utils.channel_jwt import UserTokenParams, create_token
+from ....utils.ids import generate_session_id
 from .cards import build_feishu_background_task_card
 from .channel import XpeechFeishuChannel
 from .delivery import ensure_send_success
@@ -265,6 +266,7 @@ async def run_feishu_background_task(
                 f"{runtime.backend_url}/chat_sync",
                 headers={
                     "Authorization": f"Bearer {create_token(UserTokenParams('feishu', user_id=user_id))}",
+                    "x-session-id": generate_session_id(),
                     "x-sender-name": quote(sender_name, safe=""),
                 },
                 data={

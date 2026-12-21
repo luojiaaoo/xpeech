@@ -7,6 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from xpeech.utils.ids import validate_session_id
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
@@ -68,4 +69,4 @@ def test_web_client_forwards_chat_metadata_without_channel_injection(
         "channel": "spoofed",
         "source": "browser",
     }
-    assert "session_id" not in opener.await_args.kwargs
+    assert validate_session_id(opener.await_args.kwargs["session_id"]) != "018f0000-0000-7000-8000-000000000001"

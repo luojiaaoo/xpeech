@@ -107,6 +107,7 @@ Xpeech Deck 是自托管平台，需要与 Docker 和所有受管 Xpeech 实例�
 
 - [详细配置、部署与开发文档](AGENTS.md)
 - [后端接入说明](docs/backend-integration.md)：聊天、SSE、追问和文件接口
+- [New API 渠道亲和性配置示例](examples/new-api-channel-affinity.json)
 - [iframe 嵌入接入](docs/iframe-integration.md)
 - [Web 客户端说明](xpeech/subapp/channel/web_client/README.md)
 

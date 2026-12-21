@@ -1,7 +1,7 @@
 """Request context is initialized and restored by the ASGI middleware."""
 
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import pytest
 from starlette.datastructures import Headers
@@ -14,7 +14,7 @@ from xpeech.utils.internal_jwt import create_internal_access_token
 
 def current_context():
     return (
-        context.get_user_id(), context.get_session_id(), context.get_request_id(),
+        context.get_user_id(), context.get_session_id(), context.get_request_id(), context.get_model_affinity_id(),
     )
 
 
@@ -43,6 +43,10 @@ async def test_request_context_is_available_and_restored(credential, raise_error
         observed.append(current_context())
         assert context.get_user_id() == expected_user
         assert context.get_session_id() == session_id
+        if expected_user and session_id:
+            assert context.get_model_affinity_id() == str(uuid5(NAMESPACE_URL, f"xpeech:{expected_user}:{session_id}"))
+        else:
+            assert context.get_model_affinity_id() is None
         assert UUID(context.get_request_id()).version == 4
         if raise_error:
             raise RuntimeError("downstream failed")
