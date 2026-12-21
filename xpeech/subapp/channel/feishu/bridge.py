@@ -5,6 +5,7 @@ import json
 from lark_channel import DedupConfig, Events, InboundMessage, OutboundConfig, PolicyConfig, RetryConfig, SafetyConfig
 from loguru import logger
 
+from ....utils.helper import stack_ensure_aclosing
 from ..helper import BackendUserParams, stop_chat
 from ..schema import ChatEvent, ChatEventType, Message
 from .channel import XpeechFeishuChannel, is_stop_command
@@ -73,20 +74,23 @@ class FeishuBridge:
         self.channel.block_batch_scope(scope)
         messages: list[Message] = []
         try:
-            for source in inbound_message.batched_sources or [inbound_message]:
-                try:
-                    messages.append(await self.inbound.parse_message(source))
-                except UnsupportedFeishuMessageError as exc:
-                    logger.warning("{}; raw_json={}", exc, json.dumps(source.raw, ensure_ascii=False, default=str))
-                except Exception:
-                    logger.exception(
-                        "Failed to parse Feishu message message_id={}; raw_json={}",
-                        source.message_id,
-                        json.dumps(source.raw, ensure_ascii=False, default=str),
-                    )
-                    raise
-            if messages:
-                await self.consume(messages)
+            async with stack_ensure_aclosing() as resources:
+                for source in inbound_message.batched_sources or [inbound_message]:
+                    try:
+                        message = await self.inbound.parse_message(source, resources)
+                        if message.content:
+                            messages.append(message)
+                    except UnsupportedFeishuMessageError as exc:
+                        logger.warning("{}; raw_json={}", exc, json.dumps(source.raw, ensure_ascii=False, default=str))
+                    except Exception:
+                        logger.exception(
+                            "Failed to parse Feishu message message_id={}; raw_json={}",
+                            source.message_id,
+                            json.dumps(source.raw, ensure_ascii=False, default=str),
+                        )
+                        raise
+                if messages:
+                    await self.consume(messages)
         finally:
             for message in messages:
                 self.delivery.session_update_message_id.pop(message.user_id, None)

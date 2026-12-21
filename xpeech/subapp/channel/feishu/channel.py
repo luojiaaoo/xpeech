@@ -2,9 +2,10 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from lark_channel import FeishuChannel, InboundMessage, TextContent
+from lark_channel import FeishuChannel, InboundMessage, MergeForwardContent, TextContent
 from lark_channel.api.cardkit.v1.model.patch_card_element_request import PatchCardElementRequest
 from lark_channel.api.cardkit.v1.model.patch_card_element_request_body import PatchCardElementRequestBody
+from lark_channel.channel.normalize.merge_forward import MergeForwardExpander
 from lark_channel.channel.safety.chat_pipeline import ChatPipelineManager, FlushHandler
 from lark_channel.event.dispatcher_handler import EventDispatcherHandler
 
@@ -27,6 +28,17 @@ class _FeishuChatQueue(ChatPipelineManager):
 
 class XpeechFeishuChannel(FeishuChannel):
     """Dispatch card answers and stop commands while a message is running."""
+
+    async def fetch_merge_forward(self, message_id: str) -> MergeForwardContent:
+        """Fetch and expand all children of a merged-forward message."""
+        config = self.config.inbound
+        expander = MergeForwardExpander(
+            fetch_message=self.fetch_message,
+            resolve_names=self._identity_resolver.resolve_names,
+            max_depth=config.merge_forward_max_depth,
+            max_items=config.merge_forward_max_items,
+        )
+        return await expander.expand(message_id)
 
     def _build_dispatcher(self) -> EventDispatcherHandler:
         # SDK 1.4 creates the queue before building the dispatcher. Route stop

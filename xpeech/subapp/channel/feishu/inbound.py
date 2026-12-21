@@ -1,20 +1,29 @@
 from __future__ import annotations
 
+import json
 import re
+from contextlib import AsyncExitStack
+from dataclasses import replace
 from itertools import chain
 from pathlib import Path
 from typing import Any
 
+import anyio
 from async_lru import alru_cache
 from lark_channel import (
     FileContent,
     ImageContent,
     InboundMessage,
+    InteractiveContent,
     MediaContent,
+    MergeForwardContent,
     PostContent,
     TextContent,
+    flatten_content,
+    parse_message_content,
 )
 from lark_channel.api.contact.v3.model.get_user_request import GetUserRequest
+from lark_channel.channel.normalize.mentions import extract_mentions, resolve_mentions
 from loguru import logger
 
 from ..schema import FileData, Message, TextData
@@ -24,6 +33,43 @@ from .config import FEISHU_CACHE_DIR, FEISHU_USER_CACHE_TTL_SECONDS
 
 class UnsupportedFeishuMessageError(ValueError):
     """表示当前适配器不支持该飞书消息。"""
+
+
+def _normalize_forwarded_content(content: MergeForwardContent) -> MergeForwardContent:
+    items = []
+    for item in content.items:
+        child = item.content
+        if isinstance(child, MergeForwardContent):
+            child = _normalize_forwarded_content(child)
+        elif isinstance(child, TextContent):
+            # Feishu numbers @ placeholders independently in each child message.
+            mentions = extract_mentions(item.raw.get("mentions"))
+            child = replace(child, text=resolve_mentions(child.text, mentions))
+        elif isinstance(child, PostContent) and "content_v2" in child.post and "content" not in child.post:
+            # The SDK recognizes a top-level post document by its content key.
+            child = replace(child, post={**child.post, "content": child.post["content_v2"]})
+        items.append(replace(item, content=child))
+    return replace(content, items=items)
+
+
+def _render_forwarded_content(message_id: str, content: MergeForwardContent) -> str:
+    text, attachments = flatten_content(_normalize_forwarded_content(content))
+    attachment_refs = []
+    for attachment in attachments:
+        if attachment.type not in {"image", "file", "audio", "video"}:
+            continue
+        # IM resource downloads for merged forwards use the outer message ID.
+        ref = {
+            "message_id": message_id,
+            "file_key": attachment.file_key,
+            "type": "image" if attachment.type == "image" else "file",
+        }
+        if attachment.file_name:
+            ref["file_name"] = attachment.file_name
+        attachment_refs.append(ref)
+    if attachment_refs:
+        text += "\n\n飞书合并转发附件引用\n" + json.dumps(attachment_refs, ensure_ascii=False)
+    return text
 
 
 class FeishuInbound:
@@ -56,7 +102,93 @@ class FeishuInbound:
             )
         return employee_no, email
 
-    async def parse_message(self, inbound_msg: InboundMessage) -> Message:
+    async def parse_message(self, inbound_msg: InboundMessage, resources: AsyncExitStack) -> Message:
+        message = await self._parse_current_message(inbound_msg)
+        # The SDK omits reply when parent_id equals root_id, including direct replies in private chats.
+        parent_id = inbound_msg.reply.message_id if inbound_msg.reply else inbound_msg.raw.get("parent_id")
+        if not parent_id or parent_id == inbound_msg.message_id or not message.content:
+            return message
+        if (
+            len(message.content) == 1
+            and isinstance(message.content[0], TextData)
+            and message.content[0].text.lstrip().startswith("/")
+        ):
+            return message
+
+        quote = await self._parse_quote(parent_id, message.chat_id, resources)
+        message.content[:0] = quote
+        return message
+
+    async def _parse_quote(
+        self, parent_id: str, chat_id: str, resources: AsyncExitStack,
+    ) -> list[TextData | FileData]:
+        # The SDK requests user_card_content, which includes the full CardKit body.
+        unavailable = TextData(text="引用的飞书消息无法读取。")
+        try:
+            quote = await self.channel.fetch_quoted_context(parent_id)
+            if (
+                quote is None
+                or quote.message_id != parent_id
+                or quote.raw.get("chat_id") != chat_id
+                or quote.raw.get("deleted")
+            ):
+                logger.warning("Feishu quoted message unavailable message_id={}", parent_id)
+                return [unavailable]
+
+            content = parse_message_content(quote.content_type or "", (quote.raw.get("body") or {}).get("content"))
+            if isinstance(content, InteractiveContent):
+                # Some responses wrap the original card JSON in user_dsl.
+                card = content.card
+                if isinstance(card.get("user_dsl"), str):
+                    card = json.loads(card["user_dsl"])
+                card = card.get("card", card)
+                if "body" not in card:
+                    card = {**card, "body": {"elements": card.get("elements", [])}}
+                content.card = card
+            elif isinstance(content, PostContent) and "content_v2" in content.post:
+                content.post.setdefault("content", content.post["content_v2"])
+            if isinstance(content, MergeForwardContent):
+                forward = await self.channel.fetch_merge_forward(parent_id)
+                if not forward.items:
+                    return [unavailable]
+                quoted_text = _render_forwarded_content(parent_id, forward)
+                attachments = []
+            else:
+                quoted_text, attachments = flatten_content(content)
+                mentions = extract_mentions(quote.raw.get("mentions"))
+                quoted_text = resolve_mentions(quoted_text, mentions)
+        except Exception:  # noqa: BLE001 - A failed quote lookup should leave the reply usable.
+            logger.exception("Failed to read Feishu quoted message message_id={}", parent_id)
+            return [unavailable]
+
+        if isinstance(content, InteractiveContent) and quoted_text == "[interactive]":
+            quoted_text = quote.text
+        if not quoted_text.strip() and not attachments:
+            return [unavailable]
+
+        blockquote = "\n".join(f"> {line}" for line in quoted_text.splitlines())
+        parts: list[TextData | FileData] = [TextData(text=f"引用的飞书消息\n{blockquote}")]
+        for attachment in attachments:
+            if attachment.type not in {"image", "file", "video"}:
+                continue
+            try:
+                directory = await resources.enter_async_context(
+                    anyio.TemporaryDirectory(prefix="xpeech-feishu-quote-", dir=FEISHU_CACHE_DIR),
+                )
+                saved_file = await self.channel.download_resource_to_file(
+                    attachment.file_key,
+                    resource_type=attachment.type,
+                    message_id=parent_id,
+                    dest_dir=Path(directory),
+                    file_name=attachment.file_name,
+                )
+                parts.append(FileData(file=saved_file))
+            except Exception:  # noqa: BLE001 - Preserve the quoted text and any remaining attachments.
+                logger.exception("Failed to download Feishu quoted attachment message_id={}", parent_id)
+                parts.append(TextData(text="引用的飞书消息中有附件无法下载。"))
+        return parts
+
+    async def _parse_current_message(self, inbound_msg: InboundMessage) -> Message:
         timestamp = inbound_msg.create_time // 1000
 
         async def _save_resource(
@@ -91,6 +223,9 @@ class FeishuInbound:
                 "timestamp": timestamp,
                 "session_metadata": session_metadata,
             }
+
+            if isinstance(inbound_msg.content, MergeForwardContent):
+                return Message(**common_fields, content=self._parse_forward(inbound_msg, inbound_msg.content))
 
             if isinstance(inbound_msg.content, TextContent):
                 return Message(
@@ -192,3 +327,14 @@ class FeishuInbound:
             f"content_type={type(inbound_msg.content).__name__}, "
             f"message_id={inbound_msg.message_id}"
         )
+
+    def _parse_forward(self, inbound_msg: InboundMessage, content: MergeForwardContent) -> list[TextData]:
+        if not content.loading and content.items:
+            return [TextData(text=_render_forwarded_content(inbound_msg.message_id, content))]
+
+        logger.error(
+            "Feishu merged forward has no readable child messages message_id={}, error={}",
+            inbound_msg.message_id,
+            content.error,
+        )
+        return []
