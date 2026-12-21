@@ -35,6 +35,8 @@ class UnsupportedFeishuMessageError(ValueError):
 
 
 def _render_forwarded_content(message_id: str, content: MergeForwardContent) -> str:
+    """展开合并转发的正文，并附上供按需下载的附件引用。"""
+
     def normalize_forwarded_content(forward: MergeForwardContent) -> MergeForwardContent:
         items = []
         for item in forward.items:
@@ -92,6 +94,7 @@ async def parse_message(
         unavailable = TextData(text="引用的飞书消息无法读取。")
         try:
             quote = await channel.fetch_quoted_context(parent_id)
+            # 只把当前会话中仍可读取的原消息拼进回复。
             if (
                 quote is None
                 or quote.message_id != parent_id
@@ -118,6 +121,7 @@ async def parse_message(
                 if not forward.items:
                     return [unavailable]
                 quoted_text = _render_forwarded_content(parent_id, forward)
+                # 合并转发的附件引用已经写入正文，由读取方按需下载。
                 attachments = []
             else:
                 quoted_text, attachments = flatten_content(content)
@@ -172,6 +176,7 @@ async def parse_message(
             return await channel.download_resource_to_file(file_key, **kwargs)
 
         async def parse_post(content: PostContent) -> list[TextData | FileData]:
+            """按原顺序输出富文本和内嵌图片，最后追加 files 中的附件。"""
             parsed_content: list[TextData | FileData] = []
             text_buffer: list[str] = []
             post = content.post
@@ -272,6 +277,7 @@ async def parse_message(
     parent_id = inbound_msg.reply.message_id if inbound_msg.reply else inbound_msg.raw.get("parent_id")
     if not parent_id or parent_id == inbound_msg.message_id or not message.content:
         return message
+    # 保持斜杠命令为单条文本，供下游识别。
     if (
         len(message.content) == 1
         and isinstance(message.content[0], TextData)
@@ -279,5 +285,6 @@ async def parse_message(
     ):
         return message
 
+    # 给开头的空切片赋值，将引用内容原地插到回复正文之前。
     message.content[:0] = await parse_quote(parent_id)
     return message

@@ -25,6 +25,7 @@ class FeishuInbound:
 
     @alru_cache(maxsize=2048, ttl=FEISHU_USER_CACHE_TTL_SECONDS)
     async def get_user_identity(self, open_id: str) -> tuple[str, str | None]:
+        """以飞书工号作为 Xpeech 用户 ID，并返回可读取的邮箱。"""
         if not open_id:
             raise RuntimeError("Cannot resolve Feishu user identity without an open_id")
 
@@ -48,6 +49,7 @@ class FeishuInbound:
         return employee_no, email
 
     async def parse_message(self, inbound_msg: InboundMessage, resources: AsyncExitStack) -> Message:
+        """用共享的身份缓存解析消息，临时文件交给调用方清理。"""
         return await parse_message(
             inbound_msg,
             resources,
