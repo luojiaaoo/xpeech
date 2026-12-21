@@ -24,6 +24,7 @@ from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 import httpx
 from loguru import logger
@@ -61,6 +62,11 @@ MCP_AUTHORIZATION_TOKEN_TIMEOUT_SECONDS = 10
 MCPConnectionScope = tuple[str | None, Path]
 # None identifies shared connections; user-scoped connections also include their workspace.
 MCP_CONNECTIONS: dict[MCPConnectionScope, dict[tuple[Any, ...], MCPServerRegistration]] = {}
+# A running agent may still hold tool functions after the transport expires.
+# Keep them discoverable for reuse and explicit shutdown without retaining the agent.
+_IDLE_REGISTRATIONS: WeakValueDictionary[
+    tuple[MCPConnectionScope, tuple[Any, ...]], MCPServerRegistration
+] = WeakValueDictionary()
 
 _SESSION_EXPIRY_HANDLES: dict[MCPConnectionScope, asyncio.TimerHandle] = {}
 _MCP_CONNECTIONS_LOCK: asyncio.Lock | None = None
@@ -457,6 +463,7 @@ class MCPServerRegistration:
     )
     _last_error: str | None = dataclass_field(default=None, init=False, repr=False)
     _retired: bool = dataclass_field(default=False, init=False, repr=False)
+    _has_bound_tools: bool = dataclass_field(default=False, init=False, repr=False)
     _wrapped_command: list[str] | None = dataclass_field(default=None, init=False, repr=False)
     _active_calls: int = dataclass_field(default=0, init=False, repr=False)
     _drained: asyncio.Condition = dataclass_field(init=False, repr=False)
@@ -471,6 +478,12 @@ class MCPServerRegistration:
     @property
     def tools_ready(self) -> bool:
         return not self._retired and self._session is not None and self._bindings is not None
+
+    @property
+    def _idle(self) -> bool:
+        return self._has_bound_tools and _IDLE_REGISTRATIONS.get(
+            (self.connection_scope, _persistent_registration_key(self))
+        ) is self
 
     def retire(self) -> None:
         """Prevent stale agent references from reopening an evicted registration."""
@@ -504,12 +517,18 @@ class MCPServerRegistration:
         task = self._discovery_task
         if self._retired:
             status = "disconnected"
-        elif task is not None and not task.done():
+        elif (task is not None and not task.done()) or (
+            self._session is None and self._close_event is not None and not self._close_event.is_set()
+        ):
             status = "connecting"
         elif self.tools_ready:
             status = "ready"
+        elif self._session is not None:
+            status = "connected"
         elif self._last_error is not None:
             status = "unavailable"
+        elif self._idle:
+            status = "idle"
         else:
             status = "disconnected"
         tools = [binding.func.__name__ for binding in self._bindings or []] if status == "ready" else []
@@ -638,16 +657,19 @@ class MCPServerRegistration:
                 await asyncio.gather(discovery_task, return_exceptions=True)
         await self._close_connection()
 
-    async def _close_connection(self) -> None:
-        """Close transport state without cancelling a new conversation's discovery."""
-        owner_task = self._owner_task
-        close_event = self._close_event
-        self._owner_task = None
-        self._close_event = None
+    def _request_close(self) -> None:
+        """Detach the session immediately, retaining the owner until cleanup finishes."""
         self._session = None
         self._wrapped_command = None
-        if close_event is not None:
-            close_event.set()
+        if self._close_event is not None:
+            self._close_event.set()
+
+    async def _close_connection(self) -> None:
+        """Close transport state without cancelling a new conversation's discovery."""
+        self._request_close()
+        owner_task = self._owner_task
+        self._owner_task = None
+        self._close_event = None
         if owner_task is not None and owner_task is not asyncio.current_task():
             await owner_task
 
@@ -659,6 +681,10 @@ class MCPServerRegistration:
         """Validate sandbox configuration and refresh the connection under the lock."""
         if self._retired:
             raise _MCPRegistrationRetiredError("MCP registration has been retired")
+        if self._session is None and self._has_bound_tools:
+            async with _mcp_connections_lock():
+                if self._idle:
+                    _activate_registration_locked(self, _persistent_registration_key(self))
         if self.config.command:
             command = await wrap_sandbox_command(
                 [self.config.command, *self.config.args], self.config.workspace,
@@ -822,7 +848,11 @@ class MCPServerRegistration:
         except BaseException as exc:
             if not ready.done():
                 ready.set_exception(exc)
-            elif self._owner_task is asyncio.current_task() and not isinstance(exc, asyncio.CancelledError):
+            elif (
+                self._owner_task is asyncio.current_task()
+                and not close_event.is_set()
+                and not isinstance(exc, asyncio.CancelledError)
+            ):
                 self._mark_unavailable(exc)
                 logger.exception("MCP server '{}' connection owner failed", cfg.server_name)
         finally:
@@ -886,6 +916,8 @@ class MCPServerRegistration:
         description: str,
         model_cls: type[BaseModel],
     ) -> Callable[[BaseModel], Any]:
+        self._has_bound_tools = True
+
         async def call_mcp_tool(args: BaseModel) -> str | list[dict[str, Any]]:
             fields_set = getattr(args, "model_fields_set", set())
             arguments = args.model_dump(mode="json", include=fields_set)
@@ -1049,15 +1081,23 @@ async def get_session_mcp_registration_from_config(
         registration.user_id = user_id
     key = _persistent_registration_key(registration)
     async with _mcp_connections_lock():
-        session_connections = MCP_CONNECTIONS.setdefault(registration.connection_scope, {})
-        cached = session_connections.get(key)
+        cached = MCP_CONNECTIONS.get(registration.connection_scope, {}).get(key)
         if cached is not None:
             return cached
         if not user_scoped:
             registration.config.workspace.mkdir(parents=True, exist_ok=True)
-        session_connections[key] = registration
-        _schedule_session_expiry_locked(registration.connection_scope)
-        return registration
+        return _activate_registration_locked(registration, key)
+
+
+def _activate_registration_locked(
+    registration: MCPServerRegistration, key: tuple[Any, ...],
+) -> MCPServerRegistration:
+    """New runners and existing tool functions share the same session after idle expiry."""
+    scope = registration.connection_scope
+    registration = _IDLE_REGISTRATIONS.pop((scope, key), registration)
+    MCP_CONNECTIONS.setdefault(scope, {})[key] = registration
+    _schedule_session_expiry_locked(scope)
+    return registration
 
 
 def _schedule_session_expiry_locked(scope: MCPConnectionScope) -> None:
@@ -1093,20 +1133,37 @@ async def _expire_session(scope: MCPConnectionScope, handle: asyncio.TimerHandle
     async with _mcp_connections_lock():
         if _SESSION_EXPIRY_HANDLES.get(scope) is not handle:
             return
-        registrations = MCP_CONNECTIONS.pop(scope, {})
         _SESSION_EXPIRY_HANDLES.pop(scope, None)
-        for registration in registrations.values():
-            registration.retire()
+        registrations = MCP_CONNECTIONS.get(scope, {})
+        if any(
+            reg._active_calls or reg._lock.locked()
+            or (reg._discovery_task is not None and not reg._discovery_task.done())
+            for reg in registrations.values()
+        ):
+            _schedule_session_expiry_locked(scope)
+            return
+
+        MCP_CONNECTIONS.pop(scope, None)
+        owners = []
+        for key, registration in registrations.items():
+            if registration._has_bound_tools:
+                _IDLE_REGISTRATIONS[scope, key] = registration
+            else:
+                registration.retire()
+            # Detach synchronously before releasing the pool lock. A new call
+            # waits for this owner in _connect and must not be closed by expiry.
+            registration._bindings = None
+            registration._discovery_task = None
+            registration._request_close()
+            if registration._owner_task is not None:
+                owners.append(registration._owner_task)
 
     logger.info(
         "MCP session '{}' expired after {}s without successful MCP activity",
         scope,
         MCP_CONNECTION_TTL_SECONDS,
     )
-    await asyncio.gather(
-        *(registration.aclose() for registration in registrations.values()),
-        return_exceptions=True,
-    )
+    await asyncio.gather(*owners, return_exceptions=True)
 
 
 async def close_session_mcp_connections(user_id: str, workspace: Path | None = None) -> None:
@@ -1123,6 +1180,10 @@ async def close_session_mcp_connections(user_id: str, workspace: Path | None = N
             for scope in scopes
             for registration in MCP_CONNECTIONS.pop(scope).values()
         ]
+        for (scope, key), registration in list(_IDLE_REGISTRATIONS.items()):
+            if scope[0] == user_id and (workspace is None or scope[1] == workspace):
+                del _IDLE_REGISTRATIONS[scope, key]
+                registrations.append(registration)
         for registration in registrations:
             registration.retire()
         for scope in scopes:
@@ -1142,6 +1203,8 @@ async def close_all_mcp_connections() -> None:
             for session_connections in MCP_CONNECTIONS.values()
             for registration in session_connections.values()
         ]
+        registrations.extend(_IDLE_REGISTRATIONS.values())
+        _IDLE_REGISTRATIONS.clear()
         for registration in registrations:
             registration.retire()
         MCP_CONNECTIONS.clear()
@@ -1178,7 +1241,7 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
     def unloaded_services():
         for name, registration in registrations.items():
             status = registration.get_status()
-            if status["status"] == "ready" and not registration.defer_loading:
+            if status["status"] in {"ready", "connected"} and not registration.defer_loading:
                 continue
             purpose = registration.config.description
             if registration.defer_loading:
@@ -1189,9 +1252,9 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
     async def query_unloaded_mcp_servers() -> str:
         """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回模型可见的服务名、用途、状态和是否延迟加载。
 
-        根据服务描述判断当前任务是否需要等待相关 MCP。
-        状态查询立即返回。connecting 表示后台连接中，ready 表示已就绪，
-        unavailable 表示上次连接失败，disconnected 表示未连接。
+        根据服务描述判断当前任务是否需要等待相关 MCP。已加载的普通服务会省略，查询不探测远端可用性。
+        connecting 表示正在连接或发现工具，connected 表示已连接但尚未重新发现工具，
+        ready 表示已就绪，idle 表示空闲回收，unavailable 表示上次连接或发现失败，disconnected 表示未连接。
         """
         lines = []
         for name, purpose, status, defer in unloaded_services():

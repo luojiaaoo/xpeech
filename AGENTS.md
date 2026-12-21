@@ -833,7 +833,9 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 服务可以设置 `defer_loading = true`，由 `activate_defer_mcp_tools` 按名称和说明对当前请求已注册的延迟工具做 BM25 搜索。连接断开时，已注册的工具仍可搜索，调用时会尝试重连，并将失败结果交给模型。返回值的 `<active_mcp_tools>` 标签逐行列出本次前 8 个命中的完整注册名，零命中时标签内容为空。标签后的 JSON 中，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出正在连接或发现工具的延迟 MCP 服务名。
 每次模型请求合并上下文中与搜索调用匹配的工具结果，从标签提取工具名并去重，将其中当前已注册的工具加入请求的 `tools`，模型可直接调用。一次模型响应中的多次搜索和后续搜索的命中均可合并，零命中仅贡献空名单。上下文压缩按普通历史处理搜索记录，某工具的所有命中结果都被压缩掉后，需要重新搜索才能调用该工具。默认加载的工具持续可用。
 
-Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道尚未就绪或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名，`activated_tools` 使用模型工具定义中的完整注册名。状态包括 `connecting`、`ready`、`unavailable` 和 `disconnected`。查询不会等待连接或发起网络请求。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间；正在进行的连接和工具发现任务仍由并发会话共享。
+Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道未加载或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名，`activated_tools` 使用模型工具定义中的完整注册名。
+
+查询只读取本地状态，不等待连接或探测远端。普通服务完成工具发现（`ready`）或通过已注册工具重连成功但尚未重新发现工具（`connected`）后，从结果中省略。延迟加载的服务始终列出。其他状态包括正在连接或发现工具（`connecting`）、空闲回收（`idle`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间。并发会话共享正在进行的连接和工具发现任务。
 
 每个 MCP 可配置 `description` 说明用途。所有服务在握手后按 `instructions`、`serverInfo.description`、配置里的 `description` 的顺序选用第一项非空说明。查询尚未就绪的普通服务时展示配置里的说明，查询延迟加载的服务时展示连接记录中的说明。查询结果即时读取这些信息，后台发现完成时同名覆盖注册查询工具，供后续模型请求使用更新后的描述。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `query_unloaded_mcp_servers`。
 
@@ -917,7 +919,8 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
 各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
-MCP 工具调用后续期 20 分钟，空闲超时后自动关闭。
+MCP 工具调用后续期 20 分钟。空闲超时后自动关闭连接，正在连接、发现工具或执行调用时推迟回收。
+空闲回收后，当前对话已注册的工具可在下一次调用时重新连接。显式关闭用户连接或关闭服务后，旧工具不能重新建立连接。失败的工具调用不会自动重放。
 
 模型可见的工具名采用 `mcp__<server>__<tool>` 格式，例如 `mcp__filesystem__read_file`。
 同一服务的所有工具共用最多 25 字符的 `<server>` 字段。服务字段规范化、截短或与保留的哈希后缀格式冲突时，追加由原始服务名计算的哈希。
