@@ -37,7 +37,7 @@ import xpeech.subapp.channel.feishu.backend as feishu_backend
 import xpeech.subapp.channel.feishu.bridge as feishu_bridge
 import xpeech.subapp.channel.feishu.conversation as feishu_conversation
 import xpeech.subapp.channel.feishu.delivery as feishu_delivery
-import xpeech.subapp.channel.feishu.inbound as feishu_inbound
+import xpeech.subapp.channel.feishu.inbound.parser as feishu_parser
 import xpeech.subapp.channel.feishu.interactions as feishu_interactions
 from xpeech.subapp.channel.feishu.bridge import FeishuBridge
 from xpeech.subapp.channel.feishu.cards import (
@@ -509,7 +509,7 @@ async def test_parse_quote_expands_merged_forward(has_children, has_attachment):
 
 @pytest.mark.asyncio
 async def test_parse_quote_downloads_attachment_from_parent_message(tmp_path, monkeypatch):
-    monkeypatch.setattr(feishu_inbound, "FEISHU_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
     source = _inbound_message(TextContent(text="请解读这张图"))
     source.reply = ReplyRef(message_id="om_image")
     source.raw = {"parent_id": "om_image", "root_id": "om_older_message"}
@@ -713,7 +713,7 @@ async def test_empty_merge_forward_logs_and_skips_message(monkeypatch):
     bridge = _bridge_with_channel(channel)
     bridge.consume = AsyncMock()
     log_error = MagicMock()
-    monkeypatch.setattr(feishu_inbound, "logger", SimpleNamespace(error=log_error))
+    monkeypatch.setattr(feishu_parser, "logger", SimpleNamespace(error=log_error))
     inbound = _inbound_message(MergeForwardContent(error="empty_payload"), message_id="om_forward")
 
     await bridge._on_message(inbound)
@@ -811,7 +811,7 @@ async def test_parse_resource_message_uses_channel_download_helper(
     file_name: str | None,
     downloaded_name: str,
 ):
-    monkeypatch.setattr(feishu_inbound, "FEISHU_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
     downloaded_path = tmp_path / "E1001" / downloaded_name
     download_resource = AsyncMock(return_value=downloaded_path)
     bridge = _bridge_with_channel(SimpleNamespace(download_resource_to_file=download_resource))
@@ -836,7 +836,7 @@ async def test_parse_post_reads_content_v2_document_and_preserves_attachment_ord
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setattr(feishu_inbound, "FEISHU_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
     downloaded_path = tmp_path / "E1001" / "img_post.png"
     download_resource = AsyncMock(return_value=downloaded_path)
     bridge = _bridge_with_channel(SimpleNamespace(download_resource_to_file=download_resource))
@@ -873,7 +873,7 @@ async def test_parse_post_reads_content_v2_document_and_preserves_attachment_ord
 @pytest.mark.parametrize("as_post", [False, True])
 @pytest.mark.asyncio
 async def test_on_message_archives_feishu_folder(tmp_path, monkeypatch, as_post):
-    monkeypatch.setattr(feishu_inbound, "FEISHU_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
     channel = XpeechFeishuChannel(app_id="cli_test", app_secret="secret")
     bridge = _bridge_with_channel(channel)
     folders = {
@@ -969,7 +969,7 @@ async def test_list_message_folder_rejects_truncated_listing(monkeypatch):
 @pytest.mark.parametrize("as_post", [False, True])
 @pytest.mark.asyncio
 async def test_on_message_reports_folder_download_failure(tmp_path, monkeypatch, as_post):
-    monkeypatch.setattr(feishu_inbound, "FEISHU_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
     channel = SimpleNamespace(
         list_message_folder=AsyncMock(return_value=[{"file_key": "child", "name": "child.txt"}]),
         download_resource_to_file=AsyncMock(side_effect=RuntimeError("child download failed")),
