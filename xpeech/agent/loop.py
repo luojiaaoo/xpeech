@@ -9,7 +9,8 @@ import anyio
 from fastapi import HTTPException, status
 from loguru import logger
 
-from ..config.settings import settings
+from ..config.settings import Mem0Config, settings
+from ..provider.mem0_client import Mem0Client
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
 from ..utils._model_messages import ReminderScope, remove_all_system_messages
@@ -21,8 +22,8 @@ from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
 from .model_anomaly import ModelAnomalyGuard
 from .prompt.consolidation import SUMMARY_TOKENS
-from .prompt.system import build_context_messages
 from .prompt.helper import build_system_reminder, build_user_prompt
+from .prompt.system import build_context_messages
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
 from .server.schema import CommandReply, InboundMessage, InputText
@@ -44,12 +45,15 @@ class AgentLoop:
         workspace: Path,
         channel: str,
         user_organization: str | None = None,
+        *,
+        mem0_config: Mem0Config | None = None,
     ):
         """初始化模型提供方、会话组件和循环配置。"""
         self.provider = provider
         self.workspace = workspace
         self.channel = channel
         self.user_organization = user_organization
+        self.mem0 = Mem0Client(mem0_config if mem0_config is not None else settings.mem0)
         # 为压缩和模型输出预留空间，按模型窗口的 90% 扣除摘要预算和固定 buffer。
         self.max_accept_token = (
             int(self.provider.default_context_token * 0.9) - SUMMARY_TOKENS - AUTOCOMPACT_BUFFER_TOKENS
@@ -158,6 +162,7 @@ class AgentLoop:
             # 将命令后的内容作为清空上下文后的第一条用户消息。
             message.content[0].text = command_parts[1].strip()
 
+        user_question = self._user_text(message)
         history_messages = (
             []
             if not_interactive
@@ -170,6 +175,11 @@ class AgentLoop:
             user_organization=self.user_organization,
             not_interactive=not_interactive,
         )
+        base_dynamic_message = context_messages.dynamic_system_message
+        memories = await self.mem0.recall(message.user_id, user_question)
+        if memories:
+            await context_messages.refresh_dynamic_reminder(memories)
+        memory_inputs = [user_question]
         messages_yaml = [context_messages.system_message, *remove_all_system_messages(history_messages)]
         dynamic_system_message = context_messages.dynamic_system_message
         if dynamic_system_message is not None:
@@ -284,8 +294,16 @@ class AgentLoop:
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )
+                    pending_text = [self._user_text(incoming) for incoming in pending]
+                    memory_inputs.extend(pending_text)
+                    recalled = await self.mem0.recall(message.user_id, "\n".join(pending_text))
+                    if memories or recalled:
+                        await context_messages.refresh_dynamic_reminder(recalled)
+                    memories = recalled
                     if dynamic_system_message is not None:
                         messages_yaml.remove(dynamic_system_message)
+                    dynamic_system_message = context_messages.dynamic_system_message
+                    if dynamic_system_message is not None:
                         messages_yaml.insert(-1, dynamic_system_message)
 
                 # 用户补充引导后，重新跟踪连续重复的工具调用。
@@ -314,17 +332,19 @@ class AgentLoop:
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )
+                history_to_save = messages_yaml
+                if memories and dynamic_system_message is not None:
+                    history_to_save = messages_yaml.copy()
+                    index = history_to_save.index(dynamic_system_message)
+                    history_to_save[index:index + 1] = [base_dynamic_message] if base_dynamic_message is not None else []
                 await self.history.save(
                     message.user_id,
                     message.session_id,
-                    messages_yaml,
+                    history_to_save,
                     channel=message.channel,
                 )
 
         # 整个 loop 完成后只记录一次；中途入队的请求不单独创建 record。
-        user_question = "\n".join(
-            input_content.text for input_content in message.content if isinstance(input_content, InputText)
-        )
         duration_s = time.perf_counter() - start_time
         record = ConversationRecord(
             user_id=message.user_id,
@@ -340,6 +360,8 @@ class AgentLoop:
             duration_s=duration_s,
         )
         await self.records.append(record, messages=turn_messages)
+        if not final_content_error:
+            await self.mem0.remember(message.user_id, "\n".join(memory_inputs))
         token_usage = TokenUsage(provider=self.provider, compression_threshold=self.max_accept_token)
         yield await token_usage.build_event(
             messages_yaml,
@@ -351,6 +373,10 @@ class AgentLoop:
         )
 
         logger.info("Agent run completed")
+
+    @staticmethod
+    def _user_text(message: InboundMessage) -> str:
+        return "\n".join(block.text for block in message.content if isinstance(block, InputText))
 
     async def _count_context_tokens(self, messages: list[dict[str, Any]]) -> int:
         """按 vLLM 整包计数判断是否需要压缩，与展示用的分项统计独立。"""

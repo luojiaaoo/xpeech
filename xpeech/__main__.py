@@ -47,6 +47,10 @@ def main() -> None:
     token_parser.add_argument("--host", default="0.0.0.0")
     token_parser.add_argument("--port", type=int, default=7883)
 
+    mem0_parser = subparsers.add_parser("mem0", help="Run the Mem0 memory service.")
+    mem0_parser.add_argument("--host", default="0.0.0.0")
+    mem0_parser.add_argument("--port", type=int, default=8092)
+
     args = parser.parse_args()
     service = args.service or "api"
 
@@ -74,6 +78,12 @@ def main() -> None:
         from .subapp.lark_token_manager.app import run
 
         run(host=args.host, port=args.port)
+        return
+
+    if service == "mem0":
+        import uvicorn
+
+        uvicorn.run("xpeech.subapp.mem0.app:app", host=args.host, port=args.port)
         return
 
     parser.error(f"Unknown service: {service}")

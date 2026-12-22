@@ -69,6 +69,7 @@ class AgentRunner:
             workspace=self.workspace,
             channel=self.channel,
             user_organization=self.user_organization,
+            mem0_config=self.config.mem0,
         )
         await register_tools(
             user_id=self.user_id,

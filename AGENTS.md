@@ -340,7 +340,8 @@ xpeech/
 ├── agent/                   # Agent、工具、后端 API 和共享 HTTP 协议/客户端
 ├── subapp/
 │   ├── channel/             # 飞书、Web 客户端和共享通道逻辑
-│   └── lark_token_manager/  # Lark 设备授权与令牌管理
+│   ├── lark_token_manager/  # Lark 设备授权与令牌管理
+│   └── mem0/                # 语义记忆提取、向量存储和检索
 ├── config/
 ├── provider/
 └── utils/
@@ -356,6 +357,8 @@ Compose 已配置相同入口。
 
 Compose 会启动以下容器：
 
+- `postgres`：PostgreSQL 17，基于原 `postgres:17-alpine` 镜像加入 pgvector
+- `mem0`：独立语义记忆服务，使用同一 PostgreSQL 实例和数据库
 - `vllm-tokenizer`：独立 CPU vLLM render 服务，负责全部上下文 token 计数
 - `lark-token-manager`：飞书用户令牌管理服务
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
@@ -444,7 +447,7 @@ JWT 验签由 backend 负责。
 
 ```bash
 docker compose ps
-docker compose logs -f lark-token-manager backend nginx feishu web_client
+docker compose logs -f mem0 lark-token-manager backend nginx feishu web_client
 ```
 
 持久化数据统一映射到宿主机
@@ -455,7 +458,7 @@ docker compose logs -f lark-token-manager backend nginx feishu web_client
 即可生效。修改 `feishu.app_id` 或升级 lark-cli 时，需要增加 `--build` 重建 backend 镜像：
 
 ```bash
-docker compose up -d --force-recreate lark-token-manager backend nginx feishu web_client
+docker compose up -d --force-recreate mem0 lark-token-manager backend nginx feishu web_client
 
 # lark-cli 构建配置发生变化时
 docker compose up -d --build --force-recreate backend
@@ -485,7 +488,8 @@ docker compose up -d --build --force-recreate backend
 技能目录及 `always` 技能正文合入首条 `system` 消息。其正文以 `<system>` 包裹，
 内部用 `<rules>`、`<instructions>`、`<policy>`、`<identity>`、`<workspace_instructions>`、`<memory_context>`
 及 `<skills_context>` 分段。随后是聊天历史和本轮用户请求。
-`memory/HISTORY.md` 摘录、备忘录目录及非交互模式提示分别放在 `<history>`、`<memos>` 和 `<execution_mode>` 中，
+`memory/HISTORY.md` 摘录、备忘录目录、非交互模式提示及检索到的 Mem0 记忆分别放在
+`<history>`、`<memos>`、`<execution_mode>` 和 `<mem0_memories>` 中，
 再用一对 `<system-reminder>` 标签包裹，作为一条独立的 `user` 消息紧挨着放在最新用户请求之前。
 摘录去除末尾空白后保留最后 4 行，并提示先用 `list_sessions` 查找对应会话，再用 `read_session` 分页读取具体对话或后台执行记录。
 身份、工作区路径、四个初始化文件及运行时提醒在词元统计中汇总为“用户上下文”。
@@ -530,6 +534,22 @@ docker compose up -d --build --force-recreate backend
 摘要和长期记忆整理的输出上限统一固定为 20,000 tokens，无需配置。
 生成后复核包含系统提示词、运行时提醒及工具定义的总大小。超出压缩目标时记录 warning，继续使用压缩结果。
 摘要为空或被截断时终止本次请求并保留原始历史。
+
+## Mem0 语义记忆
+
+Mem0 随 Compose 启动。提取模型默认使用 `[llm]` 的地址、密钥和模型，需支持 JSON 输出。
+同一地址须提供 OpenAI 兼容的 `/embeddings` 接口，或在 `[mem0]` 中同时指定 `embedding_api_base` 和 `embedding_api_key`。
+`embedding_model` 和 `embedding_dimensions` 需要匹配上游模型。首次启用后，现有记忆的向量维度由数据库表固定。
+
+Compose 继续挂载原有的 `./data/postgres:/var/lib/postgresql/data`，以 PostgreSQL 17 Alpine 直接打开原有 17 Alpine 数据目录。
+升级时运行 `docker compose up -d --build`。Mem0 启动时会在 `[database]` 指定的同一个库初始化 `vector` 扩展和独立的记忆表。
+外部 PostgreSQL 需要预装 pgvector，并在目标库中执行 `CREATE EXTENSION IF NOT EXISTS vector`，应用账号需有建表权限。
+Mem0 服务仅在 Compose 内网提供 API，读写接口使用内部 JWT。独立运行服务可执行 `uv run --group mem0 -m xpeech mem0`，并将
+`[mem0].api_base` 设为 backend 能访问的服务地址。
+
+每轮用最新用户文本检索最多 5 条长期记忆。同一轮的工具续答复用提醒，收到用户补充时重新检索。
+检索结果参与上下文词元统计，随每轮提醒重建。每轮成功完成后用用户文本提取记忆，向量记忆存入 PostgreSQL。
+相同用户 ID 在不同会话和通道中共享记忆。检索或写入失败时，Agent 继续处理本轮对话。
 
 ## 自我改进与经验学习
 

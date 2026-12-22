@@ -9,7 +9,7 @@ cache_path = "data/cache"
 log_path = "data/logs"
 
 [database]
-# 对话记录、Web 用户与登录会话、飞书 Token、定时任务共用一个 PostgreSQL 数据库。
+# 对话记录、Web 用户与登录会话、飞书 Token、定时任务和 Mem0 共用一个 PostgreSQL 数据库。
 # 所有连接统一使用 READ COMMITTED（读已提交）隔离级别。
 # 默认连接 Docker Compose 中的 postgres 服务；本地直接运行时改为 127.0.0.1 或实际数据库地址。
 # 服务启动时自动建表；使用外部数据库时请预先创建数据库和账号。
@@ -23,6 +23,19 @@ connect_timeout = 10
 # 每个进程、每个连接池的配置；多副本部署时请计入总连接数。
 pool_size = 5
 max_overflow = 5
+
+[mem0]
+# 为每轮对话检索相关记忆并注入动态提醒。
+api_base = "http://mem0:8092"
+search_timeout = 3.0
+write_timeout = 20.0
+# 记忆提取沿用 [llm] 的连接配置，模型需支持 JSON 输出。
+# llm_model = "your-memory-extraction-model"
+embedding_model = "text-embedding-3-small"
+embedding_dimensions = 1536
+# 默认沿用 [llm] 的地址和密钥。使用独立的 OpenAI 兼容嵌入服务时，请同时填写这两项。
+# embedding_api_base = "https://embeddings.example.com/v1"
+# embedding_api_key = "replace-with-an-embedding-api-key"
 
 [redis]
 host = "redis"

@@ -1,5 +1,6 @@
 from pathlib import Path
 from types import SimpleNamespace
+from typing import ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
@@ -7,7 +8,7 @@ import pytest
 from xpeech.agent import runner as runner_module
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
-from xpeech.config.settings import ExtraUserInfoConfig, ToolConfig, settings
+from xpeech.config.settings import ExtraUserInfoConfig, Mem0Config, ToolConfig, settings
 
 
 class FakeProvider:
@@ -16,7 +17,7 @@ class FakeProvider:
 
 
 class FakeAgentLoop:
-    instances: list["FakeAgentLoop"] = []
+    instances: ClassVar[list["FakeAgentLoop"]] = []
 
     def __init__(self, **kwargs) -> None:
         self.kwargs = kwargs
@@ -40,6 +41,7 @@ def make_config(workspace_base_path: Path):
             support_video=False,
             support_json_output=True,
         ),
+        mem0=Mem0Config(),
         tool=ToolConfig(),
         extra_user_info=ExtraUserInfoConfig(),
     )
@@ -95,6 +97,7 @@ async def test_runner_initializes_dependencies_once_and_yields_events(
     assert len(FakeAgentLoop.instances) == 1
     assert FakeAgentLoop.instances[0].messages == [message]
     assert FakeAgentLoop.instances[0].not_interactive_values == [False]
+    assert FakeAgentLoop.instances[0].kwargs["mem0_config"] is config.mem0
 
     provider = FakeAgentLoop.instances[0].kwargs["provider"]
     assert provider.kwargs["client"] is client

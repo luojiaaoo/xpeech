@@ -47,7 +47,10 @@ services:
       start_period: 5s
 
   postgres:
-    image: postgres:17-alpine
+    image: xpeech-postgres:17-alpine
+    build:
+      context: ./docker
+      dockerfile: postgres.Dockerfile
     command: ["postgres", "-c", "max_connections=256"]
     environment:
       TZ: Asia/Shanghai
@@ -63,6 +66,30 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+    restart: unless-stopped
+
+  mem0:
+    image: xpeech-mem0:local
+    build:
+      context: .
+      dockerfile: docker/mem0.Dockerfile
+    environment:
+      <<: *common-environment
+      MEM0_TELEMETRY: "false"
+    configs:
+      - source: xpeech_conf
+        target: /app/conf.toml
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "8092"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    init: true
     restart: unless-stopped
 
   lark-token-manager:
@@ -115,6 +142,8 @@ services:
     deploy:
       replicas: ${BACKEND_REPLICAS:-8}
     depends_on:
+      mem0:
+        condition: service_started
       redis:
         condition: service_healthy
       lark-token-manager:

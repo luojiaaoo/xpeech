@@ -67,7 +67,8 @@ docker compose up -d --build
 
 启动前请填写 `conf.toml` 中的模型密钥、数据库连接、三组 JWT 密钥和所需的飞书配置，并按需修改 `.env` 中的初始化参数和端口。
 
-Compose 包含后端、Nginx、Web 客户端、飞书渠道、Lark 令牌管理器、PostgreSQL 和 Redis。副本数、端口、数据目录及升级注意事项见[部署文档](AGENTS.md#docker-compose-部署)。
+Compose 包含后端、Nginx、Web 客户端、飞书渠道、Lark 令牌管理器、PostgreSQL、Redis 和 Mem0。副本数、端口、数据目录及升级注意事项见 [部署文档](AGENTS.md#docker-compose-部署)。
+Mem0 随 Compose 启动，复用 PostgreSQL 并在每轮对话前检索记忆。模型配置见 [Mem0 语义记忆](AGENTS.md#mem0-语义记忆)。
 
 ## Redis 共享状态
 

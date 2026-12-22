@@ -78,6 +78,16 @@ def fake_vllm_tokenizer(monkeypatch):
     monkeypatch.setattr(helper, "_vllm_tokenize", tokenize)
 
 
+@pytest.fixture(autouse=True)
+def offline_agent_mem0(monkeypatch):
+    """Keep Agent tests offline while leaving the Mem0 HTTP client available for direct testing."""
+    from xpeech.agent import loop
+
+    client = SimpleNamespace(recall=AsyncMock(return_value=[]), remember=AsyncMock())
+    monkeypatch.setattr(loop, "Mem0Client", lambda config: client)
+    monkeypatch.setattr(loop.AgentLoop, "mem0", client, raising=False)
+
+
 class _ModelPermits:
     """Inspect the model lease set in the isolated fake Redis."""
 

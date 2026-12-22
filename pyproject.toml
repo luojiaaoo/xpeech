@@ -42,6 +42,10 @@ name = "tencent"
 url = "https://pypi.tuna.tsinghua.edu.cn/simple/"
 
 [dependency-groups]
+mem0 = [
+    "mem0ai==2.2.1",
+    "psycopg-pool>=3.2.6,<4",
+]
 benchmark = [
     "guidellm[recommended]>=0.7.2",
 ]
