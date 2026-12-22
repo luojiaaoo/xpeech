@@ -4,7 +4,12 @@ from xpeech.agent.compression import ConversationCompressor
 from xpeech.agent.helper import is_timestamped_user_message
 from xpeech.agent.prompt.helper import build_system_reminder
 from xpeech.provider.schema import LLMResponse
-from xpeech.utils._model_messages import ReminderScope, messages_for_model
+from xpeech.utils._model_messages import (
+    ReminderScope,
+    is_dynamic_system_message,
+    is_fix_system_message,
+    messages_for_model,
+)
 
 
 def make_response(content: str) -> LLMResponse:
@@ -20,6 +25,8 @@ class TestMessageUtils:
             {"role": "system", "content": "system"},
             {"role": "user", "timestamp": 123.0, "content": "hello"},
             {"role": "user", "content": "generated"},
+            build_system_reminder("turn note", scope=ReminderScope.TURN),
+            build_system_reminder("conversation note", scope=ReminderScope.CONVERSATION),
         ]
 
         cleaned = messages_for_model(messages)
@@ -28,6 +35,8 @@ class TestMessageUtils:
         assert messages[1]["timestamp"] == 123.0
         assert is_timestamped_user_message(messages[1])
         assert not is_timestamped_user_message(messages[2])
+        assert [message for message in messages if is_fix_system_message(message)] == messages[:1]
+        assert [message for message in messages if is_dynamic_system_message(message)] == messages[3:4]
 
     def test_keep_messages_for_days_returns_historical_and_recent_segments(self):
         messages = [
@@ -218,12 +227,16 @@ class TestConversationCompressor:
         assert not any(message["role"] == "tool" for message in compressed)
 
     @pytest.mark.asyncio
-    async def test_fallback_summarizes_an_oversized_latest_turn(self):
+    @pytest.mark.parametrize("latest_content", ["short", "too-large"])
+    async def test_compression_keeps_the_turn_reminder(self, latest_content):
         reminder = build_system_reminder("current context", scope=ReminderScope.TURN)
         notice = build_system_reminder("a repeated tool call", scope=ReminderScope.CONVERSATION)
 
         async def count_tokens(*, messages):
-            return sum(1 if message == reminder else len(message.get("content", "")) for message in messages)
+            return sum(
+                1 if message in (reminder, notice) else len(message.get("content", ""))
+                for message in messages
+            )
 
         async def summarize(*, messages, **_kwargs):
             assert reminder not in messages
@@ -238,14 +251,17 @@ class TestConversationCompressor:
             token_counter=count_tokens,
         )
 
-        compressed = await compressor.compress(
-            [
-                {"role": "system", "content": "s"},
-                {"role": "user", "timestamp": 1.0, "content": "too-large"},
-                reminder,
-                notice,
-            ]
-        )
+        messages = [
+            {"role": "system", "content": "s"},
+            reminder,
+            {"role": "user", "timestamp": 1.0, "content": latest_content},
+            notice,
+        ]
+        compressed = await compressor.compress(messages)
+
+        if latest_content == "short":
+            assert compressed == messages
+            return
 
         assert compressed[0] == {"role": "system", "content": "s"}
         assert compressed[1] == {"role": "assistant", "content": "summary"}

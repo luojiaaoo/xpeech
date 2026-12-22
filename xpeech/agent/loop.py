@@ -16,7 +16,7 @@ from ..agent.server.schema import InputText
 from ..config.settings import settings
 from ..provider.litellm_provider import LiteLLMProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils._model_messages import ReminderScope, remove_system_messages
+from ..utils._model_messages import ReminderScope, remove_all_system_messages
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
 from .commands.feishu import authorize_feishu
@@ -379,7 +379,9 @@ class AgentLoop:
             not_interactive=not_interactive,
             profile=self.profile,
         )
-        messages_yaml = [context.system_message, *remove_system_messages(history_messages)]
+        messages_yaml = [context.system_message, *remove_all_system_messages(history_messages)]
+        if context.dynamic_system_message is not None:
+            messages_yaml.append(context.dynamic_system_message)
         # 拼接用户消息（给user添加时间戳字典，用于二级压缩）
         turn_messages: list[dict[str, Any]] = []
         _append_turn_message(
@@ -389,8 +391,6 @@ class AgentLoop:
                 workspace=self.workspace,
             ),
         )
-        if context.dynamic_system_message is not None:
-            messages_yaml.append(context.dynamic_system_message)
 
         anomaly_guard = ModelAnomalyGuard()
         try:

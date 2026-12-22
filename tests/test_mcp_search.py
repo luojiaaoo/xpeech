@@ -17,7 +17,7 @@ from xpeech.agent.tools.mcp_search import ActivateDeferMCPToolsArgs, active_defe
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
-from xpeech.utils._model_messages import is_system_message
+from xpeech.utils._model_messages import get_system_messages
 
 
 @pytest.fixture(autouse=True)
@@ -261,7 +261,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         first_messages = first.kwargs["messages"]
         assert fourth.kwargs["messages"][:len(first_messages)] == first_messages
         saved = await history.load("alice", message.session_id, channel="crm")
-        assert not any(is_system_message(message) for message in saved)
+        assert not get_system_messages(saved)
         assert set(active_defer_mcp_tool_names(saved)) == active_names
 
         search_result = next(message for message in saved if message.get("tool_call_id") == "select-export")
@@ -310,7 +310,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
 
         restored.compressor.should_compress = compress_after_discovery
         restored.compressor._is_within_target = AsyncMock(
-            side_effect=lambda messages, **_: all(is_system_message(message) for message in messages),
+            side_effect=lambda messages, **_: get_system_messages(messages) == messages,
         )
         restored.memory_consolidator.consolidate = AsyncMock()
         restored_events = [event async for event in restored.run(message)]

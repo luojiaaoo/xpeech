@@ -10,7 +10,7 @@ import yaml
 from loguru import logger
 
 from ..exceptions import PathProtectionError
-from ..utils._model_messages import remove_system_messages
+from ..utils._model_messages import remove_all_system_messages
 from ..utils.file_io import LockedFile, ensure_path_async
 from ..utils.helper import LiteralDumper
 from ..utils.ids import validate_session_id
@@ -220,7 +220,7 @@ class YamlHistoryRepository:
                 await anyio.Path(file.path).unlink(missing_ok=True)
                 logger.warning("Invalid session history content deleted path={}", path.name)
                 raise FileNotFoundError(path) from error
-        messages = remove_system_messages(history)
+        messages = remove_all_system_messages(history)
         logger.info("Session history loaded messages={}", len(messages))
         return messages
 

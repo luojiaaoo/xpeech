@@ -5,7 +5,11 @@ from typing import Any
 from loguru import logger
 
 from ..provider.schema import LLMParameters, LLMResponse
-from ..utils._model_messages import get_system_messages, remove_system_messages, split_system_message_prefix
+from ..utils._model_messages import (
+    get_system_messages,
+    remove_all_system_messages,
+    split_fixed_system_message_prefix,
+)
 from ..utils.helper import token_counter
 from .helper import is_timestamped_user_message
 from .prompt.compress import SUMMARY_PROMPT
@@ -48,7 +52,7 @@ class ConversationCompressor:
         """调用模型总结历史消息。"""
         messages_for_summary = [
             {"role": "system", "content": SUMMARY_PROMPT},
-            *remove_system_messages(messages),
+            *remove_all_system_messages(messages),
             {"role": "user", "content": "Please summarize the history messages."},
         ]
         try:
@@ -92,10 +96,11 @@ class ConversationCompressor:
     async def compress(self, messages: list[Message]) -> list[Message]:
         """压缩到目标大小，同时保留最长的、结构完整的最近对话后缀。"""
         logger.info("Compressing messages messages={}", len(messages))
-        prefix, history_messages = split_system_message_prefix(messages)
+        prefix, history_messages = split_fixed_system_message_prefix(messages)
 
         def retained_from(split_index: int) -> list[Message]:
-            # 对应请求被摘要时，把本轮提醒保留在摘要之后。
+            # 将切分点之前的系统消息放回保留后缀的开头。
+            # 切分点落在最新用户消息上时，将动态提醒补回它的正前方。
             reminders = get_system_messages(history_messages[:split_index])
             return [*reminders, *history_messages[split_index:]]
 
@@ -107,8 +112,9 @@ class ConversationCompressor:
         turn_indexes = self._turn_start_indexes(history_messages)[-self._recent_turns_to_keep :]
         split_index = len(history_messages)
         for index in dict.fromkeys([*day_indexes, *turn_indexes]):
-            if await self._is_within_target([*prefix, *retained_from(index)]):
-                if index == 0:
+            retained = [*prefix, *retained_from(index)]
+            if await self._is_within_target(retained):
+                if retained == messages:
                     return messages
                 split_index = index
                 break

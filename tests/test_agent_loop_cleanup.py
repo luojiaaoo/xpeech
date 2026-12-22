@@ -96,7 +96,7 @@ async def test_repeated_tool_reminder_follows_results_and_replays(turn):
 
     first_request, second_request = model_requests
     assert first_request.count(reminder) == 1
-    assert first_request[-2:] == [{"role": "user", "content": "hi"}, reminder]
+    assert first_request[-2:] == [reminder, {"role": "user", "content": "hi"}]
     notice = second_request[-1]
     assert notice["context_scope"] == "conversation"
     assert "same input 3 times" in notice["content"]
@@ -112,8 +112,8 @@ async def test_repeated_tool_reminder_follows_results_and_replays(turn):
     assert replay[-4:] == [
         notice,
         {"role": "assistant", "content": "done"},
-        {"role": "user", "content": "hi"},
         reminder,
+        {"role": "user", "content": "hi"},
     ]
 
 
