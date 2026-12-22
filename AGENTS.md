@@ -537,9 +537,10 @@ docker compose up -d --build --force-recreate backend
 
 ## Mem0 语义记忆
 
-Mem0 随 Compose 启动。提取模型默认使用 `[llm]` 的地址、密钥和模型，需支持 JSON 输出。
-同一地址须提供 OpenAI 兼容的 `/embeddings` 接口，或在 `[mem0]` 中同时指定 `embedding_api_base` 和 `embedding_api_key`。
-`embedding_model` 和 `embedding_dimensions` 需要匹配上游模型。首次启用后，现有记忆的向量维度由数据库表固定。
+Mem0 随 Compose 启动，启动前需在 `conf.toml` 的 `[mem0]` 中填写独立的模型配置。
+`llm_api_base`、`llm_api_key` 和 `llm_model` 指定记忆提取服务，需支持 OpenAI 兼容的聊天接口及 JSON 输出。
+`embedding_api_base`、`embedding_api_key` 和 `embedding_model` 指定 OpenAI 兼容的嵌入服务。
+`embedding_dimensions` 需要匹配嵌入模型的输出维度。记忆表创建后，向量维度由数据库表固定。
 
 Compose 继续挂载原有的 `./data/postgres:/var/lib/postgresql/data`，以 PostgreSQL 17 Alpine 直接打开原有 17 Alpine 数据目录。
 升级时运行 `docker compose up -d --build`。Mem0 启动时会在 `[database]` 指定的同一个库初始化 `vector` 扩展和独立的记忆表。

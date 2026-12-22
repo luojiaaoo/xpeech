@@ -29,13 +29,15 @@ max_overflow = 5
 api_base = "http://mem0:8092"
 search_timeout = 3.0
 write_timeout = 20.0
-# 记忆提取沿用 [llm] 的连接配置，模型需支持 JSON 输出。
-# llm_model = "your-memory-extraction-model"
+# 记忆提取模型需提供 OpenAI 兼容的聊天接口，支持 JSON 输出。
+llm_api_base = "https://memory-llm.example.com/v1"
+llm_api_key = "replace-with-a-memory-llm-api-key"
+llm_model = "your-memory-extraction-model"
+# 嵌入模型需提供 OpenAI 兼容的 /embeddings 接口。
+embedding_api_base = "https://embeddings.example.com/v1"
+embedding_api_key = "replace-with-an-embedding-api-key"
 embedding_model = "text-embedding-3-small"
 embedding_dimensions = 1536
-# 默认沿用 [llm] 的地址和密钥。使用独立的 OpenAI 兼容嵌入服务时，请同时填写这两项。
-# embedding_api_base = "https://embeddings.example.com/v1"
-# embedding_api_key = "replace-with-an-embedding-api-key"
 
 [redis]
 host = "redis"

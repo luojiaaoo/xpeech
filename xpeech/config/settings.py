@@ -93,20 +93,22 @@ class RedisConfig(BaseModel):
 
 
 class Mem0Config(BaseModel):
-    """Semantic memory service and embedding provider settings."""
+    """Semantic memory service, extraction model, and embedding provider settings."""
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
     api_base: str = "http://mem0:8092"
     search_timeout: float = Field(default=3.0, gt=0, allow_inf_nan=False)
     write_timeout: float = Field(default=20.0, gt=0, allow_inf_nan=False)
+    llm_api_base: str | None = None
+    llm_api_key: SecretStr | None = Field(default=None, min_length=1)
     llm_model: str | None = Field(default=None, min_length=1)
+    embedding_api_base: str | None = None
+    embedding_api_key: SecretStr | None = Field(default=None, min_length=1)
     embedding_model: str = Field(default="text-embedding-3-small", min_length=1)
     embedding_dimensions: int = Field(default=1536, ge=1, le=2000)
-    embedding_api_base: str | None = None
-    embedding_api_key: SecretStr | None = None
 
-    @field_validator("api_base", "embedding_api_base")
+    @field_validator("api_base", "llm_api_base", "embedding_api_base")
     @classmethod
     def validate_api_base(cls, value: str | None) -> str | None:
         if value is None:
@@ -115,12 +117,6 @@ class Mem0Config(BaseModel):
         if url.scheme not in {"http", "https"} or not url.hostname or url.query or url.fragment:
             raise ValueError("Mem0 API addresses must be HTTP(S) URLs without a query or fragment")
         return value.rstrip("/")
-
-    @model_validator(mode="after")
-    def validate_embedding_credentials(self) -> "Mem0Config":
-        if self.embedding_api_base is not None and self.embedding_api_key is None:
-            raise ValueError("embedding_api_base requires an explicit embedding_api_key")
-        return self
 
 
 class BrowserPreviewConfig(BaseModel):

@@ -1,3 +1,5 @@
+import os
+import sys
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
@@ -5,6 +7,7 @@ from unittest.mock import AsyncMock, Mock, call
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.engine import URL
 
 from xpeech.agent import loop as loop_module
 from xpeech.agent.loop import AgentLoop
@@ -41,6 +44,44 @@ def test_mem0_api_requires_internal_jwt_and_preserves_exact_user_scope(monkeypat
         assert client.post("/search", json=payload, headers=headers).status_code == 200
         assert memory.search.await_args.kwargs["filters"]["user_id"] != alice_scope
     memory.close.assert_called_once_with()
+
+
+def test_mem0_uses_independent_model_connections(monkeypatch):
+    config = Mem0Config(
+        llm_api_base="https://memory-llm.example/v1/", llm_api_key="extraction-key", llm_model="extract-model",
+        embedding_api_base="https://embeddings.example/v1/", embedding_api_key="embedding-key",
+        embedding_model="embed-model", embedding_dimensions=1024,
+    )
+    monkeypatch.setattr(mem0_app.settings, "mem0", config)
+    monkeypatch.setattr(mem0_app.settings, "llm", None)
+    monkeypatch.setattr(mem0_app, "database_url", lambda: URL.create("postgresql", host="postgres"))
+    monkeypatch.setenv("OPENROUTER_API_KEY", "unrelated-key")
+    monkeypatch.setenv("MEM0_TELEMETRY", "false")
+    from_config = Mock()
+    monkeypatch.setitem(sys.modules, "mem0", SimpleNamespace(AsyncMemory=SimpleNamespace(from_config=from_config)))
+
+    assert mem0_app._create_memory() is from_config.return_value
+    assert "OPENROUTER_API_KEY" not in os.environ
+    sdk_config = from_config.call_args.args[0]
+    assert sdk_config["llm"]["config"] == {
+        "model": "extract-model", "openai_base_url": "https://memory-llm.example/v1", "api_key": "extraction-key",
+    }
+    assert sdk_config["embedder"]["config"] == {
+        "model": "embed-model", "openai_base_url": "https://embeddings.example/v1", "api_key": "embedding-key",
+        "embedding_dims": 1024,
+    }
+
+
+def test_mem0_requires_local_model_settings_before_starting(monkeypatch):
+    monkeypatch.setattr(mem0_app.settings, "mem0", Mem0Config())
+    with pytest.raises(ValueError, match="llm_api_base, llm_api_key and llm_model"):
+        mem0_app._create_memory()
+
+    monkeypatch.setattr(mem0_app.settings, "mem0", Mem0Config(
+        llm_api_base="https://memory-llm.example/v1", llm_api_key="extraction-key", llm_model="extract-model",
+    ))
+    with pytest.raises(ValueError, match="embedding_api_base and embedding_api_key"):
+        mem0_app._create_memory()
 
 
 @pytest.mark.asyncio

@@ -40,12 +40,17 @@ class MemoryRequest(BaseModel):
 
 
 def _create_memory() -> "AsyncMemory":
+    config = settings.mem0
+    if config.llm_api_base is None or config.llm_api_key is None or config.llm_model is None:
+        raise ValueError("Mem0 requires llm_api_base, llm_api_key and llm_model in [mem0]")
+    if config.embedding_api_base is None or config.embedding_api_key is None:
+        raise ValueError("Mem0 requires embedding_api_base and embedding_api_key in [mem0]")
+
     os.environ.setdefault("MEM0_TELEMETRY", "false")
+    # Mem0's OpenAI adapter otherwise selects OpenRouter before looking at the explicit settings.
+    os.environ.pop("OPENROUTER_API_KEY", None)
     from mem0 import AsyncMemory
 
-    config = settings.mem0
-    llm = settings.llm
-    embedding_key = config.embedding_api_key
     db_url = database_url()
     conninfo = make_conninfo(**db_url.translate_connect_args(username="user", database="dbname"), **db_url.query)
     return AsyncMemory.from_config({
@@ -60,17 +65,17 @@ def _create_memory() -> "AsyncMemory":
         "llm": {
             "provider": "openai",
             "config": {
-                "model": config.llm_model or llm.default_model,
-                "openai_base_url": llm.api_base,
-                "api_key": llm.api_key,
+                "model": config.llm_model,
+                "openai_base_url": config.llm_api_base,
+                "api_key": config.llm_api_key.get_secret_value(),
             },
         },
         "embedder": {
             "provider": "openai",
             "config": {
                 "model": config.embedding_model,
-                "openai_base_url": config.embedding_api_base or llm.api_base,
-                "api_key": embedding_key.get_secret_value() if embedding_key is not None else llm.api_key,
+                "openai_base_url": config.embedding_api_base,
+                "api_key": config.embedding_api_key.get_secret_value(),
                 "embedding_dims": config.embedding_dimensions,
             },
         },
