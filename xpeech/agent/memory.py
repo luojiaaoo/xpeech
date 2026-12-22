@@ -9,7 +9,7 @@ from loguru import logger
 from pydantic import BaseModel, Field
 
 from ..provider.schema import LLMParameters, LLMResponse, ToolCallRequest, ToolFunc
-from ..utils._model_messages import remove_system_messages
+from ..utils._model_messages import remove_all_system_messages
 from ..utils.file_io import LockedFile, ensure_path
 from .prompt.consolidation import MEMORY_PROMPT, SUMMARY_TOKENS
 from .tool_executor import ToolExecutionResult
@@ -197,7 +197,7 @@ class MemoryConsolidator:
 
     async def consolidate(self, messages: list[dict[str, Any]]) -> ConsolidationResult:
         """整理对话中的重要信息，并返回结构化处理结果。"""
-        clean_messages = remove_system_messages(messages)
+        clean_messages = remove_all_system_messages(messages)
         if not clean_messages:
             return ConsolidationResult(status="skipped", message="当前上下文为空，无需记忆")
 

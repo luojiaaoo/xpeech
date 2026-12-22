@@ -16,7 +16,7 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, LLMResponse
-from xpeech.utils._model_messages import ReminderScope, is_system_message
+from xpeech.utils._model_messages import ReminderScope, get_system_messages, is_dynamic_system_message
 from xpeech.utils.helper import token_counter
 
 pytestmark = pytest.mark.usefixtures("fake_vllm_tokenizer")
@@ -47,8 +47,8 @@ async def test_context_breakdown_accumulates_blocks_and_preserves_internal_metad
     assert {"用户上下文", "长期记忆", "技能", "对话消息"} <= parts.keys()
     assert not {"身份", "工作区", "工作区指令", "人格设定", "用户信息", "工具说明", "备忘录目录"} & parts.keys()
     request_messages = provider.chat.await_args.kwargs["messages"]
-    assert "timestamp" in request_messages[1]
-    assert request_messages[2]["context_scope"] == "turn"
+    assert request_messages[1]["context_scope"] == "turn"
+    assert "timestamp" in request_messages[2]
     saved = agent.history.save.await_args.args[2]
     assert saved[1:3] == request_messages[1:3]
     total = sum(part["词元数"] for part in parts.values())
@@ -160,7 +160,7 @@ async def test_latest_history_lines_follow_long_term_memory(tmp_path, monkeypatc
     )
 
     reminder = contexts.dynamic_system_message
-    assert reminder is not None and is_system_message(reminder)
+    assert reminder is not None and is_dynamic_system_message(reminder)
     assert "<memory_context>" in contexts.system_message["content"]
     assert "`list_sessions`" in reminder["content"] and "`read_session`" in reminder["content"]
     history = reminder["content"].split("</history>", 1)[0]
@@ -178,7 +178,7 @@ async def test_latest_history_lines_follow_long_term_memory(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_run_appends_fresh_reminders_without_rewriting_the_history_prefix(tmp_path, monkeypatch):
+async def test_run_inserts_fresh_reminders_without_rewriting_the_history_prefix(tmp_path, monkeypatch):
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "test-request")
     monkeypatch.setattr(SkillsLoader, "build_skills_prompt", AsyncMock(return_value="skill catalog"))
     monkeypatch.setattr(AgentLoop, "_count_context_tokens", AsyncMock(return_value=10))
@@ -221,8 +221,9 @@ async def test_run_appends_fresh_reminders_without_rewriting_the_history_prefix(
     _ = [event async for event in agent.run(message, not_interactive=False)]
     first_request, second_request = model_requests
 
-    assert first_request[:2] == second_request[:2]
-    assert "first history excerpt" in first_request[2]["content"]
+    assert [first_request[0], first_request[2]] == second_request[:2]
+    assert "first history excerpt" in first_request[1]["content"]
+    assert "first question" in str(first_request[2]["content"])
     assert second_request[0]["content"].startswith("<system>\n")
     assert second_request[0]["content"].endswith("\n</system>")
     for tag in ("rules", "instructions", "policy", "workspace_instructions", "memory_context", "skills_context"):
@@ -231,27 +232,25 @@ async def test_run_appends_fresh_reminders_without_rewriting_the_history_prefix(
     for section in ("old identity", "old rules", "old profile", "user preference", "skill catalog"):
         assert section in second_request[0]["content"]
     assert "first history excerpt" not in str(second_request)
-    assert second_request[4]["context_scope"] == "turn"
-    assert all(
-        item["role"] == "user" and item["content"].startswith("<system-reminder>\n")
-        for item in second_request[4:]
-    )
+    reminder = second_request[3]
+    assert reminder["context_scope"] == "turn"
+    assert reminder["content"].startswith("<system-reminder>\n")
     assert [item["role"] for item in second_request] == [
         "system", "user", "assistant", "user", "user",
     ]
-    assert "second question" in str(second_request[3]["content"])
-    assert "second history excerpt" in second_request[4]["content"]
-    assert "Self-improvement Memos" in second_request[4]["content"]
+    assert "second question" in str(second_request[4]["content"])
+    assert "second history excerpt" in reminder["content"]
+    assert "Self-improvement Memos" in reminder["content"]
 
     saved = await agent.history.load(message.user_id, message.session_id, channel=message.channel)
     assert [item["role"] for item in saved] == ["user", "assistant", "user", "assistant"]
     assert "first question" in str(saved[0]["content"])
     assert "second question" in str(saved[2]["content"])
-    assert not any(is_system_message(item) for item in agent.records.append.await_args.kwargs["messages"])
+    assert not get_system_messages(agent.records.append.await_args.kwargs["messages"])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["days", "turns", "fallback"])
+@pytest.mark.parametrize("mode", ["days", "turns", "fallback", "first_turn_fallback"])
 async def test_compression_preserves_contexts_without_summarizing_them(mode, monkeypatch):
     monkeypatch.setattr("xpeech.agent.compression.SUMMARY_TOKENS", 1)
     async def count_tokens(*, messages):
@@ -265,22 +264,25 @@ async def test_compression_preserves_contexts_without_summarizing_them(mode, mon
         chat=summarize, max_accept_tokens=context_size + 100, target_tokens=context_size + 7,
         token_counter=count_tokens,
     )
+    fallback = mode.endswith("fallback")
     history = [
         {"role": "user", "timestamp": 1, "content": "o" * 40},
         {"role": "assistant", "content": "a" * 10},
-        {"role": "user", "timestamp": 10 * 86400 if mode == "days" else 2,
-         "content": "n" * 40 if mode == "fallback" else "new"},
         reminder,
+        {"role": "user", "timestamp": 10 * 86400 if mode == "days" else 2,
+         "content": "n" * 40 if fallback else "new"},
         {"role": "assistant", "content": "ok"},
     ]
+    if mode == "first_turn_fallback":
+        history = history[-3:]
 
     compressed = await compressor.compress([system, *history])
 
     assert compressed[:2] == [system, {"role": "assistant", "content": "x"}]
-    if mode != "fallback":
+    if not fallback:
         assert compressed[2:] == history[-3:]
     else:
         assert compressed[2:] == [reminder]
     summary_input = summarize.await_args.kwargs["messages"]
-    assert not any(is_system_message(item) for item in summary_input if item["role"] == "user")
+    assert not any(is_dynamic_system_message(item) for item in summary_input)
     assert sum(item["role"] == "system" for item in summary_input) == 1

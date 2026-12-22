@@ -486,11 +486,11 @@ docker compose up -d --build --force-recreate backend
 内部用 `<rules>`、`<instructions>`、`<policy>`、`<identity>`、`<workspace_instructions>`、`<memory_context>`
 及 `<skills_context>` 分段。随后是聊天历史和本轮用户请求。
 `memory/HISTORY.md` 摘录、备忘录目录及非交互模式提示分别放在 `<history>`、`<memos>` 和 `<execution_mode>` 中，
-再用一对 `<system-reminder>` 标签包裹，作为一条独立的 `user` 消息追加到本轮请求之后。
+再用一对 `<system-reminder>` 标签包裹，作为一条独立的 `user` 消息紧挨着放在最新用户请求之前。
 摘录去除末尾空白后保留最后 4 行，并提示先用 `list_sessions` 查找对应会话，再用 `read_session` 分页读取具体对话或后台执行记录。
 身份、工作区路径、四个初始化文件及运行时提醒在词元统计中汇总为“用户上下文”。
 
-每轮重新读取这些内容，同一轮的工具调用复用本轮提醒。技能通过 `read_skill` 按技能列表中的名称加载，首行给出技能目录，随后一次返回去除 YAML frontmatter 的完整正文；`always` 技能注入使用同一格式，保留解析相对引用所需的基准目录。技能文件的沙盒路径在内部使用 `sandbox_filepath` 字段，技能列表和导入 API 的响应中序列化为 `path`。技能内部的参考文档通过 `read_file` 按路径读取，即使文件名为 `SKILL.md`，也不作为独立技能加载。
+每轮重新读取这些内容，同一轮的工具调用复用本轮提醒。执行中收到用户补充消息时，提醒移到最新补充消息之前。技能通过 `read_skill` 按技能列表中的名称加载，首行给出技能目录，随后一次返回去除 YAML frontmatter 的完整正文；`always` 技能注入使用同一格式，保留解析相对引用所需的基准目录。技能文件的沙盒路径在内部使用 `sandbox_filepath` 字段，技能列表和导入 API 的响应中序列化为 `path`。技能内部的参考文档通过 `read_file` 按路径读取，即使文件名为 `SKILL.md`，也不作为独立技能加载。
 提醒消息的内部字段 `context_scope` 区分 `turn`（每轮重建的动态提示词）和 `conversation`（会话提醒）。
 压缩后的对话保留系统提示词和本轮动态提示词，生成摘要、加载历史和整理记忆时按角色及内部字段过滤这些内容。
 已写入历史的会话提醒参与正常回放。发送给模型和分词服务前移除该内部字段。无内部字段的历史提醒按普通历史消息加载。

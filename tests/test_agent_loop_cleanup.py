@@ -604,6 +604,8 @@ async def test_chat_inserts_each_queued_message_before_next_model_call(
 async def test_queued_messages_preserve_tool_context_and_json_output(turn, monkeypatch, json_output):
     agent, message = turn
     monkeypatch.setattr(loop_module, "build_user_prompt", build_user_prompt)
+    reminder = build_system_reminder("runtime context", scope=ReminderScope.TURN)
+    loop_module.build_context_messages.return_value.dynamic_system_message = reminder
     message.session_metadata = {"open_id": "alice-open-id", "initial_only": "value"}
     message.json_output = json_output
     inbox = SessionInbox(message)
@@ -626,6 +628,10 @@ async def test_queued_messages_preserve_tool_context_and_json_output(turn, monke
         nonlocal calls
         calls += 1
         assert kwargs["json_output"] is json_output
+        messages = kwargs["messages"]
+        latest_user_index = max(index for index, item in enumerate(messages) if "timestamp" in item)
+        assert messages[latest_user_index - 1] == reminder
+        assert messages.count(reminder) == 1
         if calls == 1:
             for incoming in followups:
                 assert inbox.enqueue(incoming)

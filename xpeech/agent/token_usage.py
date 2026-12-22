@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..provider.openai_provider import OpenAIProvider
-from ..utils._model_messages import remove_system_messages
+from ..utils._model_messages import remove_all_system_messages
 from ..utils.helper import token_counter
 
 
@@ -35,7 +35,7 @@ class TokenUsage:
         tool_tokens = await self.provider.chat_count_tool_tokens(messages=messages)
         components = {
             **prompt_counts,
-            "对话消息": await token_counter(remove_system_messages(messages)),
+            "对话消息": await token_counter(remove_all_system_messages(messages)),
             "系统工具": tool_tokens["system_tools"],
             "MCP 工具": tool_tokens["mcp_tools"],
         }

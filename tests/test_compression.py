@@ -12,8 +12,10 @@ from xpeech.provider.schema import LLMResponse
 from xpeech.utils._model_messages import (
     ReminderScope,
     get_system_messages,
-    remove_system_messages,
-    split_system_message_prefix,
+    is_dynamic_system_message,
+    is_fix_system_message,
+    remove_all_system_messages,
+    split_fixed_system_message_prefix,
 )
 
 
@@ -59,9 +61,11 @@ class TestMessageUtils:
         history = [*actual_messages[:1], reminder, *actual_messages[1:]]
         messages = [*prefix, *history]
 
-        assert remove_system_messages(messages) == actual_messages
+        assert [message for message in messages if is_fix_system_message(message)] == prefix[:1]
+        assert [message for message in messages if is_dynamic_system_message(message)] == [prefix[1], reminder]
+        assert remove_all_system_messages(messages) == actual_messages
         assert get_system_messages(messages) == [*prefix, reminder]
-        assert split_system_message_prefix(messages) == (prefix, history)
+        assert split_fixed_system_message_prefix(messages) == (prefix[:1], [prefix[1], *history])
 
     def test_only_timestamped_user_messages_start_turns(self):
         messages = [

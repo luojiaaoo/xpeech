@@ -12,7 +12,7 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils._model_messages import ReminderScope, remove_system_messages
+from ..utils._model_messages import ReminderScope, remove_all_system_messages
 from ..utils.database import get_async_database_engine
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
@@ -170,15 +170,16 @@ class AgentLoop:
             user_organization=self.user_organization,
             not_interactive=not_interactive,
         )
-        messages_yaml = [context_messages.system_message, *remove_system_messages(history_messages)]
+        messages_yaml = [context_messages.system_message, *remove_all_system_messages(history_messages)]
+        dynamic_system_message = context_messages.dynamic_system_message
+        if dynamic_system_message is not None:
+            messages_yaml.append(dynamic_system_message)
         # 时间戳标记真实用户请求，压缩时按完整回合切分。
         turn_messages: list[dict[str, Any]] = []
         append_turn_message(
             messages_yaml, turn_messages,
             await build_user_prompt(message=message, workspace=self.workspace),
         )
-        if context_messages.dynamic_system_message is not None:
-            messages_yaml.append(context_messages.dynamic_system_message)
 
         try:
             if inbox is not None:
@@ -283,6 +284,9 @@ class AgentLoop:
                             messages_yaml, turn_messages,
                             await build_user_prompt(message=incoming, workspace=self.workspace),
                         )
+                    if dynamic_system_message is not None:
+                        messages_yaml.remove(dynamic_system_message)
+                        messages_yaml.insert(-1, dynamic_system_message)
 
                 # 用户补充引导后，重新跟踪连续重复的工具调用。
                 anomaly_guard.observe_tool_calls([] if pending else response.tool_calls)

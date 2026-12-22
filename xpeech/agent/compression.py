@@ -5,7 +5,11 @@ from typing import Any
 from loguru import logger
 
 from ..provider.schema import LLMParameters, LLMResponse
-from ..utils._model_messages import get_system_messages, remove_system_messages, split_system_message_prefix
+from ..utils._model_messages import (
+    get_system_messages,
+    remove_all_system_messages,
+    split_fixed_system_message_prefix,
+)
 from ..utils.helper import token_counter
 from .helper import is_timestamped_user_message
 from .prompt.consolidation import SUMMARY_PROMPT, SUMMARY_TOKENS
@@ -50,7 +54,7 @@ class ConversationCompressor:
         """调用模型总结对话历史。"""
         messages_for_summary = [
             {"role": "system", "content": SUMMARY_PROMPT},
-            *remove_system_messages(messages),
+            *remove_all_system_messages(messages),
             {"role": "user", "content": "Please summarize the history messages."},
         ]
         try:
@@ -102,7 +106,7 @@ class ConversationCompressor:
         if not await self._is_within_target(fixed_context, with_summary=True):
             raise ValueError("固定上下文和工具定义过大，无法为摘要及对话保留空间，请减少预加载内容或工具。")
 
-        prefix, history_messages = split_system_message_prefix(messages)
+        prefix, history_messages = split_fixed_system_message_prefix(messages)
 
         def retain_from(index: int) -> list[Message]:
             # 对应的用户消息被摘要时，将本轮提醒保留在摘要之后。
