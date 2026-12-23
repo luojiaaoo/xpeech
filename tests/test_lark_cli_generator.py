@@ -47,7 +47,7 @@ def test_render_oauth_source_uses_non_blocking_manager_client(tmp_path: Path):
     assert "{{APP_SECRET}}" not in source
 
 
-def test_render_mycred_source_delegates_user_auth_to_executable(tmp_path: Path):
+def test_render_mycred_source_resolves_user_auth_through_token_manager(tmp_path: Path):
     config_path = tmp_path / "conf.toml"
     _write_config(config_path)
 
@@ -59,18 +59,7 @@ def test_render_mycred_source_delegates_user_auth_to_executable(tmp_path: Path):
     assert "os.Getenv(tokenManagerURLEnv)" in source
 
 
-def test_injected_user_token_never_falls_back_to_token_manager(tmp_path: Path):
-    config_path = tmp_path / "conf.toml"
-    _write_config(config_path)
-
-    source = lark_cli_generator.render_source(config_path, MYCRED_TEMPLATE_PATH)
-
-    injected_branch = source.index('if token := directUserAccessToken(); token != ""')
-    manager_request = source.index('endpoint := strings.TrimRight(managerURL, "/")')
-    assert injected_branch < manager_request
-    assert "credential.BlockError" in source[injected_branch:manager_request]
-    assert "an injected user token only supports user identity" in source
-    assert 'if directUserAccessToken() != "" { return nil }' in source
+    assert "LARKSUITE_CLI_USER_ACCESS_TOKEN" not in source
 
 
 def test_refresh_flow_requires_rotation_and_classifies_terminal_errors(

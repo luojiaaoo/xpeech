@@ -212,7 +212,7 @@ async def test_builtin_lark_skills_use_managed_auth(tmp_path):
     skills = await SkillsLoader(tmp_path, channel="web_client", user_id="test-user").list_skill_info(builtin_only=True)
     names = {skill.metadata.name for skill in skills}
 
-    assert {"lark-skills", "lark-cli-auth"} <= names
+    assert {"lark-skills", "lark-cli-auth", "lark-cli-user-token"} <= names
 
 
 @pytest.mark.parametrize("content", ["# Instructions", "---\nname: example\n# Missing closing delimiter"])

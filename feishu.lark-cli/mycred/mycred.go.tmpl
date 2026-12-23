@@ -22,7 +22,6 @@ import (
 const (
     appID = {{APP_ID}}
     httpTimeout = 10 * time.Second
-    directUserAccessTokenEnv = "LARKSUITE_CLI_USER_ACCESS_TOKEN"
     tokenManagerURLEnv = "XPEECH_TOKEN_MANAGER_URL"
 )
 
@@ -35,14 +34,6 @@ func (p *Provider) ResolveAccount(context.Context) (*credential.Account, error) 
 }
 
 func (p *Provider) ResolveToken(ctx context.Context, req credential.TokenSpec) (*credential.Token, error) {
-    if token := directUserAccessToken(); token != "" {
-        if req.Type == credential.TokenTypeUAT {
-            return &credential.Token{Value: token, Source: "env:" + directUserAccessTokenEnv}, nil
-        }
-        // A request carrying an injected user token is deliberately isolated
-        // from the token-manager. Do not fall back to tenant/bot credentials.
-        return nil, &credential.BlockError{Provider: p.Name(), Reason: "an injected user token only supports user identity"}
-    }
     tokenType := "user"
     if req.Type == credential.TokenTypeTAT { tokenType = "tenant" }
     managerURL := tokenManagerURL()
@@ -56,6 +47,7 @@ func (p *Provider) ResolveToken(ctx context.Context, req credential.TokenSpec) (
     response, err := sendManagerRequest(request, httpTimeout)
     if err != nil { return nil, fmt.Errorf("token manager unavailable: %w", err) }
     defer response.Body.Close()
+    if response.StatusCode == http.StatusUnauthorized { return nil, fmt.Errorf("invalid or expired token manager credential") }
     var body struct {
         AccessToken string `json:"access_token"`
         Scope string `json:"scope"`
@@ -67,10 +59,6 @@ func (p *Provider) ResolveToken(ctx context.Context, req credential.TokenSpec) (
         return nil, fmt.Errorf("token manager rejected token request: %s", firstNonEmpty(body.Detail.Message, response.Status))
     }
     return &credential.Token{Value: body.AccessToken, Scopes: body.Scope, Source: "xpeech:lark-token-manager"}, nil
-}
-
-func directUserAccessToken() string {
-    return strings.TrimSpace(os.Getenv(directUserAccessTokenEnv))
 }
 
 func tokenManagerURL() string { return strings.TrimRight(strings.TrimSpace(os.Getenv(tokenManagerURLEnv)), "/") }
@@ -109,7 +97,6 @@ func (p *tokenInvalidationProvider) SupportsRequestClass(class exttransport.Requ
     return class == exttransport.RequestClassPlatform
 }
 func (p *tokenInvalidationProvider) ResolveInterceptor(context.Context) exttransport.Interceptor {
-    if directUserAccessToken() != "" { return nil }
     managerURL := tokenManagerURL()
     if managerURL == "" { return nil }
     return &tokenInvalidationInterceptor{managerURL: managerURL}
@@ -120,7 +107,6 @@ func (i *tokenInvalidationInterceptor) PreRoundTrip(request *http.Request) func(
     authorization := strings.TrimSpace(request.Header.Get("Authorization"))
     token := strings.TrimSpace(strings.TrimPrefix(authorization, "Bearer "))
     if token == "" || token == authorization { return nil }
-    if token == directUserAccessToken() { return nil }
     digest := sha256.Sum256([]byte(token))
     tokenHash := hex.EncodeToString(digest[:])
     return func(response *http.Response, requestErr error) {

@@ -41,7 +41,7 @@ Shell 沙盒按用户工作区复用：首次调用时创建，同一用户的�
 每次命令使用独立 bash，并从工作区目录开始执行。正在运行或等待沙盒启动的请求会保持沙盒存活；最后一个请求结束后，
 连续空闲达到 `tool.shell.sandbox_idle_timeout_seconds`（默认 600 秒，即 10 分钟）便自动销毁沙盒及其后台进程。
 之后再次调用会创建新沙盒，工作区和 `/tmp` 文件仍然保留。`/tmp` 映射到 `cache/tmp/<user_id>`，同一用户的文件工具也可通过 `/tmp` 路径访问；缓存不做宿主机磁盘映射。
-服务关闭时也会清理所有 shell 沙盒。沙盒异常退出或切换飞书令牌认证模式时会重新创建。
+服务关闭时也会清理所有 shell 沙盒。沙盒异常退出后会重新创建。
 
 可在 `conf.toml` 中调整空闲回收时间，修改后重启服务生效：
 
@@ -259,15 +259,16 @@ Swagger 会调用 `/token` 校验密钥并签发带 channel `kid`、有效期
 - `feishu.app_secret`：飞书应用密钥
 - `feishu.output_mode`：`detailed`（默认）显示思考和工具详情，`brief` 隐藏思考并将两条助手正文之间的工具名称和参数汇总到一张折叠卡片，列表最多 3000 字符
 
-Docker 镜像会从 Gitee 仓库 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.101` 标签编译
-`lark-cli` 和非阻塞的 `/usr/local/bin/lark-cli-auth`。独立的 `lark-token-manager` 服务负责设备授权、
-令牌加密存储和周期刷新；`lark-cli` 通过内部接口取得当前 Xpeech session 的短期令牌。
+Docker 镜像基于 Gitee 仓库 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.101` 标签构建
+`lark-cli`、非阻塞的 `/usr/local/bin/lark-cli-auth` 和 `/usr/local/bin/lark-cli-user-token`。
+独立的 `lark-token-manager` 服务负责设备授权、令牌加密存储和周期刷新。
+`lark-cli` 通过内部接口取得当前 Xpeech 用户的短期令牌。
 `app_id` 会编入 CLI，修改后需要重建 backend 镜像。授权用的 `app_secret` 由服务在运行时读取，
 修改后重建相关容器即可。
 backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 的内部地址。
 
-托管模式下，backend 为每条 Shell 命令注入 `SHELL_USER_JWT`。
-`lark-cli` 和 `lark-cli-auth` 将它原样放入 Bearer 认证头，直接调用 lark-token-manager。
+backend 为每条 Shell 命令注入 `SHELL_USER_JWT`。
+`lark-cli`、`lark-cli-auth` 和 `lark-cli-user-token` 将它原样放入 Bearer 认证头，直接调用 lark-token-manager。
 其全部 `/v1/*` 接口独立校验签名、有效期和 `aud=xpeech:shell-user`，仅从通过验签的 `sub`
 提取用户 ID。调用方无需传 `user_id`，请求体、查询参数和 `x-user-id` 请求头中的身份信息均忽略。
 缺少有效令牌返回 401。`/health` 仍可匿名访问。
@@ -276,15 +277,11 @@ backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 
 聊天命令 `/feishu-auth` 按已认证用户签发同类型的短期令牌，
 有效期由 `jwt.access_token_expire_seconds` 决定。升级时需一起重建 backend 和 lark-token-manager。
 
-已有用户访问令牌时，通过环境变量 `LARKSUITE_CLI_USER_ACCESS_TOKEN` 注入即可，
-用户身份命令会直接使用该令牌，跳过 lark-token-manager 的令牌获取、迁移和失效通知。
-此时无需 `SHELL_USER_JWT`，令牌过期后由调用方替换：
+自定义飞书 OpenAPI 脚本可用 `lark-cli-user-token` 获取当前用户的 `user_access_token`。
+命令沿用 `lark-cli` 的令牌来源和授权流程，成功时向 stdout 输出一行令牌，失败时向 stderr 输出提示并返回非零状态。
+脚本应直接捕获输出用于飞书请求，避免令牌进入聊天记录或日志。示例见 [飞书用户访问令牌技能](xpeech/agent/skills/buildin/lark-cli-user-token/SKILL.md)。
 
-```bash
-LARKSUITE_CLI_USER_ACCESS_TOKEN="<lark_user_access_token>" lark-cli docs +fetch --doc "<文档 URL 或 token>" --as user
-```
-
-未提供令牌时使用下述托管认证流程。修改 CLI 后需重新构建 Docker 镜像才能生效。
+修改 CLI 后需重新构建 Docker 镜像才能生效。
 
 首次执行需要用户身份的命令时，Credential Provider 会立即返回 `authorization_required` 和授权 URL，
 不会阻塞命令。也可以先执行 `lark-cli-auth login --scope "<本次任务所需 scope>"` 或
@@ -292,10 +289,10 @@ LARKSUITE_CLI_USER_ACCESS_TOKEN="<lark_user_access_token>" lark-cli docs +fetch 
 `login` 也会返回设备授权链接。同一组权限已有待确认且未过期的链接时复用该链接。
 `login` 至少需要一个非空的
 `--scope` 或 `--domain`，两者可以组合。用户在浏览器完成设备授权后重跑原命令，
-lark-token-manager 会按 session 绑定飞书用户。令牌数据库持久化在 `data/lark-token-manager`，
+lark-token-manager 会按已认证的 Xpeech 用户 ID 绑定飞书用户。令牌数据库持久化在 `data/lark-token-manager`，
 后台任务每分钟扫描并在过期前刷新，refresh token 按单次轮换原子保存。
 飞书授权使用设备码流程，无需配置 `redirect_uri` 或暴露 callback 端口。lark-token-manager 使用飞书
-返回的 device code 有效期在后台轮询；lark-token-manager 只在 Xpeech 内部网络提供 session 级接口。
+返回的 device code 有效期在后台轮询。lark-token-manager 的接口仅在 Xpeech 内部网络提供。
 访问令牌在剩余有效期不超过 15 分钟时尝试刷新，manager 每 60 秒扫描一次，这两项无需配置。
 refresh token 的有效期以飞书返回值为准，缺少有效值时按 7 天计算。
 
