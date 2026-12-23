@@ -24,7 +24,6 @@ COPY feishu.lark-cli/generate.py /build/generate.py
 COPY feishu.lark-cli/mycred/mycred.go.tmpl /build/mycred.go.tmpl
 COPY feishu.lark-cli/oauth/main.go.tmpl /build/oauth-main.go.tmpl
 COPY feishu.lark-cli/oauth/main_test.go ./cmd/xpeech-lark-cli-auth/main_test.go
-COPY feishu.lark-cli/user-token/ ./cmd/xpeech-lark-cli-user-token/
 RUN --mount=type=bind,source=conf.toml,target=/build/conf.toml,readonly \
     uv run --no-project python /build/generate.py \
         --config /build/conf.toml \
@@ -36,10 +35,9 @@ RUN --mount=type=bind,source=conf.toml,target=/build/conf.toml,readonly \
         --output ./cmd/xpeech-lark-cli-auth/main.go
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go test ./cmd/xpeech-lark-cli-auth ./cmd/xpeech-lark-cli-user-token && \
+    CGO_ENABLED=0 go test ./cmd/xpeech-lark-cli-auth && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/larksuite/cli/internal/build.Version=${LARK_CLI_VERSION#v}" -o /out/lark-cli . && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli-auth ./cmd/xpeech-lark-cli-auth && \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli-user-token ./cmd/xpeech-lark-cli-user-token
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/lark-cli-auth ./cmd/xpeech-lark-cli-auth
 
 FROM m.daocloud.io/docker.io/library/ubuntu:24.04
 
@@ -233,7 +231,6 @@ RUN cd xpeech/subapp/channel/web_client/frontend && \
 
 COPY --from=lark-cli-builder /out/lark-cli /usr/local/bin/lark-cli
 COPY --from=lark-cli-builder /out/lark-cli-auth /usr/local/bin/lark-cli-auth
-COPY --from=lark-cli-builder /out/lark-cli-user-token /usr/local/bin/lark-cli-user-token
 
 COPY docker/cleanup_cache.py ./docker/cleanup_cache.py
 RUN printf '%s\n' '0 0 * * * cd /app && /app/.venv/bin/python docker/cleanup_cache.py > /dev/null 2>&1' | crontab -

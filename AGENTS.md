@@ -260,7 +260,7 @@ Swagger 会调用 `/token` 校验密钥并签发带 channel `kid`、有效期
 - `feishu.output_mode`：`detailed`（默认）显示思考和工具详情，`brief` 隐藏思考并将两条助手正文之间的工具名称和参数汇总到一张折叠卡片，列表最多 3000 字符
 
 Docker 镜像基于 Gitee 仓库 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.101` 标签构建
-`lark-cli`、非阻塞的 `/usr/local/bin/lark-cli-auth` 和 `/usr/local/bin/lark-cli-user-token`。
+`lark-cli` 和非阻塞的 `/usr/local/bin/lark-cli-auth`。
 独立的 `lark-token-manager` 服务负责设备授权、令牌加密存储和周期刷新。
 `lark-cli` 通过内部接口取得当前 Xpeech 用户的短期令牌。
 `app_id` 会编入 CLI，修改后需要重建 backend 镜像。授权用的 `app_secret` 由服务在运行时读取，
@@ -268,7 +268,7 @@ Docker 镜像基于 Gitee 仓库 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.
 backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 的内部地址。
 
 backend 为每条 Shell 命令注入 `SHELL_USER_JWT`。
-`lark-cli`、`lark-cli-auth` 和 `lark-cli-user-token` 将它原样放入 Bearer 认证头，直接调用 lark-token-manager。
+`lark-cli` 和 `lark-cli-auth` 将它原样放入 Bearer 认证头，直接调用 lark-token-manager。
 其全部 `/v1/*` 接口独立校验签名、有效期和 `aud=xpeech:shell-user`，仅从通过验签的 `sub`
 提取用户 ID。调用方无需传 `user_id`，请求体、查询参数和 `x-user-id` 请求头中的身份信息均忽略。
 缺少有效令牌返回 401。`/health` 仍可匿名访问。
@@ -276,10 +276,6 @@ backend 为每条 Shell 命令注入 `SHELL_USER_JWT`。
 令牌过期后需在新命令中调用托管的飞书 CLI。已发起的设备授权由令牌服务继续处理，用户可以稍后确认。
 聊天命令 `/feishu-auth` 按已认证用户签发同类型的短期令牌，
 有效期由 `jwt.access_token_expire_seconds` 决定。升级时需一起重建 backend 和 lark-token-manager。
-
-自定义飞书 OpenAPI 脚本可用 `lark-cli-user-token` 获取当前用户的 `user_access_token`。
-命令沿用 `lark-cli` 的令牌来源和授权流程，成功时向 stdout 输出一行令牌，失败时向 stderr 输出提示并返回非零状态。
-脚本应直接捕获输出用于飞书请求，避免令牌进入聊天记录或日志。示例见 [飞书用户访问令牌技能](xpeech/agent/skills/buildin/lark-cli-user-token/SKILL.md)。
 
 修改 CLI 后需重新构建 Docker 镜像才能生效。
 
