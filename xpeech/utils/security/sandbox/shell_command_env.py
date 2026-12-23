@@ -1,4 +1,4 @@
-"""Signed user credentials scoped to managed Shell commands and Feishu."""
+"""Per-command Shell environment variables and their user credentials."""
 
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -10,6 +10,11 @@ from ....exceptions import PathProtectionError
 from ...ids import validate_user_id
 
 _AUDIENCE = "xpeech:shell-user"
+
+
+def build_shell_command_env(user_id: str) -> dict[str, str]:
+    # JWT 固定有效 2 小时，供继承它的后台进程在沙盒存活期间调用飞书。
+    return {"SHELL_USER_JWT": create_shell_user_token(user_id, lifetime=timedelta(hours=2))}
 
 
 def create_shell_user_token(user_id: str, *, lifetime: timedelta) -> str:

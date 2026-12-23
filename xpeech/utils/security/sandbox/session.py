@@ -7,7 +7,6 @@ import os
 import signal
 import sys
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from ....agent.skills.skill import SkillsLoader
 from ....config.settings import settings
 from .isolation import wrap_sandbox_command
 from .schema import DEFAULT_EXEC_TIMEOUT_MS, CommandResult
-from .shell_user_jwt import create_shell_user_token
+from .shell_command_env import build_shell_command_env
 
 _WORKER_SOURCE = (Path(__file__).parent / "scripts" / "worker.py").read_text(encoding="utf-8")
 SandboxScope = tuple[str | None, Path]
@@ -182,8 +181,7 @@ class SandboxSession:
         # Only lifecycle changes and writes share the lock, never command waits.
         async with self.lock:
             await self.start(skills_loader)
-            # JWT 固定有效 2 小时，供继承它的后台进程在沙盒存活期间调用飞书。
-            command_env = {"SHELL_USER_JWT": create_shell_user_token(user_id, lifetime=timedelta(hours=2))}
+            command_env = build_shell_command_env(user_id)
             process = self.process
             request_id = self.next_request_id
             self.next_request_id += 1

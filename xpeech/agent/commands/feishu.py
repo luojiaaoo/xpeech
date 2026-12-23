@@ -8,7 +8,7 @@ import httpx
 from loguru import logger
 
 from ...config.settings import settings
-from ...utils.security.sandbox.shell_user_jwt import create_shell_user_token
+from ...utils.security.sandbox.shell_command_env import create_shell_user_token
 from ..server.schema import CommandReply, InboundMessage
 
 if TYPE_CHECKING:
