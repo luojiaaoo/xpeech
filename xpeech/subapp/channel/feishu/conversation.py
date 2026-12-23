@@ -51,7 +51,8 @@ class FeishuConversation:
         chat_id = message.chat_id
         reply_to = message.message_id
         sender_name = message.sender_name
-        received_output = False
+        completed = False
+        failed = False
         progress = FeishuProgress(
             self.tools, self.delivery, self.formatter, mode=self.output_mode,
         )
@@ -73,7 +74,18 @@ class FeishuConversation:
                 session_id=DEFAULT_SESSION_ID,
             )) as events:
                 async for event in events:
-                    received_output = True
+                    if self.output_mode == "brief":
+                        if event.event == ChatEventType.ASSISTANT:
+                            await progress.brief_tools.send_reply(chat_id, event.context)
+                            continue
+                        if event.event == ChatEventType.ERROR:
+                            failed = True
+                        elif event.event == ChatEventType.TOKEN_USAGE and not failed:
+                            try:
+                                await progress.brief_tools.send_final_reply(chat_id)
+                                completed = True
+                            except Exception:  # noqa: BLE001 - 保留工具卡上的摘要，仍发送词元统计。
+                                logger.exception("Failed to send final Feishu reply chat_id={}", chat_id)
                     if event.event in {ChatEventType.TOOL_CALL, ChatEventType.TOOL_CALL_RESULT}:
                         await progress.send_tool(chat_id, event)
                         if event.event == ChatEventType.TOOL_CALL_RESULT:
@@ -119,8 +131,6 @@ class FeishuConversation:
                     formatted = self.formatter._format_chat_event(event)
                     if formatted:
                         message, iter_content = formatted
-                        if event.event == ChatEventType.ASSISTANT:
-                            await progress.before_assistant_reply()
                         await self.delivery.channel_send(
                             to=chat_id,
                             message=message,
@@ -150,8 +160,7 @@ class FeishuConversation:
         finally:
             if active_card is not None:
                 self.interactions.interaction_cards.pop(active_card.message_id, None)
-            if received_output:
-                await progress.finish()
+            await progress.finish(completed=completed)
 
     async def _send_backend_error(
         self,

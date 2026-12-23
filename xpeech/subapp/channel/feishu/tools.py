@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from html import escape
 from typing import Any
@@ -12,7 +13,7 @@ from ..schema import ChatEvent, ChatEventType
 from .channel import XpeechFeishuChannel
 from .config import FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 from .delivery import ensure_send_success
-from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, collapsible_header, plain_text
+from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, plain_text
 
 
 def _background_status(payload: dict[str, Any]) -> str:
@@ -129,108 +130,130 @@ class FeishuTools:
 
 
 BRIEF_TOOL_LIST_MAX_CHARS = 3000
+BRIEF_PREVIEW_CHARS = 160
+BRIEF_MAX_LINES = 60
 
 
 class FeishuBriefTools:
-    """Group brief tool calls until the next assistant reply."""
+    """一轮共用一张工具卡，正文先显示摘要，只有最后一段另发回复。"""
 
     def __init__(self, channel: XpeechFeishuChannel, formatter: FeishuEventFormatter):
         self.channel = channel
         self.formatter = formatter
         self.card_id: str | None = None
         self.sequence = 0
-        self.text = ""
-        self.truncated = False
-        self.pending: dict[str, int | None] = {}
-        self.background_status = ""
+        self.next_update = 0.0
+        self.lines: list[str] = []
+        self.pending: dict[str, tuple[int, str]] = {}
+        self.last_sent = ""
+        self.last_reply = ""
 
     async def send_tool_progress(self, to: str, event: ChatEvent) -> None:
+        payload = json.loads(event.context)
         if event.event == ChatEventType.TOOL_CALL_RESULT:
-            payload = json.loads(event.context)
-            call_id = payload["tool_call_id"]
-            if call_id not in self.pending:
+            pending = self.pending.pop(payload["tool_call_id"], None)
+            if pending is None:
                 return
-            index = self.pending.pop(call_id)
-            if status := _background_status(payload):
-                self.background_status = status
-                # 简要卡跨批次复用，后续标题更新时保留每次调用的回执状态。
-                lines = self.text.split("\n")
-                if index is not None and index < len(lines):
-                    lines[index] = f"【{status}】{lines[index]}"
-                    self.text = self._truncate("\n".join(lines))
-                    await self._update_text()
-            return
+            index, title = pending
+            status = _background_status(payload) or ("成功" if payload["success"] else "失败")
+            self.lines[index] = f"• 工具 · {status} · {title}"
+        else:
+            for call in payload:
+                call_id = call["tool_call_id"]
+                if call_id in self.pending:
+                    continue
+                self.last_reply = ""  # 后续还有工具调用，上一段正文只留在时间线。
+                title = self.formatter._format_tool_title(call, single_line=True)
+                self.pending[call_id] = (len(self.lines), title)
+                self.lines.append(f"• 工具 · 执行中 · {title}")
+        if self.lines:
+            await self._publish(to)
 
-        calls = json.loads(event.context)
-        if not calls:
+    async def send_reply(self, to: str, content: str | AsyncIterator[str]) -> None:
+        reply = ""
+        if isinstance(content, str):
+            if not content:
+                return
+            reply = content
+            self.lines.append("")
+        else:
+            loop = asyncio.get_running_loop()
+            async for chunk in content:
+                if not chunk:
+                    continue
+                if not reply:
+                    self.lines.append("")
+                reply += chunk
+                if loop.time() >= self.next_update and len(self.lines[-1]) < BRIEF_PREVIEW_CHARS:
+                    self.lines[-1] = self._reply_line(reply)
+                    await self._publish(to)
+            if not reply:
+                return
+        self.last_reply = reply
+        self.lines[-1] = self._reply_line(reply)
+        await self._publish(to)
+
+    def _reply_line(self, reply: str) -> str:
+        return self.formatter._truncate("• 回复 · " + " ".join(reply.split()), BRIEF_PREVIEW_CHARS)
+
+    async def send_final_reply(self, to: str) -> None:
+        if not self.last_reply or self.pending:
             return
-        if not self.pending:
-            self.background_status = ""
-        new_text = self.text
-        first_index = len(self.text.split("\n")) if self.text else 0
-        for index, call in enumerate(calls, start=first_index):
-            self.pending[call["tool_call_id"]] = None if self.truncated else index
-            if not self.truncated:
-                line = self.formatter._format_tool_title(call, single_line=True)
-                new_text = self._truncate(f"{new_text}\n{line}" if new_text else line)
-        changed = new_text != self.text
-        self.text = new_text
-        if not self.text:
+        message = self.formatter.format_final_reply(self.last_reply)
+        result = await self.channel.send(to=to, message=message)
+        ensure_send_success(result, operation="send final reply")
+        self.lines.pop()
+        self.last_reply = ""
+
+    def _summary(self, status: str) -> str:
+        # 优先缩短各行，极长时间线保留近期记录，并标出省略条数。
+        lines = self.lines[-BRIEF_MAX_LINES:]
+        if len(lines) < len(self.lines):
+            status += f"（已省略更早的 {len(self.lines) - len(lines)} 条记录）"
+        if not lines:
+            return status
+        limit = (BRIEF_TOOL_LIST_MAX_CHARS - len(status)) // len(lines) - 1
+        return "\n".join([status] + [self.formatter._truncate(line, limit) for line in lines])
+
+    async def _publish(self, to: str) -> None:
+        text = self._summary("工作中…")
+        if text == self.last_sent:
             return
         if self.card_id is None:
             card = {
                 "schema": "2.0",
                 "config": {"streaming_mode": True, "summary": {"content": ""}},
                 "body": {"elements": [{
-                    "tag": "collapsible_panel", "element_id": "panel", "expanded": False,
-                    "header": collapsible_header("调用工具中..."),
-                    "elements": [{"tag": "div", "element_id": "main", "text": plain_text(self.text)}],
+                    "tag": "div", "element_id": "main", "text": {**plain_text(text), "text_size": "notation"},
                 }]},
             }
             self.card_id = await self.channel.create_card_instance(card)
             result = await self.channel.send_card_by_reference(to, self.card_id)
             ensure_send_success(result, operation="send brief tool card")
-        elif changed:
-            await self._update_text()
+        else:
+            await self._update_text(text)
+        self.last_sent = text
+        self.next_update = asyncio.get_running_loop().time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 
-    def _truncate(self, text: str) -> str:
-        if len(text) <= BRIEF_TOOL_LIST_MAX_CHARS:
-            return text
-        self.truncated = True
-        return text[:BRIEF_TOOL_LIST_MAX_CHARS - 1].removesuffix("\n") + "…"
-
-    async def _update_text(self) -> None:
-        await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
+    async def _update_text(self, text: str) -> None:
+        if (delay := self.next_update - asyncio.get_running_loop().time()) > 0:
+            await asyncio.sleep(delay)
         self.sequence += 1
         await self.channel.patch_card_element(
-            self.card_id, "main", {"text": plain_text(self.text)}, sequence=self.sequence,
+            self.card_id, "main", {"text": {**plain_text(text), "text_size": "notation"}}, sequence=self.sequence,
         )
 
-    async def finish_tool_progress(self) -> None:
-        card_id = self.card_id
-        if card_id is None:
+    async def finish_tool_progress(self, *, completed: bool) -> None:
+        if self.card_id is None:
             return
-
-        if not self.pending:
-            await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
-            self.sequence += 1
-            title = self.background_status or "完成工具调用"
-            try:
-                await self.channel.patch_card_element(
-                    card_id, "panel", {"header": collapsible_header(title)}, sequence=self.sequence,
-                )
-            except Exception:  # noqa: BLE001 - 卡片状态更新失败不应中断正文发送。
-                logger.exception("Failed to complete Feishu tool card card_id={}", card_id)
-
+        for index, title in self.pending.values():
+            self.lines[index] = f"• 工具 · 已中断 · {title}"
+        try:
+            await self._update_text(self._summary("已完成" if completed and not self.pending else "已中断"))
+        except Exception:  # noqa: BLE001 - 状态更新失败仍需关闭流式卡片。
+            logger.exception("Failed to complete Feishu brief card card_id={}", self.card_id)
         self.sequence += 1
         try:
-            await self.channel.finish_streaming_card(card_id, sequence=self.sequence)
-        except Exception:  # noqa: BLE001 - 卡片清理失败不应中断正文发送。
-            logger.exception("Failed to finish Feishu tool card card_id={}", card_id)
-        finally:
-            self.card_id = None
-            self.sequence = 0
-            self.text = ""
-            self.truncated = False
-            self.pending.clear()
-            self.background_status = ""
+            await self.channel.finish_streaming_card(self.card_id, sequence=self.sequence)
+        except Exception:  # noqa: BLE001
+            logger.exception("Failed to finish Feishu brief card card_id={}", self.card_id)

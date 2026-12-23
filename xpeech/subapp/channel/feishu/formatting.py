@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from collections.abc import AsyncIterator, Iterator
 from html import escape
 from typing import Any, NotRequired, TypedDict
@@ -161,6 +162,26 @@ OUTPUT_EVENT_TYPES: dict[ChatEventType, OutputEventType] = {
 
 class FeishuEventFormatter:
     """根据标准化聊天事件构建飞书卡片。"""
+
+    def format_final_reply(self, content: str) -> dict[str, Any]:
+        """简要模式在本轮结束后一次发送正文，给卡片结构预留空间。"""
+        output = OUTPUT_EVENT_TYPES[ChatEventType.ASSISTANT]
+        text = ensure_markdown(content)
+        if len(json.dumps(text, ensure_ascii=False).encode()) > 28_000:
+            limit = bisect_right(
+                range(1, min(len(text), 28_000) + 1), 27_900,
+                key=lambda end: len(json.dumps(text[:end], ensure_ascii=False).encode()),
+            )
+            preview = ensure_markdown(content, limit)
+            parts = list(_markdown_parts(preview, close_unfinished=True))
+            text = "".join(part for part, _ in parts)
+            if len(json.dumps(text, ensure_ascii=False).encode()) > 27_950:
+                text = "".join(part for part, _ in parts[:-1])
+            text += "\n\n（正文过长，已截断）"
+        element = {
+            "tag": "markdown", "content": text, "text_size": output["text_size"], "icon": output["icon"],
+        }
+        return {"card": {"schema": "2.0", "body": {"elements": [element]}}}
 
     def _format_chat_event_content(self, event: ChatEvent) -> str:
         content = event.context
