@@ -287,6 +287,13 @@ async def test_chat_uses_all_registered_tools():
 async def test_parse_response_streams_text_and_assembles_tool_calls():
     async def upstream():
         yield stream_chunk(delta=SimpleNamespace(reasoning_content="why ", content=None, tool_calls=None))
+        yield stream_chunk(delta=SimpleNamespace(reasoning="this ", content=None, tool_calls=None))
+        yield stream_chunk(
+            delta=SimpleNamespace(reasoning_content="", reasoning="works ", content=None, tool_calls=None),
+        )
+        yield stream_chunk(
+            delta=SimpleNamespace(reasoning_content="well", reasoning="duplicate", content=None, tool_calls=None),
+        )
         yield stream_chunk(delta=SimpleNamespace(reasoning_content=None, content="hello ", tool_calls=None))
         yield stream_chunk(
             delta=SimpleNamespace(
@@ -332,6 +339,9 @@ async def test_parse_response_streams_text_and_assembles_tool_calls():
 
     assert chunks == [
         ("reasoning_content", "why "),
+        ("reasoning_content", "this "),
+        ("reasoning_content", "works "),
+        ("reasoning_content", "well"),
         ("reasoning_content_end", None),
         ("content", "hello "),
         ("content_end", None),
@@ -342,7 +352,7 @@ async def test_parse_response_streams_text_and_assembles_tool_calls():
         ("tool_calls", ToolCallChunk(index=0, arguments='"xpeech"}')),
         ("tool_calls_end", None),
     ]
-    assert response.reasoning == "why "
+    assert response.reasoning == "why this works well"
     assert response.content == "hello world"
     assert response.tool_calls == [
         ToolCallRequest(id="call-1", name="search", arguments={"query": "xpeech"})
