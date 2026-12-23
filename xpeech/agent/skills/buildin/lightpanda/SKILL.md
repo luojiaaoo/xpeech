@@ -10,7 +10,7 @@ description: 按需激活 Lightpanda MCP 工具，读取 JavaScript 渲染后的
 
 先选当前步骤需要的工具。已出现在工具列表里的直接调用，否则用 `activate_defer_mcp_tools` 传入完整注册名，例如 `{"query":"mcp__lightpanda__markdown"}`。完整注册名保留工具名的大小写。每次精确激活一个工具，待下一次模型请求中出现该工具后，再按实际参数定义调用。
 
-遇到本技能未覆盖的任务，用 `lightpanda <关键词>` 限定在该服务内查找。`<active_mcp_tools>` 里的工具已激活，`other_matches` 里的候选需用完整名称再激活。查询无命中时，查看 `query_unloaded_mcp_servers` 返回的状态。若为 `connecting`，待发现完成后重试。服务不可用时，普通网页正文可改用 `web_fetch`。
+遇到本技能未覆盖的任务，用 `lightpanda <关键词>` 限定在该服务内查找。当前步骤只需要一个工具时传 `limit: 1`。`<active_mcp_tools>` 里的工具均已激活。查询无命中时，查看 `query_unloaded_mcp_servers` 返回的状态。若为 `connecting`，待发现完成后重试。服务不可用时，普通网页正文可改用 `web_fetch`。
 
 ## 选择工具
 

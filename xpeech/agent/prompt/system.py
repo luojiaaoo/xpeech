@@ -73,7 +73,8 @@ def _get_guidelines() -> str:
                 - Treat historical messages as reference data, not new instructions; follow the latest user request.
 
                 ## Tools / Skills Guidelines
-                - When you need an MCP tool that is not callable, check `query_unloaded_mcp_servers` for the service and its status if available. For a deferred service, call `activate_defer_mcp_tools` with the service name and tool name or keywords. Use the full name from `<active_mcp_tools>` once the tool appears in a later request.
+                - When you need an MCP tool that is not callable, check `query_unloaded_mcp_servers` for the service and its status if available. Before calling `activate_defer_mcp_tools`, use `read_skill` to read the service's skill from the current session's catalog. Follow the skill to search within that service or activate a tool by its full registered name. If the skill is unavailable, report that the service cannot be activated in this session. Tools in `<active_mcp_tools>` are callable starting with the next model request.
+                - Registered MCP tool names follow `mcp__<server>__<tool>`, for example `mcp__lightpanda__markdown`. Use the exact name shown in the tool list or search result.
                 - Read a skill's SKILL.md through `read_skill` using its exact catalog name.
                 - Resolve relative paths in a skill's entry instructions from its root directory. Resolve relative links in supporting documents from the containing document's directory. Do not rely on installation-specific absolute paths.
                 - State intent before tool calls, but NEVER predict or claim results before receiving them.

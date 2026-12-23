@@ -782,7 +782,9 @@ def echo(message: Message):
 
 可以在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置 MCP Server。启动会话时，Xpeech 会在后台并发连接并发现工具，首次对话无需等待 MCP 连接。同一用户的并发会话共享连接和发现任务。默认情况下，服务就绪后，其工具会自动出现在后续模型请求中。
 
-设置 `defer_loading = true` 后，发现的工具先进入目录，模型通过 `activate_defer_mcp_tools` 按需查找。可以使用服务名列举工具，在服务名后加名称或关键词进行搜索，也可按完整注册名查找单个工具。每次最多激活 8 个命中，另列出最多 16 个备选。工具定义从下一次模型请求起可用。只要调用及其结果仍保留在当前上下文中，激活就会继续生效。
+接入方为 MCP 服务启用 `defer_loading = true` 时，应随服务提供对应的 `SKILL.md`，并让使用该服务的会话能够读取它。技能应说明对应的 MCP 服务名、适用场景和工具选择。模型先通过 `read_skill` 读取该技能，再通过 `activate_defer_mcp_tools` 按需激活工具。Lightpanda 的技能由 Xpeech 内置。
+
+已知完整注册名时可精确激活单个工具，也可用服务名加名称或关键词在该服务内搜索。只填服务名时，按注册名排序返回最多 `limit` 个工具。`limit` 限制本次返回的工具总数，取值为 1 到 8 的整数，省略或传 `null` 时默认为 8。返回的工具全部激活，工具定义从下一次模型请求起可用。只要调用及其结果仍保留在当前上下文中，激活就会继续生效。
 
 `query_unloaded_mcp_servers` 即时列出未加载或启用了延迟加载的服务，包含模型可见服务名、用途和状态。查询只读取本地状态，不等待连接或探测远端。
 普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
@@ -809,6 +811,7 @@ tool_timeout = 30
 [tool.mcpServers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
+# 接入方需随服务提供会话可读取的 my-api 技能。
 defer_loading = true
 transport = "sse"
 command_authorization_token_template = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
@@ -853,7 +856,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
-- `defer_loading`：默认 `false`。设为 `true` 后，仅将当前上下文中已激活的工具定义发送给模型。
+- `defer_loading` 默认为 `false`。设为 `true` 时，模型按接入方提供的对应技能激活并加载工具定义。
 - `execution_request_tools`：需要用户确认的 MCP 原始工具名或通配模式，默认 `[]`；`["*"]` 表示所有已启用工具都需要确认。例如 `["write_*", "delete_*"]`。
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。
 - `tool_timeout`：单次 MCP 工具调用超时时间，单位秒。
