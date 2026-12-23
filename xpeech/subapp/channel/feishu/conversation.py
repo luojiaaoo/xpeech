@@ -50,6 +50,8 @@ class FeishuConversation:
         chat_id = message.chat_id
         reply_to = message.message_id
         sender_name = message.sender_name
+        completed = False
+        failed = False
         progress = FeishuProgress(
             self.tools, self.delivery, self.formatter, mode=self.output_mode,
         )
@@ -70,6 +72,18 @@ class FeishuConversation:
                 "feishu",
                 session_id=DEFAULT_SESSION_ID,
             ):
+                if self.output_mode == "brief":
+                    if event.event == ChatEventType.ASSISTANT:
+                        await progress.brief_tools.send_reply(chat_id, event.context)
+                        continue
+                    if event.event == ChatEventType.ERROR:
+                        failed = True
+                    elif event.event == ChatEventType.TOKEN_USAGE and not failed:
+                        try:
+                            await progress.brief_tools.send_final_reply(chat_id, reply_to)
+                            completed = True
+                        except Exception:  # noqa: BLE001 - 保留工具卡上的摘要，仍发送词元统计。
+                            logger.exception("Failed to send final Feishu reply chat_id={}", chat_id)
                 if event.event in {ChatEventType.TOOL_CALL, ChatEventType.TOOL_CALL_RESULT}:
                     # for_yxl still exposes tuple calls and result IDs as `id`.
                     # Normalize at the channel boundary to preserve its Web API.
@@ -114,8 +128,6 @@ class FeishuConversation:
                 formatted = self.formatter._format_chat_event(event)
                 if formatted:
                     message, iter_content = formatted
-                    if event.event == ChatEventType.ASSISTANT:
-                        await progress.before_assistant_reply()
                     await self.delivery.channel_send(
                         to=chat_id,
                         message=message,
@@ -145,7 +157,7 @@ class FeishuConversation:
         finally:
             for message_id in question_message_ids:
                 self.questions.question_cards.pop(message_id, None)
-            await progress.finish()
+            await progress.finish(completed=completed)
 
     async def _send_backend_error(
         self,
