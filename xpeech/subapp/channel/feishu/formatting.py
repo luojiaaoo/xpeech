@@ -50,9 +50,14 @@ def _markdown_parts(content: str, *, close_unfinished: bool = False) -> Iterator
         yield text, bool(fence)
 
 
-def ensure_markdown(content: str, max_chars: int | None = None) -> str:
+def ensure_markdown(
+    content: str, max_chars: int | None = None, *, close_unfinished: bool = False,
+) -> str:
     """保留代码块原文，仅转义正文中的 XML/HTML，避免被解析为飞书标签。"""
-    parts = [(text if code else escape(text, quote=False), code) for text, code in _markdown_parts(content)]
+    parts = [
+        (text if code else escape(text, quote=False), code)
+        for text, code in _markdown_parts(content, close_unfinished=close_unfinished)
+    ]
     content = "".join(text for text, _ in parts)
     if max_chars is not None and len(content) > max_chars:
         if max_chars <= 0:

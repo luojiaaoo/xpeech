@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 
 from lark_channel import SendResult
 from loguru import logger
@@ -25,6 +25,64 @@ def ensure_send_success(
     return result
 
 
+class FeishuStreamingCard:
+    """Keep sequence numbers and update timing across several text streams."""
+
+    def __init__(self, channel: XpeechFeishuChannel, card_id: str):
+        self.channel = channel
+        self.card_id = card_id
+        self.sequence = 0
+        self.next_update_at = 0.0
+
+    async def next_sequence(self) -> int:
+        loop = asyncio.get_running_loop()
+        if (delay := self.next_update_at - loop.time()) > 0:
+            await asyncio.sleep(delay)
+        self.next_update_at = loop.time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
+        self.sequence += 1
+        return self.sequence
+
+    async def stream(
+        self,
+        element_id: str,
+        iter_content: AsyncIterator[str],
+        format_content: Callable[[str], str] = ensure_markdown,
+        *,
+        first_chunk: str = "",
+    ) -> str:
+        accumulated = first_chunk
+        last_sent = format_content(first_chunk)
+        loop = asyncio.get_running_loop()
+        if last_sent:
+            await self._update_text(element_id, last_sent)
+        else:
+            self.next_update_at = max(
+                self.next_update_at, loop.time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS,
+            )
+
+        async for token in iter_content:
+            accumulated += token
+            if not token or loop.time() < self.next_update_at:
+                continue
+            content = format_content(accumulated)
+            if content != last_sent:
+                await self._update_text(element_id, content)
+                last_sent = content
+
+        content = format_content(accumulated)
+        if content != last_sent:
+            await self._update_text(element_id, content)
+        return accumulated
+
+    async def _update_text(self, element_id: str, content: str) -> None:
+        await self.channel.update_card_element_content(
+            self.card_id, element_id, content, sequence=await self.next_sequence(),
+        )
+
+    async def finish(self) -> None:
+        await self.channel.finish_streaming_card(self.card_id, sequence=await self.next_sequence())
+
+
 class FeishuDelivery:
     """直接发送独立消息和流式卡片。"""
 
@@ -41,48 +99,12 @@ class FeishuDelivery:
         if not iter_content:
             return await self.channel.send(to=to, message=message, opts=opts)
 
-        card_id = await self.channel.create_card_instance(message["card"])
-        send_result = await self.channel.send_card_by_reference(
-            to,
-            card_id,
-            **(opts or {}),
-        )
+        card = FeishuStreamingCard(self.channel, await self.channel.create_card_instance(message["card"]))
+        send_result = await self.channel.send_card_by_reference(to, card.card_id, **(opts or {}))
         if not send_result.success:
             raise RuntimeError(send_result.error)
-
-        seq = 0
-        accumulated = ""
-        last_sent = ""
-        loop = asyncio.get_running_loop()
-        update_interval = FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
-        next_update_at = loop.time() + update_interval
-
-        async for token in iter_content:
-            accumulated += token
-            if loop.time() < next_update_at:
-                continue
-            seq += 1
-            await self.channel.update_card_element_content(
-                card_id,
-                "main",
-                ensure_markdown(accumulated),
-                sequence=seq,
-            )
-            last_sent = accumulated
-            next_update_at = loop.time() + update_interval
-
-        if accumulated != last_sent:
-            await asyncio.sleep(max(0, next_update_at - loop.time()))
-            seq += 1
-            await self.channel.update_card_element_content(
-                card_id,
-                "main",
-                ensure_markdown(accumulated),
-                sequence=seq,
-            )
-
-        seq += 1
-        await self.channel.finish_streaming_card(card_id, sequence=seq)
+        await card.stream("main", iter_content)
+        await card.finish()
         return send_result
 
     async def channel_send(

@@ -3,6 +3,8 @@ from collections.abc import Callable
 from typing import Any
 
 from lark_channel import FeishuChannel, MergeForwardContent
+from lark_channel.api.cardkit.v1.model.batch_update_card_request import BatchUpdateCardRequest
+from lark_channel.api.cardkit.v1.model.batch_update_card_request_body import BatchUpdateCardRequestBody
 from lark_channel.api.cardkit.v1.model.patch_card_element_request import PatchCardElementRequest
 from lark_channel.api.cardkit.v1.model.patch_card_element_request_body import PatchCardElementRequestBody
 from lark_channel.channel.normalize.merge_forward import MergeForwardExpander
@@ -68,6 +70,27 @@ class XpeechFeishuChannel(FeishuChannel):
         response = await self.client.cardkit.v1.card_element.apatch(request)
         if not response.success():
             raise RuntimeError(f"Feishu update card element failed: {response.code}: {response.msg}")
+
+    async def replace_card_element(
+        self, card_id: str, element_id: str, replacement: dict[str, Any], sequence: int,
+    ) -> None:
+        actions = [
+            {
+                "action": "add_elements",
+                "params": {"type": "insert_before", "target_element_id": element_id, "elements": [replacement]},
+            },
+            {"action": "delete_elements", "params": {"element_ids": [element_id]}},
+        ]
+        body = (
+            BatchUpdateCardRequestBody.builder()
+            .actions(json.dumps(actions, ensure_ascii=False))
+            .sequence(sequence)
+            .build()
+        )
+        request = BatchUpdateCardRequest.builder().card_id(card_id).request_body(body).build()
+        response = await self.client.cardkit.v1.card.abatch_update(request)
+        if not response.success():
+            raise RuntimeError(f"Feishu replace card element failed: {response.code}: {response.msg}")
 
     async def _through_action_safety(
         self,

@@ -1,5 +1,6 @@
 import json
 import re
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -322,12 +323,17 @@ class JWTConfig(BaseModel):
         return self
 
 
+class FeishuOutputMode(StrEnum):
+    DETAILED = "detailed"
+    BRIEF = "brief"
+
+
 class FeishuConfig(BaseModel):
     """Feishu channel configuration settings."""
 
     app_id: str
     app_secret: str
-    output_mode: Literal["detailed", "brief"] = "detailed"
+    output_mode: FeishuOutputMode = FeishuOutputMode.DETAILED
 
 
 class LoggingConfig(BaseModel):
