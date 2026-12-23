@@ -828,10 +828,12 @@ Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的�
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
-服务可以设置 `defer_loading = true`，由 `activate_defer_mcp_tools` 按名称和说明对当前请求已注册的延迟工具做 BM25 搜索。连接断开时，已注册的工具仍可搜索，调用时会尝试重连，并将失败结果交给模型。返回值的 `<active_mcp_tools>` 标签逐行列出本次前 8 个命中的完整注册名，零命中时标签内容为空。标签后的 JSON 中，`other_matches` 列出其余最多 16 个候选名称，`connecting_servers` 列出正在连接或发现工具的延迟 MCP 服务名。
+服务设置 `defer_loading = true` 时，接入方需为服务提供当前会话可读取的 `SKILL.md`，说明 MCP 服务名、适用场景和工具选择。模型先通过 `read_skill` 读取对应技能，再用 `activate_defer_mcp_tools` 按需激活。Lightpanda 的技能由 Xpeech 内置。
+
+已知完整注册名时可精确激活单个工具，也可用服务名加工具名称或关键词在该服务内进行 BM25 搜索。只填服务名时，按注册名排序返回前 `limit` 个工具。`limit` 接受 1 到 8 的整数，省略或传 `null` 时默认为 8。返回的工具全部激活，`<active_mcp_tools>` 标签逐行列出其完整注册名，零命中时标签内容为空。标签后的 JSON 中，`connecting_servers` 列出正在连接或发现工具的延迟 MCP 服务名。连接断开时，已注册的工具仍可搜索，调用时会尝试重连，并将失败结果交给模型。
 每次模型请求合并上下文中与搜索调用匹配的工具结果，从标签提取工具名并去重，将其中当前已注册的工具加入请求的 `tools`，模型可直接调用。一次模型响应中的多次搜索和后续搜索的命中均可合并，零命中仅贡献空名单。上下文压缩按普通历史处理搜索记录，某工具的所有命中结果都被压缩掉后，需要重新搜索才能调用该工具。默认加载的工具持续可用。
 
-Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道未加载或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名，`activated_tools` 使用模型工具定义中的完整注册名。
+Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道未加载或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名。
 
 查询只读取本地状态，不等待连接或探测远端。普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
 `idle` 时无需等待，已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
@@ -858,6 +860,7 @@ tool_timeout = 30
 [tool.mcpServers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
+# 接入方需随服务提供会话可读取的 my-api 技能。
 defer_loading = true
 transport = "sse"
 command_authorization_token_template = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
@@ -902,7 +905,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
-- `defer_loading`：为 `true` 时，工具经 `activate_defer_mcp_tools` 命中后才向模型发送完整定义，默认 `false`。
+- `defer_loading`：默认为 `false`。设为 `true` 时，模型按接入方提供的对应技能激活并加载工具定义。
 - `execution_request_tools`：需要用户确认的 MCP 原始工具名或通配模式，默认 `[]`；`["*"]` 表示所有已启用工具都需要确认。例如 `["write_*", "delete_*"]`。
 - `execution_request_tool_prompts`：工具名或通配模式到判断提示词的字典，默认 `{}`。仅对 `execution_request_tools` 命中的工具生效；匹配提示词后由模型填写 `request_user_confirmation` 决定是否询问，未匹配时每次都询问。多个 key 匹配时，使用配置顺序中的第一个。
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。

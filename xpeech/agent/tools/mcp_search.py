@@ -21,13 +21,12 @@ _WORD = re.compile(r"[^\W_]+")
 _K1 = 1.2
 _B = 0.75
 _NAME_WEIGHT = 2
-_MAX_ACTIVE = 8
-_MAX_ADDITIONAL = 16
+_MAX_RESULTS = 8
 _ACTIVATION_TOOL = "activate_defer_mcp_tools"
 _MCP_TOOL_NAME = r"mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+"
 _RESULT_PREFIX = r"(?:【工具调用】[^\n]*\n\n)?"
 _ACTIVE_TOOLS_RESULT = re.compile(
-    _RESULT_PREFIX + rf"<active_mcp_tools>\n((?:{_MCP_TOOL_NAME}\n){{0,{_MAX_ACTIVE}}})</active_mcp_tools>(?=\n|\Z)"
+    _RESULT_PREFIX + rf"<active_mcp_tools>\n((?:{_MCP_TOOL_NAME}\n)*)</active_mcp_tools>(?=\n|\Z)"
 )
 
 
@@ -59,12 +58,10 @@ def active_defer_mcp_tool_names(messages: Sequence[dict[str, Any]]) -> tuple[str
     return tuple(names)
 
 
-def _format_activation_result(
-    selected: Sequence[str], other_matches: Sequence[str], connecting_servers: Sequence[str],
-) -> str:
+def _format_activation_result(selected: Sequence[str], connecting_servers: Sequence[str]) -> str:
     activation = "\n".join(("<active_mcp_tools>", *selected, "</active_mcp_tools>"))
     details = json.dumps(
-        {"other_matches": other_matches, "connecting_servers": connecting_servers},
+        {"connecting_servers": connecting_servers},
         ensure_ascii=False,
         indent=2,
     )
@@ -98,7 +95,7 @@ class ToolSearchIndex:
             name: _K1 * (1 - _B + _B * length / average) for name, length in lengths.items()
         }
 
-    def search(self, query: str) -> list[str]:
+    def search(self, query: str, *, limit: int) -> list[str]:
         scores: Counter[str] = Counter()
         total = len(self._length_norm)
         for term in sorted(set(_tokens(query))):
@@ -109,16 +106,23 @@ class ToolSearchIndex:
                 weight = count * (_K1 + 1) / (count + self._length_norm[name])
                 scores[name] += inverse_frequency * weight
 
-        return sorted(scores, key=lambda name: (-scores[name], name))[:_MAX_ACTIVE + _MAX_ADDITIONAL]
+        return sorted(scores, key=lambda name: (-scores[name], name))[:limit]
 
 
 class ActivateDeferMCPToolsArgs(BaseModel):
     query: str = Field(
         pattern=r"\S",
         description=(
-            "只填 query_unloaded_mcp_servers 返回的服务名可列出该服务的工具。"
-            "在服务名后追加工具名或用途关键词可在该服务内搜索，例如 `crm export_customers` 或 `crm 导出客户`。"
-            "填写完整注册名可精确激活单个工具，例如 `mcp__crm__export_customers`。"
+            "根据已加载的对应技能选择服务和工具。知道完整注册名时直接填写，例如 `mcp__lightpanda__markdown`。"
+            "需要搜索时，填写服务名和关键词，例如 `lightpanda 网页正文`。"
+            "只填服务名时，按工具注册名排序取前 `limit` 项。"
+        ),
+    )
+    limit: int | None = Field(
+        default=None, strict=True, ge=1, le=_MAX_RESULTS,
+        description=(
+            f"限制本次搜索激活的工具数，接受 1 到 {_MAX_RESULTS} 的整数。"
+            f"省略或传 `null` 时使用 {_MAX_RESULTS}。只需要一个工具时可传 `1`。"
         ),
     )
 
@@ -133,18 +137,22 @@ def build_activate_defer_mcp_tools(
     }
 
     async def activate_defer_mcp_tools(args: ActivateDeferMCPToolsArgs) -> str:
-        """查找并激活尚未出现在工具列表里的延迟 MCP 工具。任务需要某个延迟 MCP 的能力且当前没有合适工具时，先调用本工具。
+        """当当前工具列表里没有合适的工具时，搜索并激活延迟加载的 MCP 工具。
 
-        可以根据 query_unloaded_mcp_servers 工具描述中的服务用途选择服务，再用服务名、动作或业务对象的关键词搜索。
-        <active_mcp_tools> 列出本次前 8 个命中的完整注册名，从下一次模型请求起可直接调用。
-        已注册工具可在连接断开时继续搜索，连接问题由实际工具调用返回。
-        上下文保留的搜索命中会合并，零命中时标签内为空。标签后的 JSON 包含 other_matches（其余最多 16 个候选）
-        和 connecting_servers（正在连接或发现工具的延迟 MCP 服务名）。可用候选的完整注册名再次搜索。
+        激活前，用 `read_skill` 读取当前会话中该服务的技能，再按技能说明搜索或精确激活工具。
+        当前会话缺少对应技能时，向用户说明该服务暂时无法按需激活。
+
+        从下一次模型请求起，可按 `<active_mcp_tools>` 中的完整注册名调用工具。
+        搜索调用及其结果保留在当前上下文期间，激活的工具会继续可用。
+
+        如果没找到所需工具，且目标服务出现在 `connecting_servers` 中，
+        说明服务仍在连接或发现工具，可以稍后重试。
         """
         connecting_servers = [
             name for name, registration in servers.items() if registration.get_status()["status"] == "connecting"
         ]
         query = args.query.strip()
+        limit = args.limit if args.limit is not None else _MAX_RESULTS
         searchable_tools = provider.total_defer_mcp_tools
         parts = query.split(maxsplit=1)
         if re.fullmatch(_MCP_TOOL_NAME, query):
@@ -155,11 +163,11 @@ def build_activate_defer_mcp_tools(
                 name: tool for name, tool in searchable_tools.items() if tool.mcp_server_name == service_name
             }
             if len(parts) == 1:
-                names = sorted(searchable_tools)[:_MAX_ACTIVE + _MAX_ADDITIONAL]
+                names = sorted(searchable_tools)[:limit]
             else:
-                names = ToolSearchIndex(searchable_tools).search(parts[1])
+                names = ToolSearchIndex(searchable_tools).search(parts[1], limit=limit)
         else:
-            names = ToolSearchIndex(searchable_tools).search(query)
-        return _format_activation_result(names[:_MAX_ACTIVE], names[_MAX_ACTIVE:], connecting_servers)
+            names = ToolSearchIndex(searchable_tools).search(query, limit=limit)
+        return _format_activation_result(names, connecting_servers)
 
     return activate_defer_mcp_tools

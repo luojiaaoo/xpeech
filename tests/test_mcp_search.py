@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from pydantic import ValidationError
 from uuid6 import uuid7
 
 from xpeech.agent import loop as loop_module
@@ -65,6 +66,19 @@ def test_activation_follows_retained_search_results():
     summary = {"role": "assistant", "content": old[1]["content"]}
     assert active_defer_mcp_tool_names([*old, *recent]) == ("mcp__crm__archive", "mcp__crm__export")
     assert active_defer_mcp_tool_names([summary, old[1], *unrelated, *legacy, *recent]) == ("mcp__crm__export",)
+
+
+def test_activation_reads_all_tools_in_saved_result():
+    names = tuple(f"mcp__crm__archive_{number:02d}" for number in range(13))
+    saved_result = "\n".join(("<active_mcp_tools>", *names, "</active_mcp_tools>"))
+
+    assert active_defer_mcp_tool_names(search_messages(saved_result)) == names
+
+
+@pytest.mark.parametrize("limit", [0, -1, 9, 1.5, True, "2"])
+def test_deferred_search_requires_limit_between_one_and_eight(limit):
+    with pytest.raises(ValidationError):
+        ActivateDeferMCPToolsArgs.model_validate({"query": "crm", "limit": limit})
 
 
 async def wait_for_discovery():
@@ -177,11 +191,11 @@ async def test_defer_mcp_uses_search_results_in_current_context(
                 ("too-early", archive_names[0], {}),
             ),
             completion(
-                ("archive", archive_names[0], {}),
+                ("archive", archive_names[7], {}),
                 ("overflow", archive_names[8], {}),
-                ("search-again", "activate_defer_mcp_tools", {"query": "archive"}),
+                ("search-again", "activate_defer_mcp_tools", {"query": "archive", "limit": 2}),
             ),
-            completion(("select-ninth", "activate_defer_mcp_tools", {"query": archive_names[8]})),
+            completion(("select-exact", "activate_defer_mcp_tools", {"query": archive_names[8], "limit": 8})),
             completion(("prior-archive", archive_names[0], {}), ("export", export_name, {})),
             completion(),
         ])
@@ -227,7 +241,8 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         first_tools = {tool["function"]["name"]: tool["function"] for tool in first.kwargs["tools"]}
         assert "activate_defer_mcp_tools" in first.kwargs["messages"][0]["content"]
         activation_tool = first_tools["activate_defer_mcp_tools"]
-        assert "查找并激活尚未出现在工具列表里的延迟 MCP 工具" in activation_tool["description"]
+        limit_schema = activation_tool["parameters"]["properties"]["limit"]
+        assert {"type": "null"} in limit_schema["anyOf"]
         status_description = first_tools["query_unloaded_mcp_servers"]["description"]
         assert f"- crm | {crm_description} | 延迟加载" in status_description
         assert "- health |" not in status_description
@@ -236,25 +251,35 @@ async def test_defer_mcp_uses_search_results_in_current_context(
         assert mcp_names(first) == {default_name}
         assert mcp_names(second) == {default_name, export_name, *archive_names[:8]}
         assert mcp_names(third) == mcp_names(second)
-        ninth_matches = parse_search_result(results["select-ninth"]["result"])["activated_tools"]
-        assert ninth_matches == [archive_names[8]]
-        active_names = {export_name, *archive_names[:8], *ninth_matches}
+        assert parse_search_result(results["select-exact"]["result"]) == {
+            "activated_tools": [archive_names[8]], "connecting_servers": [],
+        }
+        active_names = {export_name, *archive_names[:9]}
         assert mcp_names(fourth) == mcp_names(fifth) == {default_name, *active_names}
         assert set(active_defer_mcp_tool_names(count_tools.await_args.kwargs["messages"])) == active_names
         assert set(agent.provider.total_defer_mcp_tools) == {*archive_names, export_name}
         search_output = parse_search_result(results["search"]["result"])
-        assert parse_search_result(results["search-again"]["result"]) == search_output
         assert search_output == {
             "activated_tools": archive_names[:8],
-            "other_matches": archive_names[8:24],
             "connecting_servers": [],
         }
+        assert parse_search_result(results["search-again"]["result"]) == {
+            "activated_tools": archive_names[:2],
+            "connecting_servers": [],
+        }
+        search = agent.provider.default_tools["activate_defer_mcp_tools"].func
+        for query in ("crm", "crm archive", "archive"):
+            assert parse_search_result(await search(ActivateDeferMCPToolsArgs(query=query, limit=None))) == search_output
+            assert parse_search_result(await search(ActivateDeferMCPToolsArgs(query=query, limit=6))) == {
+                "activated_tools": archive_names[:6],
+                "connecting_servers": [],
+            }
         assert results["archive"]["success"]
         assert not results["too-early"]["success"]
         assert not results["overflow"]["success"]
         assert results["prior-archive"]["success"]
         assert results["export"]["success"]
-        assert sorted(executed) == ["archive_00", "archive_00", "export_customers"]
+        assert sorted(executed) == ["archive_00", "archive_07", "export_customers"]
         first_messages = first.kwargs["messages"]
         assert fourth.kwargs["messages"][:len(first_messages)] == first_messages
         assert usage["上下文明细"]["用户上下文"]["词元数"] > 0
@@ -274,7 +299,7 @@ async def test_defer_mcp_uses_search_results_in_current_context(
                 result = json.loads(event["context"])
                 steady_results[result["tool_call_id"]] = result
         assert parse_search_result(steady_results["no-match"]["result"]) == {
-            "activated_tools": [], "other_matches": [], "connecting_servers": [],
+            "activated_tools": [], "connecting_servers": [],
         }
         assert all(mcp_names(call) == {default_name, *active_names} for call in steady_stream.call_args_list)
         assert steady_results["prior-export"]["success"]
@@ -459,7 +484,7 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
         assert provider.total_defer_mcp_tools == {}
         activate_tools = provider.default_tools["activate_defer_mcp_tools"].func
         assert parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query=restored_name))) == {
-            "activated_tools": [], "other_matches": [], "connecting_servers": ["crm", "offline"],
+            "activated_tools": [], "connecting_servers": ["crm", "offline"],
         }
         assert restored_name not in await provider._resolve_tools(messages=saved_messages)
 
@@ -474,7 +499,6 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
         await asyncio.sleep(0)
         assert parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query=restored_name))) == {
             "activated_tools": [restored_name],
-            "other_matches": [],
             "connecting_servers": ["offline"],
         }
 
@@ -490,7 +514,6 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
         result = await activate_tools(ActivateDeferMCPToolsArgs(query=restored_name))
         assert parse_search_result(result) == {
             "activated_tools": [restored_name],
-            "other_matches": [],
             "connecting_servers": [],
         }
         assert restored_name not in await provider._resolve_tools()
@@ -499,7 +522,7 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
         assert result["activated_tools"] == ["mcp__crm__find_customer"]
         for query in ("nohits", missing_name):
             assert parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query=query))) == {
-                "activated_tools": [], "other_matches": [], "connecting_servers": [],
+                "activated_tools": [], "connecting_servers": [],
             }
     finally:
         await mcp_client.close_all_mcp_connections()
@@ -535,7 +558,7 @@ async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, m
         description = status_tool.tool_json["function"]["description"]
         assert all(f"- {name} |" in description for name in shown_names)
         assert parse_search_result(await activate_tools(ActivateDeferMCPToolsArgs(query=shown_names[0]))) == {
-            "activated_tools": [], "other_matches": [], "connecting_servers": shown_names,
+            "activated_tools": [], "connecting_servers": shown_names,
         }
 
         finish_connecting.set()
@@ -553,7 +576,6 @@ async def test_unloaded_service_names_can_be_used_directly_in_search(tmp_path, m
                 result = await activate_tools(ActivateDeferMCPToolsArgs(query=query))
                 assert parse_search_result(result) == {
                     "activated_tools": expected,
-                    "other_matches": [],
                     "connecting_servers": [],
                 }
                 tools = await provider._resolve_tools(messages=search_messages(result))
