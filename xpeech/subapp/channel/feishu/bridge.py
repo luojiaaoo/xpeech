@@ -16,7 +16,6 @@ from lark_channel import (
 from loguru import logger
 
 from ....agent.server.schema import CommandReply
-from ....config.settings import FeishuOutputMode
 from ....utils.helper import stack_ensure_aclosing
 from ..helper import stop_chat
 from ..schema import ChatEvent, ChatEventType, Message
@@ -27,6 +26,7 @@ from .delivery import FeishuDelivery, ensure_send_success
 from .formatting import FeishuEventFormatter
 from .inbound import FeishuInbound, UnsupportedFeishuMessageError
 from .interactions import FeishuInteractions
+from .tools import FeishuTools
 
 
 class FeishuBridge:
@@ -39,7 +39,7 @@ class FeishuBridge:
         app_secret: str,
         *,
         channel: XpeechFeishuChannel | None = None,
-        output_mode: FeishuOutputMode = FeishuOutputMode.DETAILED,
+        output_mode: str = "detailed",
     ):
         self.chat_url = chat_url
         self.app_id = app_id
@@ -67,6 +67,7 @@ class FeishuBridge:
         self.inbound = FeishuInbound(self.channel)
         self.formatter = FeishuEventFormatter()
         self.delivery = FeishuDelivery(self.channel)
+        self.tools = FeishuTools(self.channel, self.formatter)
         self.interactions = FeishuInteractions(chat_url, self.channel, self.inbound)
         self.conversation = FeishuConversation(
             chat_url,
@@ -74,6 +75,7 @@ class FeishuBridge:
             self.delivery,
             self.formatter,
             self.interactions,
+            self.tools,
             output_mode=output_mode,
         )
         self.channel.on(Events.MESSAGE, self._on_message)

@@ -1455,7 +1455,7 @@ async def test_consume_streams_assistant_chunks_as_reply(monkeypatch: pytest.Mon
 
     monkeypatch.setattr(feishu_conversation, "iter_chat_events", streaming_chat_events)
     monkeypatch.setattr(feishu_delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    create_card_instance = AsyncMock(side_effect=["card_process", "card_assistant"])
+    create_card_instance = AsyncMock(return_value="card_assistant")
     send_card_by_reference = AsyncMock(return_value=SendResult(success=True, message_id="om_stream"))
     update_card_element_content = AsyncMock()
     finish_streaming_card = AsyncMock()
@@ -1464,7 +1464,6 @@ async def test_consume_streams_assistant_chunks_as_reply(monkeypatch: pytest.Mon
         create_card_instance=create_card_instance,
         send_card_by_reference=send_card_by_reference,
         update_card_element_content=update_card_element_content,
-        patch_card_element=AsyncMock(),
         finish_streaming_card=finish_streaming_card,
     )
     bridge = _bridge_with_channel(channel)
@@ -1486,8 +1485,7 @@ async def test_consume_streams_assistant_chunks_as_reply(monkeypatch: pytest.Mon
         "token": "robot_filled",
         "color": "red",
     }
-    assert send_card_by_reference.await_count == 2
-    send_card_by_reference.assert_awaited_with(
+    send_card_by_reference.assert_awaited_once_with(
         "oc_chat",
         "card_assistant",
         reply_to="om_message",
@@ -1497,8 +1495,7 @@ async def test_consume_streams_assistant_chunks_as_reply(monkeypatch: pytest.Mon
         "hello ",
         "hello world",
     ]
-    finish_streaming_card.assert_any_await("card_assistant", sequence=4)
-    finish_streaming_card.assert_any_await("card_process", sequence=2)
+    finish_streaming_card.assert_awaited_once_with("card_assistant", sequence=4)
 
 
 @pytest.mark.asyncio
@@ -1689,10 +1686,9 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
     channel = SimpleNamespace(
         add_reaction=AsyncMock(),
         send=AsyncMock(return_value=SendResult(success=True, message_id="om_command")),
-        create_card_instance=AsyncMock(side_effect=["process_later", "card_later", "process_first", "card_first"]),
+        create_card_instance=AsyncMock(side_effect=["card_first", "card_later"]),
         send_card_by_reference=AsyncMock(return_value=SendResult(success=True, message_id="om_stream")),
         update_card_element_content=AsyncMock(),
-        patch_card_element=AsyncMock(),
         finish_streaming_card=AsyncMock(),
     )
     bridge = _bridge_with_channel(channel)
@@ -1739,25 +1735,25 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
         assert not first.done()
         assert "question" in bridge.interactions.interaction_cards
         channel.update_card_element_content.assert_awaited_once_with(
-            "card_later", "reply_1", "later reply", sequence=1,
+            "card_later", "main", "later reply", sequence=1,
         )
-        channel.finish_streaming_card.assert_any_await("card_later", sequence=2)
+        channel.finish_streaming_card.assert_awaited_once_with("card_later", sequence=2)
     finally:
         release.set()
         await asyncio.wait_for(first, timeout=1)
 
     assert [call.args for call in channel.send_card_by_reference.await_args_list] == [
-        ("chat", "process_later"), ("chat", "card_later"), ("chat", "process_first"), ("chat", "card_first"),
+        ("chat", "card_first"), ("chat", "card_later"),
     ]
     assert [call.kwargs for call in channel.send_card_by_reference.await_args_list] == [
-        {}, {"reply_to": "later"}, {}, {"reply_to": "first"},
+        {"reply_to": "first"}, {"reply_to": "later"},
     ]
     assert [call.args for call in channel.update_card_element_content.await_args_list] == [
-        ("card_later", "reply_1", "later reply"), ("card_first", "reply_1", "first reply"),
+        ("card_later", "main", "later reply"), ("card_first", "main", "first reply"),
     ]
     assert [call.kwargs["sequence"] for call in channel.update_card_element_content.await_args_list] == [1, 1]
     assert [call.args for call in channel.finish_streaming_card.await_args_list] == [
-        ("card_later",), ("process_later",), ("card_first",), ("process_first",),
+        ("card_later",), ("card_first",),
     ]
-    assert [call.kwargs["sequence"] for call in channel.finish_streaming_card.await_args_list] == [2, 2, 2, 2]
+    assert [call.kwargs["sequence"] for call in channel.finish_streaming_card.await_args_list] == [2, 2]
     assert "question" not in bridge.interactions.interaction_cards

@@ -8,7 +8,6 @@ import httpx
 from loguru import logger
 from yarl import URL
 
-from ....config.settings import FeishuOutputMode
 from ..helper import download_file as download_channel_file
 from ..schema import ChatEvent, ChatEventType, Message
 from .backend import iter_chat_events
@@ -18,6 +17,7 @@ from .delivery import FeishuDelivery, ensure_send_success
 from .formatting import FeishuEventFormatter
 from .interactions import FeishuInteractions, InteractionCard
 from .progress import FeishuProgress
+from .tools import FeishuTools
 
 
 class FeishuConversation:
@@ -30,15 +30,17 @@ class FeishuConversation:
         delivery: FeishuDelivery,
         formatter: FeishuEventFormatter,
         interactions: FeishuInteractions,
+        tools: FeishuTools,
         *,
-        output_mode: FeishuOutputMode = FeishuOutputMode.DETAILED,
+        output_mode: str = "detailed",
     ):
         self.chat_url = chat_url
         self.channel = channel
         self.delivery = delivery
         self.formatter = formatter
         self.interactions = interactions
-        self.output_mode = FeishuOutputMode(output_mode)
+        self.tools = tools
+        self.output_mode = output_mode
 
     async def add_reaction(self, msg: Message) -> None:
         await self.channel.add_reaction(msg.message_id, random.choice(EMOJI_TYPES))
@@ -49,9 +51,10 @@ class FeishuConversation:
         chat_id = message.chat_id
         reply_to = message.message_id
         sender_name = message.sender_name
-        progress = FeishuProgress(self.channel, self.formatter, chat_id, reply_to, mode=self.output_mode)
-        received_usage = False
-        received_error = False
+        received_output = False
+        progress = FeishuProgress(
+            self.tools, self.delivery, self.formatter, mode=self.output_mode,
+        )
         confirmation_cards: dict[str, InteractionCard] = {}
         active_card: InteractionCard | None = None
         for source in messages:
@@ -70,12 +73,9 @@ class FeishuConversation:
                 session_id=DEFAULT_SESSION_ID,
             )) as events:
                 async for event in events:
-                    if event.event == ChatEventType.ERROR:
-                        received_error = True
-                    elif event.event == ChatEventType.TOKEN_USAGE:
-                        received_usage = True
+                    received_output = True
                     if event.event in {ChatEventType.TOOL_CALL, ChatEventType.TOOL_CALL_RESULT}:
-                        await progress.send_tool(event)
+                        await progress.send_tool(chat_id, event)
                         if event.event == ChatEventType.TOOL_CALL_RESULT:
                             payload = json.loads(event.context)
                             tool_call_id = payload["tool_call_id"]
@@ -113,19 +113,22 @@ class FeishuConversation:
                         continue
 
                     if event.event == ChatEventType.THINKING:
-                        await progress.send_thinking(event)
-                        continue
-                    if event.event == ChatEventType.ASSISTANT:
-                        await progress.send_assistant(event)
+                        await progress.send_thinking(chat_id, event, user_id, sender_name)
                         continue
 
                     formatted = self.formatter._format_chat_event(event)
                     if formatted:
                         message, iter_content = formatted
+                        if event.event == ChatEventType.ASSISTANT:
+                            await progress.before_assistant_reply()
                         await self.delivery.channel_send(
                             to=chat_id,
                             message=message,
-                            opts=None,
+                            opts=(
+                                {"reply_to": reply_to}
+                                if event.event == ChatEventType.ASSISTANT and reply_to is not None
+                                else None
+                            ),
                             user_id=user_id,
                             sender_name=sender_name,
                             message_type=event.event,
@@ -147,7 +150,8 @@ class FeishuConversation:
         finally:
             if active_card is not None:
                 self.interactions.interaction_cards.pop(active_card.message_id, None)
-            await progress.finish(completed=received_usage and not received_error)
+            if received_output:
+                await progress.finish()
 
     async def _send_backend_error(
         self,
