@@ -1,14 +1,13 @@
 from __future__ import annotations
 
-import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from lark_channel import SendResult
+from lark_channel.channel.outbound.streaming import Throttle, UpdateQueue
 from loguru import logger
 
 from ..schema import ChatEventType
 from .channel import XpeechFeishuChannel
-from .config import FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 from .formatting import ensure_markdown
 
 
@@ -23,6 +22,44 @@ def ensure_send_success(
     if require_message_id and not result.message_id:
         raise RuntimeError(f"Feishu {operation} succeeded without a message_id")
     return result
+
+
+class CardContentUpdates:
+    """合并同一张卡的正文更新，收尾时等最后的内容送达。"""
+
+    def __init__(
+        self, send: Callable[[str, int], Awaitable[None]], *, initial: str = "",
+    ) -> None:
+        self._send = send
+        self._content = self._sent = initial
+        self._sequence = 0
+        self._queue = UpdateQueue()
+        self._throttle = Throttle(on_fire=self._enqueue)
+
+    def update(self, content: str) -> None:
+        if content != self._content:
+            delta = len(content) - len(self._content)
+            self._content = content
+            self._throttle.note(max(1, delta))
+
+    def next_sequence(self) -> int:
+        self._sequence += 1
+        return self._sequence
+
+    def _enqueue(self) -> None:
+        content = self._content
+        self._queue.enqueue(lambda: self._send_if_changed(content))
+
+    async def _send_if_changed(self, content: str) -> None:
+        if content != self._sent:
+            await self._send(content, self.next_sequence())
+            self._sent = content
+
+    async def flush(self) -> None:
+        self._throttle.flush_now()
+        await self._queue.drain()
+        # SDK 会记录队列中的发送错误。最终内容仍有差异时重试，失败由调用方处理。
+        await self._send_if_changed(self._content)
 
 
 class FeishuDelivery:
@@ -50,39 +87,22 @@ class FeishuDelivery:
         if not send_result.success:
             raise RuntimeError(send_result.error)
 
-        seq = 0
+        async def send_content(content: str, sequence: int) -> None:
+            await self.channel.update_card_element_content(
+                card_id, "main", ensure_markdown(content), sequence=sequence,
+            )
+
+        updates = CardContentUpdates(send_content)
         accumulated = ""
-        last_sent = ""
-        loop = asyncio.get_running_loop()
-        update_interval = FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
-        next_update_at = loop.time() + update_interval
-
-        async for token in iter_content:
-            accumulated += token
-            if loop.time() < next_update_at:
-                continue
-            seq += 1
-            await self.channel.update_card_element_content(
-                card_id,
-                "main",
-                ensure_markdown(accumulated),
-                sequence=seq,
-            )
-            last_sent = accumulated
-            next_update_at = loop.time() + update_interval
-
-        if accumulated != last_sent:
-            await asyncio.sleep(max(0, next_update_at - loop.time()))
-            seq += 1
-            await self.channel.update_card_element_content(
-                card_id,
-                "main",
-                ensure_markdown(accumulated),
-                sequence=seq,
-            )
-
-        seq += 1
-        await self.channel.finish_streaming_card(card_id, sequence=seq)
+        try:
+            async for token in iter_content:
+                accumulated += token
+                updates.update(accumulated)
+        finally:
+            try:
+                await updates.flush()
+            finally:
+                await self.channel.finish_streaming_card(card_id, sequence=updates.next_sequence())
         return send_result
 
     async def channel_send(

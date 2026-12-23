@@ -15,7 +15,7 @@ from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, wrap_tool
 from xpeech.provider.schema import ToolCallRequest
 from xpeech.subapp.channel.feishu import conversation as conversation_module
-from xpeech.subapp.channel.feishu import delivery, tools
+from xpeech.subapp.channel.feishu import tools
 from xpeech.subapp.channel.feishu.bridge import FeishuBridge
 from xpeech.subapp.channel.feishu.channel import XpeechFeishuChannel
 from xpeech.subapp.channel.feishu.formatting import OUTPUT_EVENT_TYPES
@@ -60,8 +60,6 @@ def message():
 async def test_each_tool_has_its_own_card_and_result_updates_by_id(monkeypatch, with_assistant):
     bridge = bridge_with_channel()
     channel = bridge.channel
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def assistant_text():
         yield "continuing"
@@ -119,7 +117,6 @@ async def test_each_tool_has_its_own_card_and_result_updates_by_id(monkeypatch, 
 async def test_fragment_uses_normal_feishu_tool_cards(monkeypatch, mixed):
     bridge = bridge_with_channel()
     channel = bridge.channel
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def events(*_args, **_kwargs):
         calls = [{"tool_call_id": "fragment-id", "name": "fragment", "arguments": {"text": "片段原文"}}]
@@ -161,8 +158,6 @@ async def test_tool_delivery_obeys_shared_style_and_truncation_configuration(mon
         "max_result_chars": 12,
     }
     monkeypatch.setitem(OUTPUT_EVENT_TYPES, ChatEventType.TOOL_CALL, output)
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     bridge = bridge_with_channel()
     progress = ToolProgress()
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [{"tool_call_id": "id", "name": "echo", "arguments": "a" * 30}]), progress)
@@ -196,8 +191,6 @@ async def test_tool_delivery_obeys_shared_style_and_truncation_configuration(mon
 async def test_rss_batch_results_are_escaped_before_card_updates(monkeypatch):
     bridge = bridge_with_channel()
     channel = bridge.channel
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     rss = '<?xml version="1.0"?><rss><channel><title>A &amp; B</title></channel></rss>'
 
     async def reject_raw_markup(_card_id, _element_id, content, *, sequence):
@@ -324,8 +317,6 @@ async def test_confirmation_cards_are_updated_by_tool_call_id_with_out_of_order_
         SendResult(success=True, message_id="question-a"),
     ])
     channel.update_card = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def events(*_args, **_kwargs):
         yield tool_event(ChatEventType.TOOL_CALL, [
@@ -375,7 +366,6 @@ async def test_background_receipts_are_distinct_from_success_in_tool_and_confirm
     channel = bridge.channel
     channel.send = AsyncMock(return_value=SendResult(success=True, message_id="confirm"))
     channel.update_card = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def events(*_args, **_kwargs):
         for call_id, name in [("a", "shell"), ("b", "wait_tool"), ("c", "wait_tool")]:
@@ -423,10 +413,9 @@ def brief_text(channel):
 
 
 @pytest.mark.asyncio
-async def test_brief_mode_marks_only_the_background_call_when_results_arrive_out_of_order(monkeypatch):
+async def test_brief_mode_marks_only_the_background_call_when_results_arrive_out_of_order():
     bridge = bridge_with_channel()
     brief = tools.FeishuBriefTools(bridge.channel, bridge.tools.formatter)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     await brief.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
         {"tool_call_id": key, "name": "shell", "arguments": {"command": key}} for key in ("a", "b")
     ]))
@@ -473,10 +462,8 @@ async def test_tool_results_require_current_protocol_fields(missing_field):
 
 
 @pytest.mark.asyncio
-async def test_repeated_tool_result_replaces_matching_id_instead_of_appending(monkeypatch):
+async def test_repeated_tool_result_replaces_matching_id_instead_of_appending():
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     progress = ToolProgress()
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
         {"tool_call_id": "a", "name": "shell", "arguments": {}},
@@ -497,8 +484,6 @@ async def test_repeated_tool_result_replaces_matching_id_instead_of_appending(mo
 @pytest.mark.parametrize("expanded", [False, True])
 async def test_result_colors_matching_title_and_preserves_folded_values(monkeypatch, expanded):
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     monkeypatch.setitem(OUTPUT_EVENT_TYPES, ChatEventType.TOOL_CALL, {
         **OUTPUT_EVENT_TYPES[ChatEventType.TOOL_CALL], "expanded": expanded, "expanded_title": "收起工具结果",
     })
@@ -545,8 +530,6 @@ async def test_result_colors_matching_title_and_preserves_folded_values(monkeypa
 @pytest.mark.asyncio
 async def test_failed_result_truncation_does_not_add_color_tags(monkeypatch):
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     monkeypatch.setitem(OUTPUT_EVENT_TYPES, ChatEventType.TOOL_CALL, {
         **OUTPUT_EVENT_TYPES[ChatEventType.TOOL_CALL], "max_chars": 15,
     })
@@ -563,10 +546,8 @@ async def test_failed_result_truncation_does_not_add_color_tags(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_failed_tool_xml_code_keeps_fences_and_only_colors_its_title(monkeypatch):
+async def test_failed_tool_xml_code_keeps_fences_and_only_colors_its_title():
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     progress = ToolProgress()
     code = '```xml\n<root>&amp; <at id="all" /></root>\n```\n'
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
@@ -584,10 +565,8 @@ async def test_failed_tool_xml_code_keeps_fences_and_only_colors_its_title(monke
 
 
 @pytest.mark.asyncio
-async def test_streamed_xml_code_is_preserved_across_split_fences_and_tags(monkeypatch):
+async def test_streamed_xml_code_is_preserved_across_split_fences_and_tags():
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def chunks():
         for token in ["正文 <outside/>\n`", "``xml\n<root>&", "amp;</root>\n`", "``\n<outside/>"]:
@@ -595,21 +574,44 @@ async def test_streamed_xml_code_is_preserved_across_split_fences_and_tags(monke
 
     message, stream = bridge.formatter._format_chat_event(ChatEvent(event=ChatEventType.ASSISTANT, context=chunks()))
     await bridge.delivery.send("chat", message, stream)
-    updates = [call.args[2] for call in bridge.channel.update_card_element_content.await_args_list]
-    prefix = "正文 &lt;outside/&gt;\n"
-    assert updates == [
-        prefix + "`",
-        prefix + "```xml\n<root>&",
-        prefix + "```xml\n<root>&amp;</root>\n`",
-        prefix + "```xml\n<root>&amp;</root>\n```\n&lt;outside/&gt;",
-    ]
+    bridge.channel.update_card_element_content.assert_awaited_once_with(
+        "card-0", "main", "正文 &lt;outside/&gt;\n```xml\n<root>&amp;</root>\n```\n&lt;outside/&gt;", sequence=1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_streaming_text_consumes_deltas_while_an_update_is_in_flight():
+    bridge = bridge_with_channel()
+    channel = bridge.channel
+    first_update_started = asyncio.Event()
+    release_update = asyncio.Event()
+    text = "A" * 60
+
+    async def send_update(_card_id, _element_id, content, *, sequence):
+        if sequence == 1:
+            assert content == text
+            first_update_started.set()
+            await release_update.wait()
+
+    async def chunks():
+        yield text
+        await first_update_started.wait()
+        yield text
+        yield text
+        assert channel.update_card_element_content.await_count == 1
+        release_update.set()
+
+    channel.update_card_element_content.side_effect = send_update
+    card, stream = bridge.formatter._format_chat_event(ChatEvent(event=ChatEventType.ASSISTANT, context=chunks()))
+    await asyncio.wait_for(bridge.delivery.send("chat", card, stream), timeout=2)
+
+    assert [call.args[2] for call in channel.update_card_element_content.await_args_list] == [text, text * 3]
+    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=3)
 
 
 @pytest.mark.asyncio
 async def test_truncated_tool_code_block_does_not_swallow_the_next_result(monkeypatch):
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     monkeypatch.setitem(OUTPUT_EVENT_TYPES, ChatEventType.TOOL_CALL, {
         **OUTPUT_EVENT_TYPES[ChatEventType.TOOL_CALL], "max_result_chars": 20,
     })
@@ -630,8 +632,6 @@ async def test_truncated_tool_code_block_does_not_swallow_the_next_result(monkey
 @pytest.mark.asyncio
 async def test_shell_command_results_color_matching_card_titles(tmp_path, monkeypatch):
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def run(command, **_kwargs):
         return (
@@ -682,10 +682,8 @@ async def test_shell_command_results_color_matching_card_titles(tmp_path, monkey
 
 
 @pytest.mark.asyncio
-async def test_empty_tool_output_is_not_left_running(monkeypatch):
+async def test_empty_tool_output_is_not_left_running():
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     progress = ToolProgress()
     await bridge.tools.send_tool_progress("chat", tool_event(ChatEventType.TOOL_CALL, [
         {"tool_call_id": "empty", "name": "shell", "arguments": {}},
@@ -698,10 +696,8 @@ async def test_empty_tool_output_is_not_left_running(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["shell", "read_file", "custom_tool"])
-async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_when_expanded(monkeypatch, tool_name):
+async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_when_expanded(tool_name):
     bridge = bridge_with_channel()
-    monkeypatch.setattr(delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     progress = ToolProgress()
     arguments = {
         "command": "mkdir -p test", "timeout_ms": 10000,
@@ -731,10 +727,24 @@ async def test_all_tools_show_unmodified_arguments_in_header_and_only_output_whe
 async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_before_usage(monkeypatch):
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     channel = bridge.channel
-    channel.send = AsyncMock(return_value=SendResult(success=True))
-    previews = []
+    preview_started = asyncio.Event()
+    release_preview = asyncio.Event()
+
+    async def patch(_card_id, element_id, changes, *, sequence):
+        if element_id == "main" and changes["text"]["content"].endswith("• 回复 · 最终"):
+            preview_started.set()
+            await release_preview.wait()
+
+    async def send(**kwargs):
+        if channel.send.await_count == 1:
+            assert preview_started.is_set() and not release_preview.is_set()
+            channel.finish_streaming_card.assert_not_awaited()
+            release_preview.set()
+        return SendResult(success=True)
+
+    channel.patch_card_element.side_effect = patch
+    channel.send = AsyncMock(side_effect=send)
 
     async def thinking():
         yield ""
@@ -744,7 +754,7 @@ async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_b
     async def answer():
         yield ""
         yield "最终"
-        previews.append(brief_text(channel))
+        await preview_started.wait()
         yield "正文 <ok> & **完成**"
 
     async def events(*_args, **_kwargs):
@@ -757,15 +767,12 @@ async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_b
         yield ChatEvent(event=ChatEventType.ASSISTANT, context=answer())
         yield ChatEvent(event=ChatEventType.THINKING, context="核对结果")
         yield ChatEvent(event=ChatEventType.ASSISTANT, context="")
-        previews.append(brief_text(channel))
         channel.send.assert_not_awaited()
         yield tool_event(ChatEventType.TOKEN_USAGE, {"总 Token": 1000})
 
     monkeypatch.setattr(conversation_module, "iter_chat_events", events)
-    await bridge.consume([message()])
+    await asyncio.wait_for(bridge.consume([message()]), timeout=2)
 
-    assert previews[0].endswith("• 回复 · 最终")
-    assert previews[1].endswith("• 回复 · 最终正文 <ok> & **完成**\n• 思考 · 核对结果")
     assert channel.create_card_instance.await_count == channel.send_card_by_reference.await_count == 1
     [panel] = channel.create_card_instance.await_args.args[0]["body"]["elements"]
     assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
@@ -799,7 +806,6 @@ async def test_brief_long_thinking_drains_stream_without_creating_a_reply(monkey
     bridge.conversation.output_mode = "brief"
     channel = bridge.channel
     channel.send = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     drained = False
 
     async def thinking():
@@ -827,11 +833,10 @@ async def test_brief_long_thinking_drains_stream_without_creating_a_reply(monkey
 
 
 @pytest.mark.asyncio
-async def test_brief_reply_only_clears_preview_inside_panel(monkeypatch):
+async def test_brief_reply_only_clears_preview_inside_panel():
     bridge = bridge_with_channel()
     channel = bridge.channel
     channel.send = AsyncMock(return_value=SendResult(success=True))
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     brief = tools.FeishuBriefTools(channel, bridge.tools.formatter)
     await brief.send_reply("chat", "唯一的回复")
     assert brief_text(channel) == "• 回复 · 唯一的回复"
@@ -847,7 +852,6 @@ async def test_brief_reply_only_clears_preview_inside_panel(monkeypatch):
 async def test_brief_final_reply_follows_the_additional_message_receipt(monkeypatch):
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     channel = bridge.channel
     channel.send = AsyncMock(return_value=SendResult(success=True))
     followup = message().model_copy(update={"message_id": "followup"})
@@ -878,7 +882,6 @@ async def test_brief_final_reply_follows_the_additional_message_receipt(monkeypa
 async def test_brief_keeps_preview_if_no_final_reply_was_delivered(monkeypatch, outcome):
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     channel = bridge.channel
     channel.send = AsyncMock(return_value=SendResult(success=True))
     if outcome == "send_failed":
@@ -913,7 +916,6 @@ async def test_brief_keeps_preview_if_no_final_reply_was_delivered(monkeypatch, 
 async def test_brief_long_turn_uses_one_card_and_marks_unfinished_calls(monkeypatch):
     bridge = bridge_with_channel()
     bridge.conversation.output_mode = "brief"
-    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
 
     async def events(*_args, **_kwargs):
         yield tool_event(ChatEventType.TOOL_CALL, [
