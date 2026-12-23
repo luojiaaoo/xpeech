@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import SQLModel
 
 from xpeech.utils.database import get_database_engine
-from xpeech.utils.security.sandbox.shell_user_jwt import create_shell_user_token
+from xpeech.utils.security.sandbox.shell_command_env import create_shell_user_token
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 

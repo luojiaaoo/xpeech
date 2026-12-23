@@ -7,19 +7,18 @@ import os
 import signal
 import sys
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from hashlib import sha256
 from pathlib import Path
 
 import anyio
 from loguru import logger
 
-from ....agent.server.context import get_lark_user_access_token, get_user_id
+from ....agent.server.context import get_user_id
 from ....agent.skills.skill import SkillsLoader
 from ....config.settings import settings
 from .isolation import wrap_sandbox_command
 from .schema import DEFAULT_EXEC_TIMEOUT_MS, CommandResult
-from .shell_user_jwt import create_shell_user_token
+from .shell_command_env import build_shell_command_env
 
 _WORKER_SOURCE = (Path(__file__).parent / "scripts" / "worker.py").read_text(encoding="utf-8")
 SandboxScope = tuple[str | None, Path]
@@ -174,7 +173,7 @@ class SandboxSession:
                 await self.stop()
 
     async def execute(
-        self, command: str, timeout_ms: int, *, idle_timeout: float, skills_loader: SkillsLoader,
+        self, command: str, timeout_ms: int, *, skills_loader: SkillsLoader,
     ) -> CommandResult:
         user_id = get_user_id()
         if user_id is None:
@@ -182,12 +181,7 @@ class SandboxSession:
         # Only lifecycle changes and writes share the lock, never command waits.
         async with self.lock:
             await self.start(skills_loader)
-            # Background children inherit this JWT. Idle time starts after the command ends.
-            lifetime = timedelta(milliseconds=timeout_ms, seconds=idle_timeout)
-            command_env = {
-                "LARKSUITE_CLI_USER_ACCESS_TOKEN": get_lark_user_access_token(),
-                "SHELL_USER_JWT": create_shell_user_token(user_id, lifetime=lifetime),
-            }
+            command_env = build_shell_command_env(user_id)
             process = self.process
             request_id = self.next_request_id
             self.next_request_id += 1
@@ -268,7 +262,7 @@ class SandboxManager:
         self, command: str, workspace: Path, timeout_ms: int = DEFAULT_EXEC_TIMEOUT_MS, *, skills_loader: SkillsLoader,
     ) -> CommandResult:
         async with self.use(workspace) as session:
-            return await session.execute(command, timeout_ms, idle_timeout=self.idle_timeout, skills_loader=skills_loader)
+            return await session.execute(command, timeout_ms, skills_loader=skills_loader)
 
     async def _expire(self, scope: SandboxScope, session: SandboxSession) -> None:
         await asyncio.sleep(self.idle_timeout)

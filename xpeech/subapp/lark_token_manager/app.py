@@ -24,7 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ...config.settings import settings
 from ...utils.database import get_database_engine
-from ...utils.security.sandbox.shell_user_jwt import decode_shell_user_token
+from ...utils.security.sandbox.shell_command_env import decode_shell_user_token
 from .dao import DeviceAuthorization, TokenSession, TokenStore
 
 DEVICE_AUTH_URL = "https://accounts.feishu.cn/oauth/v1/device_authorization"

@@ -21,7 +21,7 @@ from xpeech.utils.internal_jwt import (
     decode_internal_access_token,
 )
 from xpeech.utils.security import sandbox
-from xpeech.utils.security.sandbox import shell_user_jwt
+from xpeech.utils.security.sandbox import shell_command_env
 
 TEST_SECRET_KEY = "test-secret-key-that-is-at-least-32-bytes"
 TEST_CHANNEL = "test"
@@ -38,25 +38,25 @@ def test_shell_tokens_honor_lifetime_and_cannot_access_backend(monkeypatch):
     now = datetime.now(UTC)
     lifetime = timedelta(seconds=150)
     issued_at = now - timedelta(seconds=120)
-    monkeypatch.setattr(shell_user_jwt, "datetime", SimpleNamespace(now=lambda tz: issued_at))
-    token = shell_user_jwt.create_shell_user_token("alice", lifetime=lifetime)
+    monkeypatch.setattr(shell_command_env, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    token = shell_command_env.create_shell_user_token("alice", lifetime=lifetime)
     headers = {"Authorization": f"Bearer {token}", "x-user-id": "bob"}
-    assert shell_user_jwt.decode_shell_user_token(token) == "alice"
+    assert shell_command_env.decode_shell_user_token(token) == "alice"
     assert client.get("/internal/shell/user", headers=headers).status_code == 404
     assert client.get("/statistics", headers=headers).status_code == 401
 
     header, _, signature = token.split(".")
-    _, altered_payload, _ = shell_user_jwt.create_shell_user_token("bob", lifetime=lifetime).split(".")
+    _, altered_payload, _ = shell_command_env.create_shell_user_token("bob", lifetime=lifetime).split(".")
     altered_token = f"{header}.{altered_payload}.{signature}"
     issued_at = now - lifetime - timedelta(seconds=1)
     for invalid_token in (
         create_internal_access_token(),
         create_token(UserTokenParams(channel=TEST_CHANNEL, user_id="alice")),
         altered_token,
-        shell_user_jwt.create_shell_user_token("alice", lifetime=lifetime),
+        shell_command_env.create_shell_user_token("alice", lifetime=lifetime),
     ):
         with pytest.raises(jwt.InvalidTokenError):
-            shell_user_jwt.decode_shell_user_token(invalid_token)
+            shell_command_env.decode_shell_user_token(invalid_token)
 
 
 def test_example_jwt_config_defines_web_and_feishu_as_channels():

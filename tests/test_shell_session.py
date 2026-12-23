@@ -19,11 +19,11 @@ from xpeech.agent.tools.shell import ShellArgs
 from xpeech.config.settings import Settings, ShellConfig, ToolConfig, settings
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox import session as session_module
-from xpeech.utils.security.sandbox import shell_user_jwt
+from xpeech.utils.security.sandbox import shell_command_env
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
-from xpeech.utils.security.sandbox.shell_user_jwt import decode_shell_user_token
+from xpeech.utils.security.sandbox.shell_command_env import decode_shell_user_token
 
 
 @pytest.fixture(autouse=True)
@@ -138,12 +138,11 @@ async def stubbed_sandbox(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("idle_timeout", [600, 1200])
-async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, monkeypatch, idle_timeout):
+async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, monkeypatch):
     session, spawn, _ = stubbed_sandbox
     loader = SkillsLoader(session.workspace, channel="web_client")
     issued_at = datetime.now(UTC).replace(microsecond=0)
-    monkeypatch.setattr(shell_user_jwt, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    monkeypatch.setattr(shell_command_env, "datetime", SimpleNamespace(now=lambda tz: issued_at))
     tokens = []
 
     async def capture(request):
@@ -152,13 +151,13 @@ async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, 
 
     monkeypatch.setattr(session, "send", capture)
     for timeout_ms in (1_000, 120_000, 240_000, 120_000):
-        await session.execute("true", timeout_ms, idle_timeout=idle_timeout, skills_loader=loader)
+        await session.execute("true", timeout_ms, skills_loader=loader)
         token = tokens[-1]
         assert decode_shell_user_token(token) == "test-user"
         claims = jwt.decode(
             token, settings.jwt.secret_key, algorithms=[settings.jwt.algorithm], audience="xpeech:shell-user",
         )
-        assert claims["exp"] == int(issued_at.timestamp()) + timeout_ms // 1000 + idle_timeout
+        assert claims["exp"] == int(issued_at.timestamp()) + 2 * 60 * 60
     assert len(set(tokens)) == 4
     assert spawn.await_count == 1
 
@@ -343,7 +342,7 @@ async def test_request_credentials_are_refreshed_without_replaying_commands(tmp_
         for value in ("old-token", "new-token", None):
             context = lark_user_access_token_var.set(value)
             try:
-                await session.execute("true", 100, idle_timeout=600, skills_loader=SkillsLoader(session.workspace, channel="web_client"))
+                await session.execute("true", 100, skills_loader=SkillsLoader(session.workspace, channel="web_client"))
             finally:
                 lark_user_access_token_var.reset(context)
         assert [r["env"]["LARKSUITE_CLI_USER_ACCESS_TOKEN"] for r in requests] == [

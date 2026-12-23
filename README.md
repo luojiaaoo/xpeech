@@ -230,9 +230,8 @@ backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 
 其全部 `/v1/*` 接口独立校验签名、有效期和 `aud=xpeech:shell-user`，仅从通过验签的 `sub`
 提取用户 ID。调用方无需传 `user_id`，请求体、查询参数和 `x-user-id` 请求头中的身份信息均忽略。
 缺少有效令牌返回 401。`/health` 仍可匿名访问。
-沙盒就绪后，每条 Shell 命令执行前单独签发 JWT，有效期为本次命令的超时时间加上
-`tool.shell.sandbox_idle_timeout_seconds`。按默认空闲时间 600 秒计算，默认命令的令牌有效期为
-12 分钟，最长命令为 14 分钟。后续命令会重置沙盒空闲计时，但不会延长已有后台进程继承的令牌。
+沙盒就绪后，每条 Shell 命令执行前单独签发 JWT，有效期固定为 2 小时。
+已启动的后台进程继续使用继承的令牌。
 令牌过期后需在新命令中调用托管的飞书 CLI。已发起的设备授权由令牌服务继续处理，用户可以稍后确认。
 聊天命令 `/feishu-auth` 按已认证用户签发同类型的短期令牌，
 有效期由 `jwt.access_token_expire_seconds` 决定。升级时需一起重建 backend 和 lark-token-manager。

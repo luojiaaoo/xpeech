@@ -12,7 +12,7 @@ from xpeech.config.settings import settings
 from xpeech.subapp.lark_token_manager import app as manager
 from xpeech.utils.channel_jwt import UserTokenParams, create_token
 from xpeech.utils.internal_jwt import create_internal_access_token
-from xpeech.utils.security.sandbox.shell_user_jwt import create_shell_user_token
+from xpeech.utils.security.sandbox.shell_command_env import create_shell_user_token
 
 
 @pytest.mark.parametrize(("path", "extra"), [

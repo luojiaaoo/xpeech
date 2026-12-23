@@ -17,7 +17,7 @@ from xpeech.agent.server.routes.chat import router
 from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
-from xpeech.utils.security.sandbox.shell_user_jwt import decode_shell_user_token
+from xpeech.utils.security.sandbox.shell_command_env import decode_shell_user_token
 
 
 @pytest.fixture(autouse=True)
