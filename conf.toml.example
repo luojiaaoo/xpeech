@@ -172,11 +172,12 @@ browser_preview_path = "data/browser_preview"
 # connect_timeout = 30
 # tool_timeout = 120
 
-# Docker 镜像内置 Lightpanda，stdio MCP 按用户隔离。
+# Docker 镜像内置 Lightpanda，stdio MCP 按用户隔离，工具由 lightpanda 技能按需激活。
 [tool.mcpServers.lightpanda]
 description = "打开网页、读取动态内容并与页面交互"
 command = "/usr/local/bin/lightpanda"
 args = ["mcp"]
+defer_loading = true
 
 [tool.mcpServers.xsct-bench]
 description = "查询大模型排行榜、各场景评测分数和用例表现，支持模型对比与成本估算；涉及模型选型、能力对比或性价比分析时可等待此服务就绪。"
