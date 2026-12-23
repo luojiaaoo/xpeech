@@ -362,6 +362,9 @@ async def test_concurrent_responses_execute_their_own_tools(tmp_path, monkeypatc
 async def test_parse_response_streams_text_and_assembles_tool_calls(make_openai_sdk_client):
     async def upstream():
         yield stream_chunk(delta=ChoiceDelta.model_validate({"reasoning": "why "}))
+        yield stream_chunk(delta=ChoiceDelta.model_validate({"reasoning_content": "this "}))
+        yield stream_chunk(delta=ChoiceDelta.model_validate({"reasoning": "", "reasoning_content": "works "}))
+        yield stream_chunk(delta=ChoiceDelta.model_validate({"reasoning": "well", "reasoning_content": "well"}))
         yield stream_chunk(delta=SimpleNamespace(reasoning=None, content="hello ", tool_calls=None))
         yield stream_chunk(
             delta=SimpleNamespace(
@@ -406,6 +409,9 @@ async def test_parse_response_streams_text_and_assembles_tool_calls(make_openai_
 
     assert chunks == [
         ("reasoning", "why "),
+        ("reasoning", "this "),
+        ("reasoning", "works "),
+        ("reasoning", "well"),
         ("reasoning_end", None),
         ("content", "hello "),
         ("content_end", None),
@@ -416,7 +422,7 @@ async def test_parse_response_streams_text_and_assembles_tool_calls(make_openai_
         ("tool_calls", ToolCallChunk(index=0, arguments='"xpeech"}')),
         ("tool_calls_end", None),
     ]
-    assert response.reasoning == "why "
+    assert response.reasoning == "why this works well"
     assert response.content == "hello world"
     assert response.tool_calls == [
         ToolCallRequest(id="call-1", name="search", arguments={"query": "xpeech"})

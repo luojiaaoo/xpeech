@@ -263,7 +263,7 @@ class OpenAIProvider:
                         parsed_response.set_finish_reason(choice.finish_reason)
 
                     delta = choice.delta
-                    reasoning = getattr(delta, "reasoning", None)
+                    reasoning = getattr(delta, "reasoning", None) or getattr(delta, "reasoning_content", None)
                     if reasoning:
                         yield "reasoning", reasoning
 
