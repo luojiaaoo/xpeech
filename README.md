@@ -220,7 +220,7 @@ Swagger 会调用 `/token` 校验密钥并签发带 channel `kid`、有效期
 
 Docker 镜像会从 Gitee 仓库 `https://gitee.com/luojiaaoo/lark-cli` 的 `v1.0.101` 标签编译
 `lark-cli` 和非阻塞的 `/usr/local/bin/lark-cli-auth`。独立的 `lark-token-manager` 服务负责设备授权、
-令牌加密存储和周期刷新；`lark-cli` 通过内部接口取得当前 Xpeech session 的短期令牌。
+令牌加密存储和周期刷新；`lark-cli` 通过内部接口取得当前 Xpeech 用户的短期令牌。
 `app_id` 会编入 CLI，修改后需要重建 backend 镜像。授权用的 `app_secret` 由服务在运行时读取，
 修改后重建相关容器即可。
 backend 通过环境变量 `XPEECH_TOKEN_MANAGER_URL` 获取 lark-token-manager 的内部地址。
@@ -252,10 +252,10 @@ LARKSUITE_CLI_USER_ACCESS_TOKEN="<lark_user_access_token>" lark-cli docs +fetch 
 `login` 也会返回设备授权链接。同一组权限已有待确认且未过期的链接时复用该链接。
 `login` 至少需要一个非空的
 `--scope` 或 `--domain`，两者可以组合。用户在浏览器完成设备授权后重跑原命令，
-lark-token-manager 会按 session 绑定飞书用户。令牌数据库持久化在 `data/lark-token-manager`，
+lark-token-manager 会按已认证的 Xpeech 用户 ID 绑定飞书用户。令牌数据库持久化在 `data/lark-token-manager`，
 后台任务每分钟扫描并在过期前刷新，refresh token 按单次轮换原子保存。
 飞书授权使用设备码流程，无需配置 `redirect_uri` 或暴露 callback 端口。lark-token-manager 使用飞书
-返回的 device code 有效期在后台轮询；lark-token-manager 只在 Xpeech 内部网络提供 session 级接口。
+返回的 device code 有效期在后台轮询。lark-token-manager 的接口仅在 Xpeech 内部网络提供。
 访问令牌在剩余有效期不超过 15 分钟时尝试刷新，manager 每 60 秒扫描一次，这两项无需配置。
 refresh token 的有效期以飞书返回值为准，缺少有效值时按 7 天计算。
 

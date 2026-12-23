@@ -47,7 +47,7 @@ def test_render_oauth_source_uses_non_blocking_manager_client(tmp_path: Path):
     assert "{{APP_SECRET}}" not in source
 
 
-def test_render_mycred_source_delegates_user_auth_to_executable(tmp_path: Path):
+def test_render_mycred_source_resolves_user_auth_through_token_manager(tmp_path: Path):
     config_path = tmp_path / "conf.toml"
     _write_config(config_path)
 
@@ -57,6 +57,8 @@ def test_render_mycred_source_delegates_user_auth_to_executable(tmp_path: Path):
     assert "token manager" in source
     assert "oauthExecutable" not in source
     assert "os.Getenv(tokenManagerURLEnv)" in source
+    assert "response.StatusCode == http.StatusUnauthorized" in source
+    assert "invalid or expired token manager credential" in source
 
 
 def test_injected_user_token_never_falls_back_to_token_manager(tmp_path: Path):
