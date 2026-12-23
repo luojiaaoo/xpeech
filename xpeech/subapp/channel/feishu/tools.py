@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 from collections.abc import AsyncIterator
@@ -11,9 +10,9 @@ from loguru import logger
 
 from ..schema import ChatEvent, ChatEventType
 from .channel import XpeechFeishuChannel
-from .config import FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
-from .delivery import ensure_send_success
+from .delivery import CardContentUpdates, ensure_send_success
 from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, collapsible_header, plain_text
+
 
 @dataclass
 class ToolCardProgress:
@@ -57,7 +56,6 @@ class FeishuTools:
             title=state.title,
         )
         panel = message["card"]["body"]["elements"][0]
-        await asyncio.sleep(FEISHU_STREAM_UPDATE_INTERVAL_SECONDS)
         state.sequence += 1
         await self.channel.update_card_element_content(
             state.card_id,
@@ -106,11 +104,9 @@ class FeishuBriefTools:
         self.channel = channel
         self.formatter = formatter
         self.card_id: str | None = None
-        self.sequence = 0
-        self.next_update = 0.0
+        self.updates: CardContentUpdates | None = None
         self.lines: list[str] = []
         self.pending: dict[str, tuple[int, str]] = {}
-        self.last_sent = ""
         self.last_reply: tuple[int, str] | None = None
 
     async def send_tool_progress(self, to: str, event: ChatEvent) -> None:
@@ -150,7 +146,6 @@ class FeishuBriefTools:
             text = content
             self.lines.append("")
         else:
-            loop = asyncio.get_running_loop()
             async for chunk in content:
                 if thinking:
                     # 思考只需预览，达到上限后继续消费共享事件流直到 thinking_end。
@@ -165,9 +160,11 @@ class FeishuBriefTools:
                 if not text:
                     self.lines.append("")
                 text += chunk
-                if loop.time() >= self.next_update and len(self.lines[-1]) < BRIEF_PREVIEW_CHARS:
-                    self.lines[-1] = self._preview_line(label, text)
-                    await self._publish(to)
+                if len(self.lines[-1]) < BRIEF_PREVIEW_CHARS:
+                    preview = self._preview_line(label, text)
+                    if preview != self.lines[-1]:
+                        self.lines[-1] = preview
+                        await self._publish(to)
             if not text:
                 return ""
         self.lines[-1] = self._preview_line(label, text)
@@ -204,51 +201,47 @@ class FeishuBriefTools:
 
     async def _publish(self, to: str) -> None:
         text = self._summary()
-        if text == self.last_sent:
+        if self.updates is not None:
+            self.updates.update(text)
             return
-        if self.card_id is None:
-            card = {
-                "schema": "2.0",
-                "config": {"streaming_mode": True, "summary": {"content": ""}},
-                "body": {"elements": [{
-                    "tag": "collapsible_panel", "element_id": "panel", "expanded": False,
-                    "header": collapsible_header("工作中…"),
-                    "elements": [{"tag": "div", "element_id": "main", **self._body(text)}],
-                }]},
-            }
-            self.card_id = await self.channel.create_card_instance(card)
-            result = await self.channel.send_card_by_reference(to, self.card_id)
-            ensure_send_success(result, operation="send brief tool card")
-            self.next_update = asyncio.get_running_loop().time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
-        else:
-            await self._patch("main", self._body(text))
-        self.last_sent = text
+        card = {
+            "schema": "2.0",
+            "config": {"streaming_mode": True, "summary": {"content": ""}},
+            "body": {"elements": [{
+                "tag": "collapsible_panel", "element_id": "panel", "expanded": False,
+                "header": collapsible_header("工作中…"),
+                "elements": [{"tag": "div", "element_id": "main", **self._body(text)}],
+            }]},
+        }
+        card_id = await self.channel.create_card_instance(card)
+        self.card_id = card_id
 
-    async def _patch(self, element_id: str, changes: dict[str, Any]) -> None:
-        if (delay := self.next_update - asyncio.get_running_loop().time()) > 0:
-            await asyncio.sleep(delay)
-        self.sequence += 1
-        await self.channel.patch_card_element(self.card_id, element_id, changes, sequence=self.sequence)
-        self.next_update = asyncio.get_running_loop().time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
+        async def send_content(content: str, sequence: int) -> None:
+            await self.channel.patch_card_element(card_id, "main", self._body(content), sequence=sequence)
+
+        self.updates = CardContentUpdates(send_content, initial=text)
+        result = await self.channel.send_card_by_reference(to, card_id)
+        ensure_send_success(result, operation="send brief tool card")
 
     async def finish_tool_progress(self, *, completed: bool) -> None:
-        if self.card_id is None:
+        if self.card_id is None or self.updates is None:
             return
         for index, title in self.pending.values():
             self.lines[index] = f"• 工具 · 已中断 · {title}"
-        text = self._summary()
-        if text != self.last_sent:
-            try:
-                await self._patch("main", self._body(text))
-            except Exception:  # noqa: BLE001 - 仍需更新折叠标题。
-                logger.exception("Failed to finalize Feishu brief text card_id={}", self.card_id)
+        self.updates.update(self._summary())
+        try:
+            await self.updates.flush()
+        except Exception:  # noqa: BLE001 - 仍需更新折叠标题。
+            logger.exception("Failed to finalize Feishu brief text card_id={}", self.card_id)
         status = "已完成" if completed and not self.pending else "已中断"
         try:
-            await self._patch("panel", {"header": collapsible_header(status)})
+            await self.channel.patch_card_element(
+                self.card_id, "panel", {"header": collapsible_header(status)},
+                sequence=self.updates.next_sequence(),
+            )
         except Exception:  # noqa: BLE001 - 状态更新失败仍需关闭流式卡片。
             logger.exception("Failed to complete Feishu brief card card_id={}", self.card_id)
-        self.sequence += 1
         try:
-            await self.channel.finish_streaming_card(self.card_id, sequence=self.sequence)
+            await self.channel.finish_streaming_card(self.card_id, sequence=self.updates.next_sequence())
         except Exception:  # noqa: BLE001
             logger.exception("Failed to finish Feishu brief card card_id={}", self.card_id)

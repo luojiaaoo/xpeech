@@ -1357,11 +1357,10 @@ def test_thinking_card_wraps_content_in_collapsible_panel():
 
 
 @pytest.mark.asyncio
-async def test_streaming_thinking_uses_custom_card(monkeypatch: pytest.MonkeyPatch):
+async def test_streaming_thinking_uses_custom_card():
     async def chunks():
         yield "thinking"
 
-    monkeypatch.setattr(feishu_delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     card = {"schema": "2.0", "body": {"elements": [{"tag": "markdown", "element_id": "main"}]}}
     create_card_instance = AsyncMock(return_value="card_thinking")
     send_card_by_reference = AsyncMock(return_value=SendResult(success=True, message_id="om_stream"))
@@ -1402,16 +1401,13 @@ async def test_streaming_thinking_uses_custom_card(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("event_type", [ChatEventType.THINKING, ChatEventType.ASSISTANT])
-@pytest.mark.parametrize("interval", [0, 60])
-async def test_streaming_cards_escape_split_markup_in_updates_and_final_flush(monkeypatch, event_type, interval):
+async def test_streaming_cards_escape_split_markup_in_final_flush(event_type):
     tokens = ['**结果**\n[链接](https://example.test)\n<', 'rss>甲 &', 'amp; 乙</rss>']
 
     async def chunks():
         for token in tokens:
             yield token
 
-    monkeypatch.setattr(feishu_delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", interval)
-    monkeypatch.setattr(feishu_delivery.asyncio, "sleep", AsyncMock())
     channel = SimpleNamespace(
         create_card_instance=AsyncMock(return_value="stream-card"),
         send_card_by_reference=AsyncMock(return_value=SendResult(success=True, message_id="stream-message")),
@@ -1423,12 +1419,10 @@ async def test_streaming_cards_escape_split_markup_in_updates_and_final_flush(mo
     await bridge.delivery.send("oc_chat", message, iter_content)
 
     updates = [call.args[2] for call in channel.update_card_element_content.await_args_list]
-    assert len(updates) == (len(tokens) if interval == 0 else 1)
+    assert len(updates) == 1
     assert all("<" not in content and ">" not in content for content in updates)
     assert unescape(updates[-1]) == "".join(tokens)
     assert "**结果**" in updates[-1] and "[链接](https://example.test)" in updates[-1]
-    if interval == 0:
-        assert [unescape(content) for content in updates] == ["".join(tokens[:i]) for i in range(1, 4)]
     channel.finish_streaming_card.assert_awaited_once_with("stream-card", sequence=len(updates) + 1)
 
 
@@ -1478,7 +1472,6 @@ async def test_consume_streams_assistant_chunks_as_reply(monkeypatch: pytest.Mon
         yield ChatEvent(event=ChatEventType.ASSISTANT, context=chunks())
 
     monkeypatch.setattr(feishu_conversation, "iter_chat_events", streaming_chat_events)
-    monkeypatch.setattr(feishu_delivery, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
     create_card_instance = AsyncMock(return_value="card_assistant")
     send_card_by_reference = AsyncMock(return_value=SendResult(success=True, message_id="om_stream"))
     update_card_element_content = AsyncMock()
@@ -1515,12 +1508,8 @@ async def test_consume_streams_assistant_chunks_as_reply(monkeypatch: pytest.Mon
         "card_assistant",
         reply_to="om_message",
     )
-    assert [await_call.args[2] for await_call in update_card_element_content.await_args_list] == [
-        "hello",
-        "hello ",
-        "hello world",
-    ]
-    finish_streaming_card.assert_awaited_once_with("card_assistant", sequence=4)
+    update_card_element_content.assert_awaited_once_with("card_assistant", "main", "hello world", sequence=1)
+    finish_streaming_card.assert_awaited_once_with("card_assistant", sequence=2)
     assert "E1001" not in bridge.delivery.session_update_message_id
 
 
