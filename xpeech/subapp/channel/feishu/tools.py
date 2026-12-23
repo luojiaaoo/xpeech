@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from html import escape
@@ -13,7 +14,7 @@ from ..schema import ChatEvent, ChatEventType
 from .channel import XpeechFeishuChannel
 from .config import FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 from .delivery import ensure_send_success
-from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, plain_text
+from .formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, collapsible_header, plain_text
 
 
 def _background_status(payload: dict[str, Any]) -> str:
@@ -146,7 +147,7 @@ class FeishuBriefTools:
         self.lines: list[str] = []
         self.pending: dict[str, tuple[int, str]] = {}
         self.last_sent = ""
-        self.last_reply = ""
+        self.last_reply: tuple[int, str] | None = None
 
     async def send_tool_progress(self, to: str, event: ChatEvent) -> None:
         payload = json.loads(event.context)
@@ -162,7 +163,7 @@ class FeishuBriefTools:
                 call_id = call["tool_call_id"]
                 if call_id in self.pending:
                     continue
-                self.last_reply = ""  # 后续还有工具调用，上一段正文只留在时间线。
+                self.last_reply = None  # 后续还有工具调用，上一段正文只留在时间线。
                 title = self.formatter._format_tool_title(call, single_line=True)
                 self.pending[call_id] = (len(self.lines), title)
                 self.lines.append(f"• 工具 · 执行中 · {title}")
@@ -170,53 +171,75 @@ class FeishuBriefTools:
             await self._publish(to)
 
     async def send_reply(self, to: str, content: str | AsyncIterator[str]) -> None:
-        reply = ""
+        reply = await self._send_preview(to, content, thinking=False)
+        if reply:
+            self.last_reply = (len(self.lines) - 1, reply)
+
+    async def send_thinking(self, to: str, content: str | AsyncIterator[str]) -> None:
+        await self._send_preview(to, content, thinking=True)
+
+    async def _send_preview(self, to: str, content: str | AsyncIterator[str], *, thinking: bool) -> str:
+        label = "思考" if thinking else "回复"
+        text = ""
         if isinstance(content, str):
-            if not content:
-                return
-            reply = content
+            if not content.strip():
+                return ""
+            text = content
             self.lines.append("")
         else:
             loop = asyncio.get_running_loop()
             async for chunk in content:
+                if thinking:
+                    # 思考只需预览，达到上限后继续消费共享事件流直到 thinking_end。
+                    if len(text) >= BRIEF_PREVIEW_CHARS:
+                        continue
+                    chunk = re.sub(r"\s+", " ", chunk)
+                    if not text or text.endswith(" "):
+                        chunk = chunk.lstrip()
+                    chunk = chunk[:BRIEF_PREVIEW_CHARS - len(text)]
                 if not chunk:
                     continue
-                if not reply:
+                if not text:
                     self.lines.append("")
-                reply += chunk
+                text += chunk
                 if loop.time() >= self.next_update and len(self.lines[-1]) < BRIEF_PREVIEW_CHARS:
-                    self.lines[-1] = self._reply_line(reply)
+                    self.lines[-1] = self._preview_line(label, text)
                     await self._publish(to)
-            if not reply:
-                return
-        self.last_reply = reply
-        self.lines[-1] = self._reply_line(reply)
+            if not text:
+                return ""
+        self.lines[-1] = self._preview_line(label, text)
         await self._publish(to)
+        return text
 
-    def _reply_line(self, reply: str) -> str:
-        return self.formatter._truncate("• 回复 · " + " ".join(reply.split()), BRIEF_PREVIEW_CHARS)
+    def _preview_line(self, label: str, text: str) -> str:
+        return self.formatter._truncate(f"• {label} · " + " ".join(text.split()), BRIEF_PREVIEW_CHARS)
 
     async def send_final_reply(self, to: str) -> None:
-        if not self.last_reply or self.pending:
+        if self.last_reply is None or self.pending:
             return
-        message = self.formatter.format_final_reply(self.last_reply)
+        index, reply = self.last_reply
+        message = self.formatter.format_final_reply(reply)
         result = await self.channel.send(to=to, message=message)
         ensure_send_success(result, operation="send final reply")
-        self.lines.pop()
-        self.last_reply = ""
+        self.lines.pop(index)
+        self.last_reply = None
 
-    def _summary(self, status: str) -> str:
+    def _summary(self) -> str:
         # 优先缩短各行，极长时间线保留近期记录，并标出省略条数。
         lines = self.lines[-BRIEF_MAX_LINES:]
-        if len(lines) < len(self.lines):
-            status += f"（已省略更早的 {len(self.lines) - len(lines)} 条记录）"
         if not lines:
-            return status
-        limit = (BRIEF_TOOL_LIST_MAX_CHARS - len(status)) // len(lines) - 1
-        return "\n".join([status] + [self.formatter._truncate(line, limit) for line in lines])
+            return "回复已单独发送"
+        omitted = len(self.lines) - len(lines)
+        prefix = f"（已省略更早的 {omitted} 条记录）\n" if omitted else ""
+        limit = (BRIEF_TOOL_LIST_MAX_CHARS - len(prefix)) // len(lines) - 1
+        return prefix + "\n".join(self.formatter._truncate(line, limit) for line in lines)
+
+    @staticmethod
+    def _body(text: str) -> dict[str, Any]:
+        return {"text": {**plain_text(text), "text_size": "notation"}}
 
     async def _publish(self, to: str) -> None:
-        text = self._summary("工作中…")
+        text = self._summary()
         if text == self.last_sent:
             return
         if self.card_id is None:
@@ -224,32 +247,40 @@ class FeishuBriefTools:
                 "schema": "2.0",
                 "config": {"streaming_mode": True, "summary": {"content": ""}},
                 "body": {"elements": [{
-                    "tag": "div", "element_id": "main", "text": {**plain_text(text), "text_size": "notation"},
+                    "tag": "collapsible_panel", "element_id": "panel", "expanded": False,
+                    "header": collapsible_header("工作中…"),
+                    "elements": [{"tag": "div", "element_id": "main", **self._body(text)}],
                 }]},
             }
             self.card_id = await self.channel.create_card_instance(card)
             result = await self.channel.send_card_by_reference(to, self.card_id)
             ensure_send_success(result, operation="send brief tool card")
+            self.next_update = asyncio.get_running_loop().time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
         else:
-            await self._update_text(text)
+            await self._patch("main", self._body(text))
         self.last_sent = text
-        self.next_update = asyncio.get_running_loop().time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 
-    async def _update_text(self, text: str) -> None:
+    async def _patch(self, element_id: str, changes: dict[str, Any]) -> None:
         if (delay := self.next_update - asyncio.get_running_loop().time()) > 0:
             await asyncio.sleep(delay)
         self.sequence += 1
-        await self.channel.patch_card_element(
-            self.card_id, "main", {"text": {**plain_text(text), "text_size": "notation"}}, sequence=self.sequence,
-        )
+        await self.channel.patch_card_element(self.card_id, element_id, changes, sequence=self.sequence)
+        self.next_update = asyncio.get_running_loop().time() + FEISHU_STREAM_UPDATE_INTERVAL_SECONDS
 
     async def finish_tool_progress(self, *, completed: bool) -> None:
         if self.card_id is None:
             return
         for index, title in self.pending.values():
             self.lines[index] = f"• 工具 · 已中断 · {title}"
+        text = self._summary()
+        if text != self.last_sent:
+            try:
+                await self._patch("main", self._body(text))
+            except Exception:  # noqa: BLE001 - 仍需更新折叠标题。
+                logger.exception("Failed to finalize Feishu brief text card_id={}", self.card_id)
+        status = "已完成" if completed and not self.pending else "已中断"
         try:
-            await self._update_text(self._summary("已完成" if completed and not self.pending else "已中断"))
+            await self._patch("panel", {"header": collapsible_header(status)})
         except Exception:  # noqa: BLE001 - 状态更新失败仍需关闭流式卡片。
             logger.exception("Failed to complete Feishu brief card card_id={}", self.card_id)
         self.sequence += 1

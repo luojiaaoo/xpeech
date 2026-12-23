@@ -399,15 +399,15 @@ async def test_background_receipts_are_distinct_from_success_in_tool_and_confirm
     assert "执行完成" not in json.dumps(card, ensure_ascii=False)
     assert all(col["elements"][0]["disabled"] for col in card["body"]["elements"][-1]["columns"])
     headers = [call.args[2]["header"]["title"]["content"] for call in channel.patch_card_element.await_args_list
-               if call.args[1] == "panel" and "调用工具中" not in call.args[2]["header"]["title"]["content"]]
+               if call.args[1] == "panel"]
     if mode == "detailed":
         assert "已转入后台执行" in headers[0] and "仍在后台执行" in headers[1]
         assert all('color="blue"' in header for header in headers[:2])
         assert 'color="green"' in headers[2]
     else:
-        assert not headers
+        assert headers == ["> 已中断"]  # 此处的事件流未发送词元统计。
         assert "后台任务回执" in json.dumps(card, ensure_ascii=False)
-        assert brief_text(channel).splitlines()[1:] == [
+        assert brief_text(channel).splitlines() == [
             "• 工具 · 已转入后台执行 · shell · {}",
             "• 工具 · 仍在后台执行 · wait_tool · {}",
             "• 工具 · 成功 · wait_tool · {}",
@@ -418,7 +418,8 @@ def brief_text(channel):
     for call in reversed(channel.patch_card_element.await_args_list):
         if call.args[1] == "main":
             return call.args[2]["text"]["content"]
-    return channel.create_card_instance.await_args.args[0]["body"]["elements"][0]["text"]["content"]
+    [panel] = channel.create_card_instance.await_args.args[0]["body"]["elements"]
+    return panel["elements"][0]["text"]["content"]
 
 
 @pytest.mark.asyncio
@@ -437,7 +438,7 @@ async def test_brief_mode_marks_only_the_background_call_when_results_arrive_out
     }))
     await brief.finish_tool_progress(completed=True)
     assert brief_text(bridge.channel).splitlines() == [
-        "已完成", '• 工具 · 成功 · shell · {"command":"a"}', '• 工具 · 已转入后台执行 · shell · {"command":"b"}',
+        '• 工具 · 成功 · shell · {"command":"a"}', '• 工具 · 已转入后台执行 · shell · {"command":"b"}',
     ]
 
 
@@ -736,7 +737,9 @@ async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_b
     previews = []
 
     async def thinking():
-        yield "内部思考"
+        yield ""
+        yield "查询"
+        yield "\n资料"
 
     async def answer():
         yield ""
@@ -752,6 +755,7 @@ async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_b
             "tool_call_id": "a", "name": "read_file", "success": True, "result": "内部输出",
         })
         yield ChatEvent(event=ChatEventType.ASSISTANT, context=answer())
+        yield ChatEvent(event=ChatEventType.THINKING, context="核对结果")
         yield ChatEvent(event=ChatEventType.ASSISTANT, context="")
         previews.append(brief_text(channel))
         channel.send.assert_not_awaited()
@@ -761,10 +765,20 @@ async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_b
     await bridge.consume([message()])
 
     assert previews[0].endswith("• 回复 · 最终")
-    assert previews[1].endswith("• 回复 · 最终正文 <ok> & **完成**")
+    assert previews[1].endswith("• 回复 · 最终正文 <ok> & **完成**\n• 思考 · 核对结果")
     assert channel.create_card_instance.await_count == channel.send_card_by_reference.await_count == 1
-    [main] = channel.create_card_instance.await_args.args[0]["body"]["elements"]
+    [panel] = channel.create_card_instance.await_args.args[0]["body"]["elements"]
+    assert panel["tag"] == "collapsible_panel" and panel["expanded"] is False
+    assert panel["header"]["title"]["content"] == "> 工作中…"
+    assert panel["header"]["expanded_title"]["content"] == "∨ 工作中…"
+    [main] = panel["elements"]
     assert main["tag"] == "div" and main["text"]["tag"] == "plain_text"
+    assert main["text"]["content"] == "• 思考 · 查询"
+    *updates, finish = channel.patch_card_element.await_args_list
+    assert all(update.args[1] == "main" for update in updates)
+    assert finish.args[1] == "panel" and set(finish.args[2]) == {"header"}
+    assert finish.args[2]["header"]["title"]["content"] == "> 已完成"
+    assert finish.args[2]["header"]["expanded_title"]["content"] == "∨ 已完成"
     channel.finish_streaming_card.assert_awaited_once()
     channel.update_card_element_content.assert_not_awaited()
     reply, usage = channel.send.await_args_list
@@ -773,10 +787,60 @@ async def test_brief_shows_progress_in_one_timeline_then_sends_the_final_reply_b
     assert card["body"]["elements"][0]["content"] == "最终正文 &lt;ok&gt; &amp; **完成**"
     assert usage.kwargs["message"]["card"]["body"]["elements"][0]["content"] == "**[词元]** 总 Token：1k"
     content = brief_text(channel)
-    assert content.index("先查资料") < content.index("工具 · 成功")
-    assert content.splitlines() == ["已完成", "• 回复 · 先查资料", "• 工具 · 成功 · read_file · {}"]
+    assert content.splitlines() == [
+        "• 思考 · 查询 资料", "• 回复 · 先查资料", "• 工具 · 成功 · read_file · {}", "• 思考 · 核对结果",
+    ]
     assert "内部输出" not in str(channel.patch_card_element.await_args_list)
-    assert "内部思考" not in str(channel.patch_card_element.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_brief_long_thinking_drains_stream_without_creating_a_reply(monkeypatch):
+    bridge = bridge_with_channel()
+    bridge.conversation.output_mode = "brief"
+    channel = bridge.channel
+    channel.send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
+    drained = False
+
+    async def thinking():
+        nonlocal drained
+        yield "\n " * 200
+        yield "长" * 500
+        yield "后续内容"
+        drained = True
+
+    async def events(*_args, **_kwargs):
+        yield ChatEvent(event=ChatEventType.THINKING, context="")
+        yield ChatEvent(event=ChatEventType.THINKING, context=thinking())
+        yield tool_event(ChatEventType.TOKEN_USAGE, {"总 Token": 1000})
+
+    monkeypatch.setattr(conversation_module, "iter_chat_events", events)
+    await bridge.consume([message()])
+
+    assert drained
+    channel.create_card_instance.assert_awaited_once()
+    [line] = brief_text(channel).splitlines()
+    assert line.startswith("• 思考 · 长") and line.endswith("…")
+    assert len(line) == tools.BRIEF_PREVIEW_CHARS
+    channel.send.assert_awaited_once()
+    assert "词元" in channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_brief_reply_only_clears_preview_inside_panel(monkeypatch):
+    bridge = bridge_with_channel()
+    channel = bridge.channel
+    channel.send = AsyncMock(return_value=SendResult(success=True))
+    monkeypatch.setattr(tools, "FEISHU_STREAM_UPDATE_INTERVAL_SECONDS", 0)
+    brief = tools.FeishuBriefTools(channel, bridge.tools.formatter)
+    await brief.send_reply("chat", "唯一的回复")
+    assert brief_text(channel) == "• 回复 · 唯一的回复"
+    await brief.send_final_reply("chat")
+    await brief.finish_tool_progress(completed=True)
+
+    assert brief_text(channel) == "回复已单独发送"
+    assert channel.patch_card_element.await_args.args[2]["header"]["title"]["content"] == "> 已完成"
+    channel.finish_streaming_card.assert_awaited_once_with("card-0", sequence=3)
 
 
 @pytest.mark.asyncio
@@ -806,7 +870,7 @@ async def test_brief_final_reply_follows_the_additional_message_receipt(monkeypa
     assert reply.kwargs["message"]["card"]["body"]["elements"][0]["content"] == "已按补充要求整理完成"
     assert not reply.kwargs.get("opts")
     assert "词元" in usage.kwargs["message"]["card"]["body"]["elements"][0]["content"]
-    assert brief_text(channel).splitlines() == ["已完成", "• 回复 · 正在整理"]
+    assert brief_text(channel) == "• 回复 · 正在整理"
 
 
 @pytest.mark.asyncio
@@ -865,7 +929,8 @@ async def test_brief_long_turn_uses_one_card_and_marks_unfinished_calls(monkeypa
     channel.create_card_instance.assert_awaited_once()
     channel.finish_streaming_card.assert_awaited_once()
     text = brief_text(channel)
-    assert text.startswith("已中断（已省略更早的")
+    assert channel.patch_card_element.await_args.args[2]["header"]["title"]["content"] == "> 已中断"
+    assert text.startswith("（已省略更早的")
     assert "• 工具 · 已中断 · tool_98" in text and "• 工具 · 失败 · tool_99" in text
     assert "隐藏内容" not in text and len(text) <= tools.BRIEF_TOOL_LIST_MAX_CHARS
 

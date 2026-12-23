@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
 from typing import Literal
 
 from ..schema import ChatEvent, ChatEventType
@@ -31,10 +30,7 @@ class FeishuProgress:
 
     async def send_thinking(self, to: str, event: ChatEvent, user_id: str, sender_name: str) -> None:
         if self.mode == "brief":
-            # The iterator reads the shared backend stream through thinking_end.
-            if isinstance(event.context, AsyncIterator):
-                async for _ in event.context:
-                    pass
+            await self.brief_tools.send_thinking(to, event.context)
             return
         formatted = self.formatter._format_chat_event(event)
         if formatted:
