@@ -378,12 +378,12 @@ test('command replies render outside the collapsed process and preserve help lin
   page.cleanupHistory();
 });
 
-test('the Feishu command renders the Markdown authorization link and code', async () => {
+test('the Feishu command renders the Markdown authorization link', async () => {
   const page = await chatPage(async () => ({ stopped: true }));
   page.render().onSubmit('/feishu-auth');
   page.streams[0].receive({ event: 'user', context: '/feishu-auth' });
   const url = 'https://accounts.feishu.cn/device?code=ABCD';
-  const content = `[打开飞书授权页面](${url}) 如有提示，请输入验证码 ABCD。`;
+  const content = `[打开飞书授权页面](${url})`;
   page.streams[0].receive({ event: 'command', context: JSON.stringify({ type: 'markdown', content }) });
   const command = page.items().find((item: any) => item.role === 'command');
   const markdown = command.content.props.children[1].props.children;

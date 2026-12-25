@@ -7,9 +7,9 @@ import httpx2
 from authlib.integrations.httpx_client import OAuthError
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field, field_validator
-from yarl import URL
 
 from ......config.settings import OAuth2DeviceCodeConfig
+from ......utils.device_authorization import device_authorization_link
 from ...dao import User
 from ...models import OAuth2WebConfig
 from .common import (
@@ -26,20 +26,16 @@ DEVICE_CODE_EXPIRED = "设备授权已过期，请重新发起授权。"
 
 class DeviceAuthorization(BaseModel):
     device_code: str = Field(min_length=1, repr=False)
-    user_code: str = Field(min_length=1)
-    verification_uri: str
-    verification_uri_complete: str | None = None
+    verification_uri_complete: str = ""
+    verification_uri: str = ""
+    user_code: str = ""
     expires_in: int = Field(gt=0, strict=True)
     interval: float = Field(default=5, ge=0, strict=True, allow_inf_nan=False)
 
-    @field_validator("verification_uri", "verification_uri_complete")
+    @field_validator("verification_uri_complete", "verification_uri", "user_code", mode="before")
     @classmethod
-    def validate_verification_uri(cls, value: str | None) -> str | None:
-        if value is not None:
-            url = URL(value)
-            if url.scheme != "https" or not url.host or url.user is not None:
-                raise ValueError("OAuth2 verification URIs must be absolute HTTPS URLs")
-        return value
+    def normalize_optional_string(cls, value: object) -> str:
+        return value if isinstance(value, str) else ""
 
 
 @dataclass(kw_only=True)
@@ -63,6 +59,11 @@ class DeviceLoginAttempt(OAuth2LoginAttempt):
                 )
                 upstream.raise_for_status()
                 device = DeviceAuthorization.model_validate(upstream.json())
+                link = device_authorization_link(
+                    device.verification_uri_complete, device.verification_uri, device.user_code,
+                )
+                if not link:
+                    raise HTTPException(status.HTTP_502_BAD_GATEWAY, "设备授权服务未返回可用的授权链接或用户码。")
             expires_at = datetime.now(UTC) + timedelta(seconds=device.expires_in)
         except (httpx2.HTTPError, ValueError, OverflowError) as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, OAUTH2_REQUEST_ERROR) from error
@@ -78,9 +79,7 @@ class DeviceLoginAttempt(OAuth2LoginAttempt):
             next_poll_at=monotonic() + interval,
         )
         login_details = {
-            "authorization_url": device.verification_uri_complete or device.verification_uri,
-            "verification_uri": device.verification_uri,
-            "user_code": device.user_code,
+            **link,
             "expires_in": device.expires_in,
         }
         return attempt, login_details

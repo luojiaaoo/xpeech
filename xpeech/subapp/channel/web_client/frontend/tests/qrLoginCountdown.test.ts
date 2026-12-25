@@ -657,6 +657,30 @@ test('non-expired poll error and refresh failure recover cleanly via refresh but
   assert.equal(textOf(findByClass(view, 'oauth2-qr-countdown-value')), '00:02');
 });
 
+test('device login displays the fallback code only while the QR or link is valid', async () => {
+  for (const display_type of ['qrcode', 'link'] as const) {
+    const url = 'https://oauth.test/verify';
+    const harness = await createLoginHarness({
+      search: '?oauth2provider=device',
+      oauth2: { device: { provider_name: '飞书', display_type, device_authorization: true } },
+      createQr: async () => ({
+        authorization_url: url, user_code: 'ABCD-1234', login_id: 'login', poll_token: 'token', expires_in: 4,
+      }),
+      poll: async () => ({ status: 'pending' }),
+    });
+    const view = visibleTree(await harness.render());
+    assert.match(textOf(view), /请在授权页面输入用户码 ABCD-1234/);
+    if (display_type === 'qrcode') {
+      assert.equal(collectNodes(view, node => node.type === 'QRCode')[0].props.value, url);
+    } else {
+      assert.equal(findByClass(view, 'oauth2-link-button').props.href, url);
+    }
+    await harness.advanceTime(4000);
+    assert.doesNotMatch(textOf(visibleTree(harness.getTree())), /ABCD-1234/);
+    harness.unmount();
+  }
+});
+
 test('device link mode auto-generates link without user_code, shows countdown, stops polling on expiry and refreshes manually', async () => {
   let seq = 0;
   const harness = await createLoginHarness({
@@ -671,8 +695,6 @@ test('device link mode auto-generates link without user_code, shows countdown, s
         login_id: `login-${seq}`,
         poll_token: `token-${seq}`,
         expires_in: 4,
-        user_code: 'ABCD-1234',
-        verification_uri: 'https://oauth.test/verify',
       };
     },
     poll: async () => ({ status: 'pending' }),
@@ -894,8 +916,6 @@ test('oauth2provider query preselects device link without auto-redirect while au
     login_id: `login-${providerKey}`,
     poll_token: `token-${providerKey}`,
     expires_in: 30,
-    user_code: 'WXYZ-9999',
-    verification_uri: 'https://oauth.test/verify',
   });
 
   // Device link with ?oauth2provider=devLink -> preselects tab and starts link + countdown + polling
@@ -1006,4 +1026,39 @@ test('in-flight poll approval still logs in right as countdown reaches zero', as
   await harness.render();
   assert.equal(harness.onLoginCalls.length, 1);
   assert.equal(harness.onLoginCalls[0].user_id, 'bob');
+});
+
+test('a late poll cannot change the login after manual refresh', async () => {
+  for (const status of ['pending', 'approved', 'error']) {
+    let finishPoll!: () => void;
+    let sequence = 0;
+    const harness = await createLoginHarness({
+      search: '?oauth2provider=feishu',
+      oauth2: {
+        feishu: { provider_name: '飞书', display_type: 'qrcode', device_authorization: true },
+      },
+      createQr: async () => ({
+        authorization_url: `https://oauth.test/qr-${++sequence}`,
+        login_id: `login-${sequence}`,
+        poll_token: `token-${sequence}`,
+        expires_in: 4,
+      }),
+      poll: async () => new Promise((resolve, reject) => {
+        finishPoll = () => {
+          if (status === 'error') reject(new Error('Network error'));
+          else resolve({ status, user: { user_id: 'old' } });
+        };
+      }),
+    });
+    await harness.render();
+    await harness.advanceTime(4000);
+    findByClass(visibleTree(harness.getTree()), 'oauth2-qr-expired-overlay').props.onClick();
+    await harness.render();
+    finishPoll();
+    await harness.advanceTime(1200);
+    assert.deepEqual(harness.onLoginCalls, []);
+    assert.deepEqual(harness.pollCalls, [['login-1', 'token-1'], ['login-2', 'token-2']]);
+    assert.equal(textOf(findByClass(visibleTree(harness.getTree()), 'oauth2-qr-countdown-value')), '00:03');
+    harness.unmount();
+  }
 });

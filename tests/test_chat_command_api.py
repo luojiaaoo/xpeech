@@ -51,7 +51,7 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
 
 
 @pytest.mark.parametrize("prior_grant", [
-    "missing", "partial", "expired", "authorized", "refreshable", "revoked", "reduced_scopes",
+    "missing", "manual_code", "partial", "expired", "authorized", "refreshable", "revoked", "reduced_scopes",
     "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
 ])
 def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tmp_path, monkeypatch, prior_grant):
@@ -69,7 +69,7 @@ def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tm
         store = token_manager.TokenStore(engine)
         monkeypatch.setattr(token_manager, "store", store)
         now = int(time.time())
-        if prior_grant != "missing":
+        if prior_grant not in {"missing", "manual_code"}:
             valid_access = prior_grant in {
                 "authorized", "expired_refresh_with_valid_access", "missing_refresh_with_valid_access",
             }
@@ -95,8 +95,12 @@ def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tm
         monkeypatch.setattr(token_manager, "_form_post", refresh_post)
         url = "https://accounts.feishu.cn/device?code=(ABCD)"
         link = "[打开飞书授权页面](https://accounts.feishu.cn/device?code=%28ABCD%29)"
+        if prior_grant == "manual_code":
+            url = "https://accounts.feishu.cn/device"
+            link = "[打开飞书授权页面](https://accounts.feishu.cn/device) 请在授权页面输入用户码 ABCD。"
         device_code = AsyncMock(return_value={
             "device_code": "private", "verification_uri_complete": url, "user_code": "ABCD",
+            "verification_uri": "https://accounts.feishu.cn/device",
         })
         monkeypatch.setattr(token_manager, "_request_device_code", device_code)
         monkeypatch.setattr(token_manager, "_schedule_poll", lambda user_id: None)
@@ -132,12 +136,11 @@ def test_feishu_auth_chat_command(chat_command_client, backend_openai_client, tm
             assert json.loads(command["context"]) == {"type": "raw", "content": "已授权全部预设飞书权限。"}
         else:
             device_code.assert_awaited_once_with(sorted((*scopes, "offline_access")))
-            content = f"{link} 如有提示，请输入验证码 ABCD。"
-            assert json.loads(command["context"]) == {"type": "markdown", "content": content}
+            assert json.loads(command["context"]) == {"type": "markdown", "content": link}
             card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(command))
             [element] = card["card"]["body"]["elements"]
             assert element["tag"] == "markdown"
-            assert content in element["content"]
+            assert link in element["content"]
     finally:
         engine.dispose()
 

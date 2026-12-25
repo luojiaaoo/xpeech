@@ -180,8 +180,7 @@ def test_device_authorization_polls_at_provider_interval_and_logs_in_without_cal
     assert created.headers["cache-control"] == "no-store"
     login = created.json()
     assert login["authorization_url"] == f"{verification_uri}?code=AAAA-BBBB"
-    assert login["verification_uri"] == verification_uri
-    assert login["user_code"] == "AAAA-BBBB"
+    assert set(login) == {"authorization_url", "login_id", "poll_token", "expires_in"}
     assert login["expires_in"] == 300
     assert "provider-device-secret" not in created.text
     assert "client:secret" not in created.text
@@ -220,6 +219,33 @@ def test_device_authorization_polls_at_provider_interval_and_logs_in_without_cal
     assert userinfo.headers["authorization"] == "Bearer provider-access-token"
 
 
+@pytest.mark.parametrize("complete", [
+    None, "", "https://oauth.test/verify", "http://oauth.test/verify?code=123",
+    "https://user@oauth.test/verify", "https://", "https://bad host/verify", "javascript:alert(1)", 123,
+])
+def test_device_authorization_falls_back_to_user_code(device_login_client, complete):
+    client, upstream, _, _ = device_login_client
+    upstream.return_value = httpx2.Response(200, json={
+        "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
+        "verification_uri_complete": complete, "expires_in": 120,
+    })
+    response = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"})
+    assert response.status_code == 200
+    login = response.json()
+    assert login["authorization_url"] == "https://oauth.test/verify"
+    assert login["user_code"] == "AAAA-BBBB"
+
+
+@pytest.mark.parametrize("uri, code", [("http://oauth.test/verify", "AAAA-BBBB"), ("https://oauth.test/verify", "")])
+def test_device_authorization_rejects_unusable_links(device_login_client, uri, code):
+    client, upstream, _, _ = device_login_client
+    upstream.return_value = httpx2.Response(200, json={
+        "device_code": "secret", "user_code": code, "verification_uri": uri, "expires_in": 120,
+    })
+    response = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"})
+    assert response.status_code == 502
+
+
 @pytest.mark.parametrize("payload, expected_status", [
     ({"error": "access_denied"}, 400),
     ({"error": "expired_token"}, 400),
@@ -230,13 +256,13 @@ def test_device_authorization_stops_after_terminal_error(device_login_client, pa
     client, upstream, dao, clock = device_login_client
     upstream.side_effect = [
         httpx2.Response(200, json={
-            "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
+            "device_code": "secret", "verification_uri_complete": "https://oauth.test/verify?code=AAAA-BBBB",
             "expires_in": 120, "interval": 2,
         }),
         httpx2.Response(400, json=payload),
     ]
     login = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"}).json()
-    assert login["authorization_url"] == login["verification_uri"]
+    assert login["authorization_url"] == "https://oauth.test/verify?code=AAAA-BBBB"
     poll = {"login_id": login["login_id"], "poll_token": login["poll_token"]}
     clock.return_value = 1
     assert client.post("/api/auth/oauth2/poll", json=poll).json() == {"status": "pending"}
@@ -258,7 +284,7 @@ def test_concurrent_device_polls_exchange_the_device_code_once(device_login_clie
             return httpx2.Response(200, json={"sub": "device-user", "name": "Device User"})
         if request.url.path == "/device":
             return httpx2.Response(200, json={
-                "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
+                "device_code": "secret", "verification_uri_complete": "https://oauth.test/verify?code=AAAA-BBBB",
                 "expires_in": 120,
             })
         token_requested.set()

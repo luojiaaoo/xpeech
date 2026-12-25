@@ -139,6 +139,7 @@ export default function LoginPage({
     let pollTimer: number | undefined;
     let countdownTimer: number | undefined;
     let activeExpiresAt: number | undefined;
+    let activeLoginId: string | undefined;
 
     const clearTimers = () => {
       if (pollTimer !== undefined) {
@@ -176,7 +177,7 @@ export default function LoginPage({
       }
       try {
         const result = await authApi.pollOAuth2(loginId, pollToken);
-        if (cancelled) return;
+        if (cancelled || loginId !== activeLoginId) return;
         if (result.status === 'approved') {
           stopped = true;
           clearTimers();
@@ -191,7 +192,7 @@ export default function LoginPage({
           void poll(loginId, pollToken, expiresAtMs);
         }, 1500);
       } catch (error) {
-        if (cancelled) return;
+        if (cancelled || loginId !== activeLoginId) return;
         if (Date.now() >= expiresAtMs || isQrExpiredError(error)) {
           markExpired();
           return;
@@ -209,6 +210,7 @@ export default function LoginPage({
         ? Math.ceil(qr.expires_in)
         : 0;
       const expiresAtMs = receivedAt + expiresIn * 1000;
+      activeLoginId = qr.login_id;
       activeExpiresAt = expiresAtMs;
 
       setQrLogin(qr);
@@ -234,6 +236,7 @@ export default function LoginPage({
       if (cancelled || refreshingRef.current) return;
       refreshingRef.current = true;
       setQrRefreshing(true);
+      activeLoginId = undefined;
       stopped = true;
       clearTimers();
       try {
@@ -438,6 +441,11 @@ export default function LoginPage({
             </Typography.Text>
           </div>
         )}
+        {provider.device_authorization && !qrError && !isExpired && qrLogin?.user_code ? (
+          <Typography.Text>
+            请在授权页面输入用户码 <Typography.Text strong copyable>{qrLogin.user_code}</Typography.Text>
+          </Typography.Text>
+        ) : null}
         {qrError || (isQrCode && isExpired) ? (
           <Button
             type="primary"

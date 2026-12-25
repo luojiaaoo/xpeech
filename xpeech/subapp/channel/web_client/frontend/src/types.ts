@@ -24,11 +24,10 @@ export interface AppConfig {
 
 export interface OAuth2QrLogin {
   authorization_url: string;
+  user_code?: string;
   login_id: string;
   poll_token: string;
   expires_in: number;
-  user_code?: string;
-  verification_uri?: string;
 }
 
 export type OAuth2PollResult =
