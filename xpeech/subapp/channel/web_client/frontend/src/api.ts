@@ -36,6 +36,16 @@ function authHeaders(initial?: HeadersInit): Headers {
   return headers;
 }
 
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 function jwtExpired() {
   if (memoryJWT) window.dispatchEvent(new Event('xpeech:jwt-expired'));
 }
@@ -58,7 +68,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       // Keep HTTP fallback.
     }
-    throw new Error(detail);
+    throw new ApiError(detail, response.status);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
