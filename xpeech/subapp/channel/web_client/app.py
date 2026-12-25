@@ -12,6 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.cors import CORSMiddleware
 
+from ....config.settings import OAuth2DeviceCodeConfig
 from ....utils.channel_jwt import UserJWTAuth
 from ....utils.database import get_async_database_engine
 from ....utils.redis_state import redis_pool
@@ -153,9 +154,9 @@ def create_app(config: WebConfig) -> FastAPI:
             "recommended_questions": custom.recommended_questions if custom else None,
             "oauth2": {
                 provider_key: {
-                    "enabled": True,
                     "provider_name": oauth2.provider_name,
                     "display_type": oauth2.display_type,
+                    "device_authorization": isinstance(oauth2.flow, OAuth2DeviceCodeConfig),
                 }
                 for provider_key, oauth2 in config.oauth2.items()
             },
@@ -254,26 +255,20 @@ def run(
     static_dir = frontend / ("dist" if not dev_frontend else "dist")
     oauth2_config = {
         provider_key: OAuth2WebConfig(
+            flow=oauth2_settings.flow,
             provider_name=oauth2_settings.provider_name,
             display_type=oauth2_settings.display_type,
             client_id=oauth2_settings.client_id,
             client_secret=oauth2_settings.client_secret,
-            authorization_url=oauth2_settings.authorization_url,
             token_url=oauth2_settings.token_url,
             userinfo_url=oauth2_settings.userinfo_url,
-            redirect_uri=oauth2_settings.redirect_uri,
             scopes=tuple(oauth2_settings.scopes),
             user_id_claim=oauth2_settings.user_id_claim,
             username_claim=oauth2_settings.username_claim,
             username_source=oauth2_settings.username_source,
-            use_pkce=oauth2_settings.use_pkce,
             token_auth_method=oauth2_settings.token_auth_method,
-            extra_authorization_params=dict(
-                oauth2_settings.extra_authorization_params
-            ),
         )
         for provider_key, oauth2_settings in settings.web_client.oauth2.items()
-        if oauth2_settings.enabled
     }
     config = WebConfig(
         backend_url=backend_url.rstrip("/"),

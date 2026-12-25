@@ -1311,12 +1311,16 @@ Web 原始事件历史由 `web_client.session_history_path` 配置，默认为
 
 ### OAuth2 登录
 
-Web 客户端支持同时配置多个通用 OAuth2 Authorization Code 登录服务商。启用后，登录页会显示
-“账号密码”以及每个“`provider_name` 登录”标签页。`display_type = "qrcode"` 会显示一次性二维码；
-`display_type = "link"` 会显示授权按钮，并在当前页面打开 OAuth2 授权页。两种方式授权
-成功后都会自动登录原页面。授权请求默认使用 PKCE 和 `state`，授权链接有效期为 5 分钟。
+Web 客户端支持同时配置多个 OAuth2 登录服务商。每个服务商必须配置 `authorization_code`（授权码）
+或 `device_code`（设备授权）子表之一。同时配置两个子表或缺少子表时，服务启动会报错。
+[RFC 6749 §4.1](https://datatracker.ietf.org/doc/html/rfc6749#section-4.1) · [RFC 8628](https://www.rfc-editor.org/rfc/rfc8628.html)
 
-当某个服务商的 `display_type = "link"` 时，未登录用户可以通过
+登录页显示“账号密码”和各已配置服务商的标签页。授权码默认显示授权链接，设备授权默认显示二维码。
+可在服务商配置中用 `display_type = "link"` 或 `display_type = "qrcode"` 覆盖默认样式。
+授权码流程默认使用 PKCE S256 和 `state`，授权链接有效期为 5 分钟。[RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html)
+扫码后由扫码设备的浏览器访问回调，
+原页面轮询登录状态；链接登录在当前页面打开授权页，完成后通过回调返回 Web 首页。
+当授权码服务商的 `display_type = "link"` 时，未登录用户可以通过
 `/?oauth2provider=<服务商键>` 直接进入授权流程，跳过登录界面。参数与配置字典中的键精确匹配，
 区分大小写。参数缺失或不匹配时仍显示普通登录页。以下链接对应 `[web_client.oauth2.feishu]`：
 
@@ -1327,10 +1331,14 @@ https://assistant.example.com/?oauth2provider=feishu
 页面会先创建一次性 OAuth2 授权链接，再将当前页面重定向到服务商授权页；创建失败时会显示
 错误信息和重试按钮。
 
+设备授权服务商的 `oauth2provider` 参数会预选对应标签页。用户点击“开始授权”后，页面显示服务商验证地址和用户码。
+用户扫码或在新标签页打开链接，在服务商页面输入或核对用户码。Web 后端通过轮询服务商的 token endpoint
+确认授权结果，并在原页面创建登录会话。请求有效期和最低轮询间隔由服务商返回。
+
 ### 登录提示词注入
 
 Web 客户端默认根据入口随机 `state` 从 Redis 读取内容并填入聊天输入框。
-账号密码、二维码和 OAuth2 链接三种登录方式均支持。Compose 已包含 `redis:7.4-alpine`
+账号密码、授权码和设备授权登录均支持。Compose 已包含 `redis:7.4-alpine`
 服务及带密码认证的健康检查；Web 服务等待 Redis 就绪后启动。Redis 关闭 RDB 和 AOF
 持久化，重启后提示词会清空。Redis 仅通过容器内网访问，默认监听并 `expose` 端口
 `6379`（Redis 默认端口），不映射宿主机端口。Redis 服务的启动参数在 `.env` 中配置，参见 `.env.example`：
@@ -1391,11 +1399,11 @@ https://assistant.example.com/?state=fR7p2mN9kL4qT8vX
 https://assistant.example.com/?oauth2provider=feishu&state=fR7p2mN9kL4qT8vX
 ```
 
-账号密码登录成功后，Web 客户端会直接使用当前地址中的 `state` 请求提示词。回调定位登录记录后，链接登录只把原始入口 `state`
-带回 Web 首页；二维码登录则继续使用原页面地址中的原始 `state`。OAuth2 每次登录使用独立
-生成的随机 `state`，不再拼接入口随机码；入口 `state` 原样保存在登录记录中并用于 Redis 查询。
+账号密码、授权码扫码和设备授权登录成功后，Web 客户端使用当前地址中的 `state` 请求提示词。
+授权码链接登录由回调恢复原始入口 `state`，将它带回 Web 首页。授权码请求使用独立生成的 OAuth2 `state`，
+入口 `state` 原样保存在授权码登录记录中并用于 Redis 查询。
 
-三种方式都会在登录成功后通过受认证的 `GET /api/auth/inject-prompt?state=...` 读取内容，
+Web 客户端在登录成功后通过受认证的 `GET /api/auth/inject-prompt?state=...` 读取内容，
 并从地址栏移除 `state`。内容经当前标签页的 `sessionStorage` 暂存，填入当前活动会话的
 输入框后立即清除暂存；若输入框已有草稿，注入内容置于草稿前并以空行分隔。用户可以编辑、
 删除或直接发送，消息气泡和实际发送内容一致。页面不显示额外卡片，不自动发送，也不在
@@ -1405,21 +1413,22 @@ https://assistant.example.com/?oauth2provider=feishu&state=fR7p2mN9kL4qT8vX
 
 ```toml
 [web_client.oauth2.feishu]
-enabled = true
 provider_name = "飞书"
-display_type = "qrcode" # qrcode 或 link
+# display_type = "link" # 授权码默认 link，可改为 qrcode。
 client_id = "your-client-id"
 client_secret = "your-client-secret"
-authorization_url = "https://login.example.com/oauth2/authorize"
 token_url = "https://login.example.com/oauth2/token"
 userinfo_url = "https://login.example.com/oauth2/userinfo"
-redirect_uri = "https://assistant.example.com/api/auth/oauth2/callback"
 scopes = ["openid", "profile"]
 user_id_claim = ".sub"
 username_source = "oauth2"
 username_claim = ".name"
-use_pkce = true
 token_auth_method = "client_secret_post"
+
+[web_client.oauth2.feishu.authorization_code]
+authorization_url = "https://login.example.com/oauth2/authorize"
+redirect_uri = "https://assistant.example.com/api/auth/oauth2/callback"
+use_pkce = true
 ```
 
 相同 `user_id` 已存在时原子更新用户名。用户名在创建和更新入口均须非空。
@@ -1446,17 +1455,23 @@ username_source = "extra_user_info"
 [jq](https://jqlang.github.io/jq/manual/) 查询，例如 `".data.employee_no"` 或
 `".data.items[0].id"`。
 
-每个服务商使用一个独立的 `[web_client.oauth2.<服务商键>]` 表。迁移旧配置时，为每个
-`[[web_client.oauth2]]` 数组项选定一个唯一键并修改表头。`provider_name` 用于登录页显示。
-`GET /api/config` 的 `oauth2` 字段按键返回已启用的服务商，`POST /api/auth/oauth2/qr`
-通过 `provider_key` 选择服务商。
+每个服务商在 `[web_client.oauth2.<服务商键>]` 中配置共用字段，包括凭据、`token_url`、`userinfo_url` 和用户名来源。
+授权码专用字段放在 `.authorization_code` 子表，设备授权专用字段放在 `.device_code` 子表。
+配置服务商后即启用登录。停用时注释或移除该服务商的主表和子表。`provider_name` 用于登录页显示。
+`GET /api/config` 的 `oauth2` 字段按键返回已配置的服务商，`POST /api/auth/oauth2/qr` 通过 `provider_key` 选择服务商。
 
-需要在 OAuth2 服务商后台将 `redirect_uri` 注册为回调地址。OAuth2 鉴权成功后，服务端用
+授权码登录需要在 OAuth2 服务商后台将 `redirect_uri` 注册为回调地址。OAuth2 鉴权成功后，服务端用
 `user_id_claim` 提取用户 ID，查找本地账号。账号不存在时自动创建普通用户，已有账号直接复用。
 登录时检查账号是否停用，并使用原有的数据库登录会话和有效期 7 天的 HttpOnly Cookie。
 若服务商要求 HTTP Basic 方式提交客户端
 密钥，可将 `token_auth_method` 改为 `client_secret_basic`。额外的授权参数可通过
 `extra_authorization_params = { prompt = "login" }` 配置。
+
+使用设备授权时，先在服务商后台为客户端启用 Device Authorization Grant，并在 `.device_code` 子表中配置
+`device_authorization_url`。该地址和服务商主表中的 `token_url`、`userinfo_url` 均使用 HTTPS。公共客户端可在
+服务商主表中设置 `token_auth_method = "none"` 并省略客户端密钥。全部服务商使用设备授权时，可关闭公网反代上的
+`/api/auth/oauth2/callback`；混合部署时，参与授权码登录的浏览器仍需能访问回调地址。
+完整示例见 [conf.toml.example](conf.toml.example)。
 
 启动命令统一见[启动](#启动)章节。打开 `http://127.0.0.1:7939` 即可访问。
 新数据库的初始管理员为 `admin` / `admin123456`；

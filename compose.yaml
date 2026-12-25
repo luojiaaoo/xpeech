@@ -79,7 +79,8 @@ services:
       start_period: 20s
 
   vllm-tokenizer:
-    image: m.daocloud.io/docker.io/vllm/vllm-openai-cpu:nightly-82b5942db880fba1fd35c972430a595aee493556
+    image: m.daocloud.io/docker.io/vllm/vllm-openai-cpu:nightly
+    pull_policy: always
     environment:
       UV_DEFAULT_INDEX: https://pypi.tuna.tsinghua.edu.cn/simple
       VLLM_USE_MODELSCOPE: "true"

@@ -93,27 +93,31 @@ fallback_username = "Unknown" # 所有 OAuth2 服务商共用；未配置此项�
 # 登录卡片底部的版权署名。留空时隐藏，支持换行。
 # copyright_text = "出品方：示例团队 · 产权方：示例公司"
 
-# Add a table with a distinct key for each provider. For link mode, use ?oauth2provider=feishu.
-[web_client.oauth2.feishu]
-enabled = false
-provider_name = "飞书"
-# qrcode: display a QR code; link: open the provider authorization page.
-display_type = "qrcode"
-client_id = ""
-client_secret = ""
-authorization_url = "https://login.example.com/oauth2/authorize"
-token_url = "https://login.example.com/oauth2/token"
-userinfo_url = "https://login.example.com/oauth2/userinfo"
-# Set this explicitly when the Web client is behind a reverse proxy.
-redirect_uri = "http://127.0.0.1:7939/api/auth/oauth2/callback"
-scopes = ["openid", "profile"]
-# Claim paths are jq queries against the userinfo JSON, e.g. ".data.items[0].id".
-user_id_claim = ".sub"
-username_source = "oauth2" # "oauth2" 或 "extra_user_info"，默认 "oauth2"。
-username_claim = ".name" # 仅 username_source = "oauth2" 时必填，查询 OAuth2 userinfo JSON。
-use_pkce = true
-token_auth_method = "client_secret_post"
+# 取消服务商主表和一个授权子表的注释即可启用登录。每个服务商必须且只能选一种授权方式。
+# 可选的 display_type 取值为 link 或 qrcode。授权码默认 link，设备授权默认 qrcode。
+# [web_client.oauth2.feishu]
+# provider_name = "飞书"
+# client_id = "your-client-id"
+# client_secret = "your-client-secret"
+# token_auth_method = "client_secret_post" # 公共设备客户端可用 none，并省略 client_secret。
+# token_url = "https://login.example.com/oauth2/token"
+# userinfo_url = "https://login.example.com/oauth2/userinfo"
+# scopes = ["openid", "profile"]
+# user_id_claim = ".sub"
+# username_source = "oauth2" # "oauth2" 或 "extra_user_info"，默认 "oauth2"。
+# username_claim = ".name" # 仅 username_source = "oauth2" 时必填，查询 OAuth2 userinfo JSON。
+
+# 授权码登录见 RFC 6749 §4.1（https://datatracker.ietf.org/doc/html/rfc6749#section-4.1）。
+# [web_client.oauth2.feishu.authorization_code]
+# authorization_url = "https://login.example.com/oauth2/authorize"
+# redirect_uri = "http://127.0.0.1:7939/api/auth/oauth2/callback"
+# use_pkce = true # 使用 RFC 7636 定义的 PKCE S256。
 # extra_authorization_params = { prompt = "login" }
+
+# 设备授权见 RFC 8628（https://www.rfc-editor.org/rfc/rfc8628.html）。
+# 服务商必须为该客户端启用 Device Authorization Grant。
+# [web_client.oauth2.feishu.device_code]
+# device_authorization_url = "https://login.example.com/oauth2/device_authorization"
 
 [llm]
 api_key = "xxxxxxxx"

@@ -9,9 +9,9 @@ export interface User {
 }
 
 export interface OAuth2Provider {
-  enabled: boolean;
   provider_name: string;
   display_type: 'qrcode' | 'link';
+  device_authorization: boolean;
 }
 
 export interface AppConfig {
@@ -27,6 +27,8 @@ export interface OAuth2QrLogin {
   login_id: string;
   poll_token: string;
   expires_in: number;
+  user_code?: string;
+  verification_uri?: string;
 }
 
 export type OAuth2PollResult =

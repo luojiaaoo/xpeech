@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from ....config.settings import OAuth2ProviderKey, RedisConfig
+from ....config.settings import OAuth2DisplayType, OAuth2FlowConfig, OAuth2ProviderKey, RedisConfig
 
 from .dao import User
 
@@ -18,21 +18,18 @@ INJECT_PROMPT_EXPIRES_IN = 60
 
 @dataclass(frozen=True)
 class OAuth2WebConfig:
+    flow: OAuth2FlowConfig
     provider_name: str
     client_id: str
     client_secret: str
-    authorization_url: str
     token_url: str
     userinfo_url: str
-    redirect_uri: str | None
     scopes: tuple[str, ...]
     user_id_claim: str
-    use_pkce: bool
     token_auth_method: str
-    extra_authorization_params: dict[str, str]
+    display_type: OAuth2DisplayType
     username_claim: str | None = None
     username_source: Literal["oauth2", "extra_user_info"] = "oauth2"
-    display_type: str = "qrcode"
 
 
 @dataclass(frozen=True)

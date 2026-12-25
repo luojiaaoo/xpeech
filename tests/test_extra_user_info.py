@@ -8,7 +8,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from xpeech.config.settings import ExtraUserInfoConfig, OAuth2Config, WebClientConfig, settings
+from xpeech.config.settings import (
+    ExtraUserInfoConfig, OAuth2AuthorizationCodeConfig, OAuth2Config, WebClientConfig, settings,
+)
 from xpeech.subapp.channel.web_client.models import OAuth2WebConfig, WebConfig
 from xpeech.utils.command_template import CommandTemplateError
 
@@ -130,20 +132,26 @@ async def test_invalid_json_is_not_cached(monkeypatch):
 
 
 def test_oauth_username_claim_is_required_only_for_oauth2_source():
+    fields = {
+        "authorization_code": {"authorization_url": "https://example.test/auth"},
+        "client_id": "client", "client_secret": "secret",
+        "token_url": "https://example.test/token", "userinfo_url": "https://example.test/userinfo",
+    }
     with pytest.raises(ValueError, match="username_claim"):
-        OAuth2Config()
-    assert OAuth2Config(username_claim=".name").username_source == "oauth2"
+        OAuth2Config(**fields)
+    assert OAuth2Config(**fields, username_claim=".name").username_source == "oauth2"
     with pytest.raises(ValueError, match="username_claim"):
-        OAuth2Config(username_claim=None)
-    assert OAuth2Config(username_source="extra_user_info").username_claim is None
+        OAuth2Config(**fields, username_claim=None)
+    assert OAuth2Config(**fields, username_source="extra_user_info").username_claim is None
     with pytest.raises(ValueError, match="username_source"):
-        OAuth2Config(username_claim=".name", username_source="unknown")
+        OAuth2Config(**fields, username_claim=".name", username_source="unknown")
 
 
-def test_enabled_oauth2_extra_source_requires_shared_username_claim():
+def test_oauth2_extra_source_requires_shared_username_claim():
     provider = OAuth2Config(
-        enabled=True, username_source="extra_user_info", client_id="client", client_secret="secret",
-        authorization_url="https://example.test/auth", token_url="https://example.test/token",
+        authorization_code={"authorization_url": "https://example.test/auth"},
+        username_source="extra_user_info", client_id="client", client_secret="secret",
+        token_url="https://example.test/token",
         userinfo_url="https://example.test/userinfo",
     )
     extra = ExtraUserInfoConfig(command_extra_user_info_template="lookup $user_id")
@@ -195,7 +203,6 @@ def test_oauth_login_creates_local_account_by_default(
 
     from xpeech.subapp.channel.web_client.dao import User
 
-    routes = import_module("xpeech.subapp.channel.web_client.routes.auth")
     web = import_module("xpeech.subapp.channel.web_client.app")
     proxy = import_module("xpeech.subapp.channel.web_client.routes.proxy")
     oauth_username = "OAuth Alice" * 8
@@ -226,7 +233,7 @@ def test_oauth_login_creates_local_account_by_default(
                 "sub": "alice", "name": oauth_username, "blank": "  ",
             })
 
-    monkeypatch.setattr(routes.httpx, "AsyncClient", OAuthClient)
+    monkeypatch.setattr(httpx, "AsyncClient", OAuthClient)
     local_user = User(
         id=1, user_id="alice", username="Database Alice", password_hash="hash",
         is_admin=True, is_active=existing_user != "disabled",
@@ -286,11 +293,11 @@ def test_oauth_login_creates_local_account_by_default(
         session_history_path=tmp_path / "history",
         fallback_username=fallback_username,
         oauth2={"test": OAuth2WebConfig(
+            flow=OAuth2AuthorizationCodeConfig(authorization_url="https://example.test/auth", use_pkce=False),
             provider_name="Test", client_id="client", client_secret="secret", display_type=display_type,
-            authorization_url="https://example.test/auth", token_url="https://example.test/token",
-            userinfo_url="https://example.test/userinfo", redirect_uri=None, scopes=(),
-            user_id_claim=".sub", username_claim=local_claim, username_source=username_source, use_pkce=False,
-            token_auth_method="client_secret_post", extra_authorization_params={},
+            token_url="https://example.test/token", userinfo_url="https://example.test/userinfo", scopes=(),
+            user_id_claim=".sub", username_claim=local_claim, username_source=username_source,
+            token_auth_method="client_secret_post",
         )},
     ))
     with TestClient(app) as client:

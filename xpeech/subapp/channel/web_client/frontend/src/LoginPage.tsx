@@ -28,22 +28,31 @@ export default function LoginPage({
   oauth2: AppConfig['oauth2'];
   onLogin: (user: User) => void;
 }) {
+  const searchParams = new URLSearchParams(window.location.search);
+  const requestedProviderKey = searchParams.get('oauth2provider');
   const [submitting, setSubmitting] = useState(false);
-  const [loginMethod, setLoginMethod] = useState('password');
+  const [loginMethod, setLoginMethod] = useState(() => {
+    const provider = requestedProviderKey ? oauth2[requestedProviderKey] : undefined;
+    return requestedProviderKey && provider?.device_authorization
+      ? oauth2LoginKey(requestedProviderKey)
+      : 'password';
+  });
+  const [deviceLoginRequested, setDeviceLoginRequested] = useState(false);
   const [qrLogin, setQrLogin] = useState<OAuth2QrLogin>();
   const [qrError, setQrError] = useState<string>();
   const [qrRefreshKey, setQrRefreshKey] = useState(0);
 
-  const searchParams = new URLSearchParams(window.location.search);
-  const requestedProviderKey = searchParams.get('oauth2provider');
   const stateParam = searchParams.get('state');
   const injectPromptState = stateParam?.trim() ? stateParam : undefined;
-  const oauth2Providers = Object.entries(oauth2).filter(([, provider]) => provider.enabled);
+  const oauth2Providers = Object.entries(oauth2);
 
   const autoRedirectProviderKey = oauth2Providers.find(
-    ([key, provider]) => key === requestedProviderKey && provider.display_type === 'link',
+    ([key, provider]) => key === requestedProviderKey && provider.display_type === 'link'
+      && !provider.device_authorization,
   )?.[0];
   const selectedProviderKey = oauth2Providers.find(([key]) => oauth2LoginKey(key) === loginMethod)?.[0];
+  const requiresDeviceStart = selectedProviderKey !== undefined
+    && oauth2[selectedProviderKey].device_authorization && !deviceLoginRequested;
 
   const redirectToProvider = useCallback(async () => {
     if (!autoRedirectProviderKey) return;
@@ -68,7 +77,7 @@ export default function LoginPage({
   }
 
   useEffect(() => {
-    if (autoRedirectProviderKey || !selectedProviderKey) return;
+    if (autoRedirectProviderKey || !selectedProviderKey || requiresDeviceStart) return;
 
     let cancelled = false;
     let pollTimer: number | undefined;
@@ -110,7 +119,7 @@ export default function LoginPage({
       cancelled = true;
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
     };
-  }, [autoRedirectProviderKey, injectPromptState, channel, onLogin, qrRefreshKey, selectedProviderKey]);
+  }, [autoRedirectProviderKey, injectPromptState, channel, onLogin, qrRefreshKey, requiresDeviceStart, selectedProviderKey]);
 
   useEffect(() => {
     if (!autoRedirectProviderKey) return;
@@ -155,7 +164,11 @@ export default function LoginPage({
 
   const oauth2Login = (provider: OAuth2Provider) => (
     <div className="oauth2-login">
-      {qrError ? (
+      {provider.device_authorization && !deviceLoginRequested ? (
+        <Button type="primary" onClick={() => setDeviceLoginRequested(true)}>
+          开始授权
+        </Button>
+      ) : qrError ? (
         <Alert
           type="error"
           showIcon
@@ -169,9 +182,15 @@ export default function LoginPage({
               <QRCode value={qrLogin.authorization_url} size={204} bordered={false} />
               <span className="oauth2-qr-badge"><ScanOutlined /></span>
             </div>
-            <Typography.Text strong>请使用 {provider.provider_name} 扫码登录</Typography.Text>
+            <Typography.Text strong>
+              {provider.device_authorization
+                ? `扫码前往 ${provider.provider_name} 授权`
+                : `请使用 ${provider.provider_name} 扫码登录`}
+            </Typography.Text>
             <Typography.Text type="secondary" className="oauth2-login-hint">
-              二维码 {Math.floor(qrLogin.expires_in / 60)} 分钟内有效，授权后本页面会自动登录
+              二维码 {qrLogin.expires_in % 60 === 0
+                ? `${qrLogin.expires_in / 60} 分钟`
+                : `${qrLogin.expires_in} 秒`}内有效，授权后本页面会自动登录
             </Typography.Text>
           </>
         ) : (
@@ -185,6 +204,8 @@ export default function LoginPage({
               type="primary"
               icon={<ExportOutlined />}
               href={qrLogin.authorization_url}
+              target={provider.device_authorization ? '_blank' : undefined}
+              rel={provider.device_authorization ? 'noopener noreferrer' : undefined}
               className="oauth2-link-button"
             >
               {provider.provider_name}登录
@@ -203,6 +224,15 @@ export default function LoginPage({
           </Typography.Text>
         </div>
       )}
+      {!qrError && qrLogin?.user_code && qrLogin.verification_uri ? (
+        <>
+          <Typography.Link href={qrLogin.verification_uri} target="_blank" rel="noopener noreferrer">
+            {qrLogin.verification_uri}
+          </Typography.Link>
+          <Typography.Text type="secondary">请在授权页输入或核对用户码</Typography.Text>
+          <Typography.Text strong copyable>{qrLogin.user_code}</Typography.Text>
+        </>
+      ) : null}
       {qrError ? (
         <Button className="oauth2-refresh" onClick={() => setQrRefreshKey((value) => value + 1)}>
           {provider.display_type === 'qrcode' ? '刷新二维码' : '重新生成链接'}
@@ -248,6 +278,7 @@ export default function LoginPage({
               activeKey={loginMethod}
               onChange={(key) => {
                 setLoginMethod(key);
+                setDeviceLoginRequested(false);
                 setQrLogin(undefined);
                 setQrError(undefined);
               }}

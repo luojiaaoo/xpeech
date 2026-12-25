@@ -1,16 +1,23 @@
+import asyncio
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from importlib import import_module
 from pathlib import Path
+from threading import Event
 from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from fakeredis.aioredis import FakeRedis
 from fastapi.testclient import TestClient
 
+from xpeech.config.settings import OAuth2AuthorizationCodeConfig, OAuth2DeviceCodeConfig
+from xpeech.subapp.channel.web_client.dao import User
+from xpeech.subapp.channel.web_client.routes.oauth2 import common, device_code
+
 web_client_app = import_module("xpeech.subapp.channel.web_client.app")
-oauth_routes = import_module("xpeech.subapp.channel.web_client.routes.auth")
 settings_module = import_module("xpeech.config.settings")
 OAuth2WebConfig = web_client_app.OAuth2WebConfig
 RedisConfig = settings_module.RedisConfig
@@ -31,12 +38,24 @@ class FakeOAuthResponse:
         return self._payload
 
 
+def provider_settings(flow="authorization_code"):
+    endpoint = "authorization_url" if flow == "authorization_code" else "device_authorization_url"
+    return {
+        "client_id": "client",
+        "client_secret": "secret",
+        "token_url": "https://oauth.test/token",
+        "userinfo_url": "https://oauth.test/userinfo",
+        flow: {endpoint: "https://oauth.test/authorize"},
+    }
+
+
 def test_oauth2_jq_expression_settings_are_validated_at_startup():
     with pytest.raises(ValueError, match="jq 表达式"):
-        OAuth2SettingsConfig(provider_name="XX", user_id_claim="sub")
+        OAuth2SettingsConfig(**provider_settings(), provider_name="XX", user_id_claim="sub")
     with pytest.raises(ValueError, match="jq 表达式"):
-        OAuth2SettingsConfig(provider_name="XX", username_claim="data.name")
+        OAuth2SettingsConfig(**provider_settings(), provider_name="XX", username_claim="data.name")
     config = OAuth2SettingsConfig(
+        **provider_settings(),
         provider_name="XX",
         user_id_claim=".data.employee_no",
         username_claim=".data.name",
@@ -45,24 +64,222 @@ def test_oauth2_jq_expression_settings_are_validated_at_startup():
     assert config.username_claim == ".data.name"
 
 
-def test_oauth2_ignores_removed_userinfo_filter_setting():
-    config = OAuth2SettingsConfig(
-        provider_name="XX", username_claim=".name",
-        userinfo_filter="department == 1",
-    )
-    assert "userinfo_filter" not in config.model_dump()
+@pytest.mark.parametrize("field", ["grant_type", "authorization_url", "userinfo_filter", "enabled"])
+def test_oauth2_rejects_legacy_flat_settings(field):
+    with pytest.raises(ValueError, match=field):
+        OAuth2SettingsConfig(authorization_code={}, username_claim=".name", **{field: "obsolete"})
 
 
 def test_web_client_oauth2_settings_are_keyed_independently_of_display_names():
     assert WebClientSettingsConfig().oauth2 == {}
 
-    provider = {"provider_name": "宁盾", "username_claim": ".name"}
+    provider = {**provider_settings(), "provider_name": "宁盾", "username_claim": ".name"}
     config = WebClientSettingsConfig(oauth2={"ningdun": provider, "ningdun_backup": provider})
     assert list(config.oauth2) == ["ningdun", "ningdun_backup"]
     assert config.oauth2["ningdun"].provider_name == config.oauth2["ningdun_backup"].provider_name == "宁盾"
 
     with pytest.raises(ValueError, match="valid dictionary"):
         WebClientSettingsConfig(oauth2=[provider])
+
+
+@pytest.mark.parametrize("flow_settings", [{}, {"authorization_code": {}, "device_code": {}}])
+def test_oauth2_requires_exactly_one_flow_subtable(flow_settings):
+    with pytest.raises(ValueError, match="exactly one OAuth2 subtable"):
+        OAuth2SettingsConfig(username_claim=".name", **flow_settings)
+
+
+def test_oauth2_rejects_fields_in_the_wrong_flow_subtable():
+    with pytest.raises(ValueError, match=r"device_code\.redirect_uri"):
+        OAuth2SettingsConfig(device_code={"redirect_uri": "https://app.test/callback"}, username_claim=".name")
+    with pytest.raises(ValueError, match=r"authorization_code\.device_authorization_url"):
+        OAuth2SettingsConfig(authorization_code={"device_authorization_url": "https://oauth.test/device"}, username_claim=".name")
+
+
+@pytest.mark.parametrize(("flow", "default", "override"), [
+    ("authorization_code", "link", "qrcode"),
+    ("device_code", "qrcode", "link"),
+])
+def test_oauth2_display_defaults_follow_flow_and_allow_override(flow, default, override):
+    fields = {**provider_settings(flow), "username_claim": ".name"}
+    assert OAuth2SettingsConfig(**fields).display_type == default
+    assert OAuth2SettingsConfig(**fields, display_type=override).display_type == override
+
+
+def test_oauth2_requires_authorization_code_endpoint():
+    fields = provider_settings()
+    fields["authorization_code"] = {}
+    with pytest.raises(ValueError, match=r"authorization_code\.authorization_url"):
+        OAuth2SettingsConfig(**fields, username_claim=".name")
+
+
+def test_oauth2_validates_device_endpoints():
+    settings = {
+        "client_id": "client",
+        "token_auth_method": "none",
+        "token_url": "https://oauth.test/token",
+        "userinfo_url": "https://oauth.test/userinfo",
+        "username_claim": ".name",
+    }
+    with pytest.raises(ValueError, match="device_authorization_url"):
+        OAuth2SettingsConfig(**settings, device_code={})
+    with pytest.raises(ValueError, match="HTTPS"):
+        OAuth2SettingsConfig(**settings, device_code={"device_authorization_url": "http://oauth.test/device"})
+    config = OAuth2SettingsConfig(**settings, device_code={"device_authorization_url": "https://oauth.test/device"})
+    assert isinstance(config.flow, OAuth2DeviceCodeConfig)
+    assert config.client_secret == ""
+
+
+@pytest.fixture
+def device_login_client(tmp_path, monkeypatch):
+    user = User(id=42, user_id="device-user", username="Device User", password_hash="unused")
+    dao = MagicMock(
+        initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock(return_value=user),
+        create_session=AsyncMock(),
+    )
+    upstream = AsyncMock()
+    upstream.__aenter__.return_value = upstream
+    clock = MagicMock(return_value=0)
+    monkeypatch.setattr(device_code, "monotonic", clock)
+    monkeypatch.setattr(httpx, "AsyncClient", MagicMock(return_value=upstream))
+    monkeypatch.setattr(web_client_app, "WebClientDAO", lambda engine: dao)
+    web_settings = WebClientSettingsConfig(
+        session_history_path=tmp_path / "history",
+        oauth2={"device": OAuth2SettingsConfig(
+            provider_name="Device Login",
+            client_id="device+client", client_secret="client:secret", token_auth_method="client_secret_basic",
+            device_code={"device_authorization_url": "https://oauth.test/device"}, token_url="https://oauth.test/token",
+            userinfo_url="https://oauth.test/userinfo", scopes=["openid", "profile"],
+            user_id_claim=".sub", username_claim=".name",
+        )},
+    )
+    monkeypatch.setattr(settings_module.settings, "web_client", web_settings)
+    serve = MagicMock()
+    monkeypatch.setattr(web_client_app.uvicorn, "run", serve)
+    web_client_app.run(backend_url="http://backend.test")
+    with TestClient(serve.call_args.args[0]) as client:
+        yield client, upstream, dao, clock
+
+
+def test_device_authorization_polls_at_provider_interval_and_logs_in_without_callback(device_login_client):
+    client, upstream, dao, clock = device_login_client
+    verification_uri = "https://oauth.test/verify"
+    upstream.post.side_effect = [
+        FakeOAuthResponse({
+            "device_code": "provider-device-secret", "user_code": "AAAA-BBBB",
+            "verification_uri": verification_uri, "verification_uri_complete": f"{verification_uri}?code=AAAA-BBBB",
+            "expires_in": 300,
+        }),
+        FakeOAuthResponse({"error": "authorization_pending"}, 400),
+        FakeOAuthResponse({"error": "slow_down"}, 400),
+        httpx.ReadTimeout("provider timed out"),
+        FakeOAuthResponse({"access_token": "provider-access-token"}),
+    ]
+    upstream.get.return_value = FakeOAuthResponse({"sub": "device-user", "name": "Device User"})
+
+    provider = client.get("/api/config").json()["oauth2"]["device"]
+    assert provider["device_authorization"] is True
+    assert provider["display_type"] == "qrcode"
+    assert client.get("/api/auth/oauth2/callback").status_code == 404
+    created = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"})
+    assert created.status_code == 200
+    assert created.headers["cache-control"] == "no-store"
+    login = created.json()
+    assert login["authorization_url"] == f"{verification_uri}?code=AAAA-BBBB"
+    assert login["verification_uri"] == verification_uri
+    assert login["user_code"] == "AAAA-BBBB"
+    assert login["expires_in"] == 300
+    assert "provider-device-secret" not in created.text
+    assert "client:secret" not in created.text
+    poll = {"login_id": login["login_id"], "poll_token": login["poll_token"]}
+
+    clock.return_value = 5
+    assert client.post("/api/auth/oauth2/poll", json={**poll, "poll_token": "wrong"}).status_code == 404
+    assert upstream.post.await_count == 1
+
+    for time, post_count in ((4, 1), (5, 2), (9, 2), (10, 3), (19, 3), (20, 4), (39, 4)):
+        clock.return_value = time
+        assert client.post("/api/auth/oauth2/poll", json=poll).json() == {"status": "pending"}
+        assert upstream.post.await_count == post_count
+    dao.create_session.assert_not_awaited()
+
+    clock.return_value = 40
+    approved = client.post("/api/auth/oauth2/poll", json=poll)
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["user"]["user_id"] == "device-user"
+    assert "xpeech_session=" in approved.headers["set-cookie"]
+    assert client.post("/api/auth/oauth2/poll", json=poll).status_code == 404
+    dao.create_session.assert_awaited_once()
+    start_request, *token_requests = upstream.post.await_args_list
+    assert start_request.args == ("https://oauth.test/device",)
+    assert start_request.kwargs["data"] == {"scope": "openid profile"}
+    assert start_request.kwargs["auth"] == ("device%2Bclient", "client%3Asecret")
+    assert len(token_requests) == 4
+    for request in token_requests:
+        assert request.args == ("https://oauth.test/token",)
+        assert request.kwargs["data"] == {
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "provider-device-secret",
+        }
+        assert request.kwargs["auth"] == start_request.kwargs["auth"]
+    upstream.get.assert_awaited_once_with(
+        "https://oauth.test/userinfo",
+        headers={"Accept": "application/json", "Authorization": "Bearer provider-access-token"},
+    )
+
+
+@pytest.mark.parametrize("error, expected_status", [("access_denied", 400), ("expired_token", 400), ("invalid_grant", 502)])
+def test_device_authorization_stops_after_terminal_error(device_login_client, error, expected_status):
+    client, upstream, dao, clock = device_login_client
+    upstream.post.side_effect = [
+        FakeOAuthResponse({
+            "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
+            "expires_in": 120, "interval": 2,
+        }),
+        FakeOAuthResponse({"error": error}, 400),
+    ]
+    login = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"}).json()
+    assert login["authorization_url"] == login["verification_uri"]
+    poll = {"login_id": login["login_id"], "poll_token": login["poll_token"]}
+    clock.return_value = 1
+    assert client.post("/api/auth/oauth2/poll", json=poll).json() == {"status": "pending"}
+    clock.return_value = 2
+    assert client.post("/api/auth/oauth2/poll", json=poll).status_code == expected_status
+    assert client.post("/api/auth/oauth2/poll", json=poll).status_code == 404
+    assert upstream.post.await_count == 2
+    dao.create_user.assert_not_awaited()
+    dao.create_session.assert_not_awaited()
+
+
+def test_concurrent_device_polls_exchange_the_device_code_once(device_login_client):
+    client, upstream, dao, clock = device_login_client
+    token_requested = Event()
+    release_token = Event()
+
+    async def post(url, **_kwargs):
+        if url.endswith("/device"):
+            return FakeOAuthResponse({
+                "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
+                "expires_in": 120,
+            })
+        token_requested.set()
+        assert await asyncio.to_thread(release_token.wait, 5)
+        return FakeOAuthResponse({"access_token": "token"})
+
+    upstream.post.side_effect = post
+    upstream.get.return_value = FakeOAuthResponse({"sub": "device-user", "name": "Device User"})
+    login = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"}).json()
+    poll = {"login_id": login["login_id"], "poll_token": login["poll_token"]}
+    clock.return_value = 5
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, "/api/auth/oauth2/poll", json=poll)
+        try:
+            assert token_requested.wait(5)
+            assert client.post("/api/auth/oauth2/poll", json=poll).json() == {"status": "pending"}
+        finally:
+            release_token.set()
+        assert pending.result(timeout=5).json()["status"] == "approved"
+    assert upstream.post.await_count == 2
+    dao.create_session.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -116,8 +333,8 @@ def test_oauth2_login_maps_to_an_existing_web_user(
             return FakeOAuthResponse(userinfo_payload)
 
     monkeypatch.setattr(web_client_app, "PBKDF2_ITERATIONS", 1)
-    monkeypatch.setattr(oauth_routes.httpx, "AsyncClient", FakeOAuthClient)
-    monkeypatch.setattr(oauth_routes, "logger", oauth_logger)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeOAuthClient)
+    monkeypatch.setattr(common, "logger", oauth_logger)
     app = create_app(
         WebConfig(
             backend_url="http://backend.test",
@@ -126,20 +343,21 @@ def test_oauth2_login_maps_to_an_existing_web_user(
             cookie_name="xpeech_session_oauth",
             oauth2={
                 "xx": OAuth2WebConfig(
+                    flow=OAuth2AuthorizationCodeConfig(
+                        authorization_url="https://login.example.test/authorize",
+                        redirect_uri="https://assistant.example.test/api/auth/oauth2/callback",
+                        extra_authorization_params={"prompt": "login"},
+                    ),
                     provider_name="XX",
                     display_type=display_type,
                     client_id="oauth-client",
                     client_secret="oauth-secret",
-                    authorization_url="https://login.example.test/authorize",
                     token_url="https://login.example.test/token",
                     userinfo_url="https://login.example.test/userinfo",
-                    redirect_uri="https://assistant.example.test/api/auth/oauth2/callback",
                     scopes=("openid", "profile"),
                     user_id_claim=".data.employee_no",
                     username_claim=".data.name",
-                    use_pkce=True,
                     token_auth_method="client_secret_post",
-                    extra_authorization_params={"prompt": "login"},
                 ),
             },
         )
@@ -149,9 +367,9 @@ def test_oauth2_login_maps_to_an_existing_web_user(
         public_config = client.get("/api/config").json()
         assert public_config["oauth2"] == {
             "xx": {
-                "enabled": True,
-                "provider_name": "XX",
+                        "provider_name": "XX",
                 "display_type": display_type,
+                "device_authorization": False,
             },
         }
         assert "redis" not in public_config
@@ -323,25 +541,22 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
 
     def provider(name: str, client_id: str, base_url: str) -> OAuth2WebConfig:
         return OAuth2WebConfig(
+            flow=OAuth2AuthorizationCodeConfig(authorization_url=f"{base_url}/authorize"),
             provider_name=name,
             display_type="qrcode",
             client_id=client_id,
             client_secret=f"{client_id}-secret",
-            authorization_url=f"{base_url}/authorize",
             token_url=f"{base_url}/token",
             userinfo_url=f"{base_url}/userinfo",
-            redirect_uri=None,
             scopes=("openid",),
             user_id_claim=".sub",
             username_claim=".name",
-            use_pkce=True,
             token_auth_method="client_secret_post",
-            extra_authorization_params={},
         )
 
     dao = MagicMock(initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock())
     monkeypatch.setattr(web_client_app, "WebClientDAO", lambda engine: dao)
-    monkeypatch.setattr(oauth_routes.httpx, "AsyncClient", FakeOAuthClient)
+    monkeypatch.setattr(httpx, "AsyncClient", FakeOAuthClient)
     app = create_app(
         WebConfig(
             backend_url="http://backend.test",
@@ -356,8 +571,8 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
 
     with TestClient(app) as client:
         assert client.get("/api/config").json()["oauth2"] == {
-            "first": {"enabled": True, "provider_name": "宁盾", "display_type": "qrcode"},
-            "second": {"enabled": True, "provider_name": "宁盾", "display_type": "qrcode"},
+            "first": {"provider_name": "宁盾", "display_type": "qrcode", "device_authorization": False},
+            "second": {"provider_name": "宁盾", "display_type": "qrcode", "device_authorization": False},
         }
         assert client.post("/api/auth/oauth2/qr", json={}).status_code == 422
         for unknown_key in ("missing", "宁盾", "Second", " second "):

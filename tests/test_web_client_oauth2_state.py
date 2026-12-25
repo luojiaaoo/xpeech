@@ -7,6 +7,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from xpeech.config.settings import OAuth2AuthorizationCodeConfig
 from xpeech.subapp.channel.web_client.models import OAuth2WebConfig, WebConfig
 from xpeech.subapp.channel.web_client.routes.auth import create_auth_router
 
@@ -14,11 +15,14 @@ from xpeech.subapp.channel.web_client.routes.auth import create_auth_router
 @pytest.mark.parametrize("entry_state", [None, "state-token-1234567890"])
 def test_oauth2_state_is_independent_and_unique_for_each_login(entry_state):
     oauth = OAuth2WebConfig(
+        flow=OAuth2AuthorizationCodeConfig(
+            authorization_url="https://oauth.test/authorize",
+            redirect_uri="http://testserver/api/auth/oauth2/callback",
+        ),
         provider_name="test", client_id="client", client_secret="secret",
-        authorization_url="https://oauth.test/authorize", token_url="https://oauth.test/token",
-        userinfo_url="https://oauth.test/userinfo", redirect_uri="http://testserver/api/auth/oauth2/callback",
-        scopes=(), user_id_claim=".sub", use_pkce=True,
-        token_auth_method="client_secret_post", extra_authorization_params={},
+        token_url="https://oauth.test/token", userinfo_url="https://oauth.test/userinfo",
+        scopes=(), user_id_claim=".sub", token_auth_method="client_secret_post",
+        display_type="link",
     )
     config = WebConfig(backend_url="http://backend", static_dir=Path("."), system_name="Test", oauth2={"test": oauth})
 
