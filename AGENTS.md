@@ -1417,20 +1417,22 @@ provider_name = "飞书"
 # display_type = "link" # 授权码默认 link，可改为 qrcode。
 client_id = "your-client-id"
 client_secret = "your-client-secret"
-token_url = "https://login.example.com/oauth2/token"
-userinfo_url = "https://login.example.com/oauth2/userinfo"
-scopes = ["openid", "profile"]
-user_id_claim = ".sub"
+token_url = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
+userinfo_url = "https://open.feishu.cn/open-apis/authen/v1/user_info"
+scopes = ["contact:user.base:readonly", "contact:user.employee:readonly"]
+user_id_claim = ".data.employee_no"
 username_source = "oauth2"
-username_claim = ".name"
+username_claim = ".data.name"
 token_auth_method = "client_secret_post"
 
 [web_client.oauth2.feishu.authorization_code]
-authorization_url = "https://login.example.com/oauth2/authorize"
-redirect_uri = "https://assistant.example.com/api/auth/oauth2/callback"
+authorization_url = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
+redirect_uri = "http://10.84.24.83:7943/api/auth/oauth2/callback"
 use_pkce = true
 ```
 
+飞书示例使用工号 `employee_no` 作为用户 ID，应用需开通 `contact:user.employee:readonly` 权限。
+请将示例中的内网回调地址替换为实际部署地址，并在飞书应用中登记相同的地址。
 相同 `user_id` 已存在时原子更新用户名。用户名在创建和更新入口均须非空。
 
 `username_source` 默认 `"oauth2"`，此时必须配置该服务商的 `username_claim`，对 OAuth2 userinfo JSON 求值。设为 `"extra_user_info"` 时，改用 `[extra_user_info]` 的 `command_extra_user_info_template` 和 `username_claim`；原服务商下的 `username_claim` 可删除。姓名和组织共用按用户缓存 1 小时的查询结果，未传 `senderName` 的嵌入聊天也使用这套姓名配置。
@@ -1466,6 +1468,14 @@ username_source = "extra_user_info"
 若服务商要求 HTTP Basic 方式提交客户端
 密钥，可将 `token_auth_method` 改为 `client_secret_basic`。额外的授权参数可通过
 `extra_authorization_params = { prompt = "login" }` 配置。
+
+飞书设备授权沿用上面的 `[web_client.oauth2.feishu]` 主表，将 `authorization_code` 子表替换为以下配置。
+设备授权地址与 `lark-cli-auth` 调用的 [飞书令牌服务](xpeech/subapp/lark_token_manager/app.py) 一致。
+
+```toml
+[web_client.oauth2.feishu.device_code]
+device_authorization_url = "https://accounts.feishu.cn/oauth/v1/device_authorization"
+```
 
 使用设备授权时，先在服务商后台为客户端启用 Device Authorization Grant，并在 `.device_code` 子表中配置
 `device_authorization_url`。该地址和服务商主表中的 `token_url`、`userinfo_url` 均使用 HTTPS。公共客户端可在

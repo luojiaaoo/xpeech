@@ -100,24 +100,24 @@ fallback_username = "Unknown" # 所有 OAuth2 服务商共用；未配置此项�
 # client_id = "your-client-id"
 # client_secret = "your-client-secret"
 # token_auth_method = "client_secret_post" # 公共设备客户端可用 none，并省略 client_secret。
-# token_url = "https://login.example.com/oauth2/token"
-# userinfo_url = "https://login.example.com/oauth2/userinfo"
-# scopes = ["openid", "profile"]
-# user_id_claim = ".sub"
+# token_url = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
+# userinfo_url = "https://open.feishu.cn/open-apis/authen/v1/user_info"
+# scopes = ["contact:user.base:readonly", "contact:user.employee:readonly"]
+# user_id_claim = ".data.employee_no"
 # username_source = "oauth2" # "oauth2" 或 "extra_user_info"，默认 "oauth2"。
-# username_claim = ".name" # 仅 username_source = "oauth2" 时必填，查询 OAuth2 userinfo JSON。
+# username_claim = ".data.name" # 仅 username_source = "oauth2" 时必填，查询 OAuth2 userinfo JSON。
 
 # 授权码登录见 RFC 6749 §4.1（https://datatracker.ietf.org/doc/html/rfc6749#section-4.1）。
 # [web_client.oauth2.feishu.authorization_code]
-# authorization_url = "https://login.example.com/oauth2/authorize"
-# redirect_uri = "http://127.0.0.1:7939/api/auth/oauth2/callback"
+# authorization_url = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
+# redirect_uri = "http://10.84.24.83:7943/api/auth/oauth2/callback" # 按部署环境替换，与飞书应用登记的回调地址一致。
 # use_pkce = true # 使用 RFC 7636 定义的 PKCE S256。
 # extra_authorization_params = { prompt = "login" }
 
 # 设备授权见 RFC 8628（https://www.rfc-editor.org/rfc/rfc8628.html）。
-# 服务商必须为该客户端启用 Device Authorization Grant。
+# 飞书设备授权沿用上面的服务商主表，选择此子表时请保留 authorization_code 子表的注释。
 # [web_client.oauth2.feishu.device_code]
-# device_authorization_url = "https://login.example.com/oauth2/device_authorization"
+# device_authorization_url = "https://accounts.feishu.cn/oauth/v1/device_authorization"
 
 [llm]
 api_key = "xxxxxxxx"
