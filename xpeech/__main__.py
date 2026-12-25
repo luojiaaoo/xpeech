@@ -47,6 +47,10 @@ def main() -> None:
     token_parser.add_argument("--host", default="0.0.0.0")
     token_parser.add_argument("--port", type=int, default=7883)
 
+    mcp_token_parser = subparsers.add_parser("mcp_token_manager", help="Run the MCP token manager.")
+    mcp_token_parser.add_argument("--host", default="0.0.0.0")
+    mcp_token_parser.add_argument("--port", type=int, default=7884)
+
     args = parser.parse_args()
     service = args.service or "api"
 
@@ -72,6 +76,12 @@ def main() -> None:
 
     if service == "token_manager":
         from .subapp.lark_token_manager.app import run
+
+        run(host=args.host, port=args.port)
+        return
+
+    if service == "mcp_token_manager":
+        from .subapp.mcp_token_manager.app import run
 
         run(host=args.host, port=args.port)
         return

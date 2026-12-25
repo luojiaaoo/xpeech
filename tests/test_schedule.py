@@ -34,11 +34,11 @@ from xpeech.subapp.channel.feishu import app as service
 from xpeech.subapp.channel.feishu import schedule
 from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
 from xpeech.utils.ids import validate_session_id
-from xpeech.utils.internal_jwt import create_internal_access_token
+from xpeech.utils.internal_jwt import InternalJWT
 
 
 def headers(user="alice"):
-    return {"Authorization": f"Bearer {create_internal_access_token()}", "x-user-id": user}
+    return {"Authorization": f"Bearer {InternalJWT.create()}", "x-user-id": user}
 
 
 def payload(**updates):

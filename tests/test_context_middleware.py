@@ -9,7 +9,7 @@ from starlette.datastructures import Headers
 from xpeech.agent.server import context
 from xpeech.agent.server.middleware import ContextASGIMiddleware
 from xpeech.utils.channel_jwt import ChannelTokenParams, UserTokenParams, create_token
-from xpeech.utils.internal_jwt import create_internal_access_token
+from xpeech.utils.internal_jwt import InternalJWT
 
 
 def current_context():
@@ -30,7 +30,7 @@ async def test_request_context_is_available_and_restored(credential, raise_error
     elif credential == "channel":
         token = create_token(ChannelTokenParams("feishu"))
     elif credential == "internal":
-        token = create_internal_access_token()
+        token = InternalJWT.create()
         expected_user = "trusted/internal-user"
     else:
         token = "invalid-token"

@@ -9,7 +9,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from ...exceptions import PathProtectionError
 from ...utils.ids import validate_user_id
-from ...utils.internal_jwt import decode_internal_access_token
+from ...utils.internal_jwt import InternalJWT
 from ...utils.channel_jwt import ChannelJWTAuth
 from .auth import _authenticate_channel_token
 from .context import (
@@ -33,7 +33,7 @@ def _request_identity(headers: Headers) -> tuple[str | None, str | None]:
             user_id = validate_user_id(subject) if subject is not None else None
             return user_id, auth.channel
         else:
-            decode_internal_access_token(token)
+            InternalJWT.decode(token)
             return headers.get("x-user-id"), None
     except (jwt.InvalidTokenError, HTTPException, PathProtectionError):
         return None, None

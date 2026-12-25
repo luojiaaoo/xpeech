@@ -12,7 +12,7 @@ from xpeech.config.settings import settings
 from xpeech.exceptions import PathProtectionError
 from xpeech.utils import channel_jwt
 from xpeech.utils.channel_jwt import ChannelJWTAuth, ChannelTokenParams, UserJWTAuth, UserTokenParams, create_token
-from xpeech.utils.internal_jwt import create_internal_access_token
+from xpeech.utils.internal_jwt import InternalJWT
 
 
 def user_headers(user_id="alice"):
@@ -168,7 +168,7 @@ def test_internal_user_parameters_are_used_directly(user_id, monkeypatch):
         return []
 
     monkeypatch.setattr(feishu_service, "list_scheduled_tasks", list_tasks)
-    token = create_internal_access_token()
+    token = InternalJWT.create()
     response = TestClient(feishu_service.app).get(
         "/schedules", headers={"Authorization": f"Bearer {token}", "x-user-id": user_id},
     )

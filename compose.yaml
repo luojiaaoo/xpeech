@@ -78,6 +78,19 @@ services:
       retries: 6
       start_period: 20s
 
+  mcp-token-manager:
+    <<: *xpeech-service
+    command: ["mcp_token_manager", "--host", "0.0.0.0", "--port", "7884"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:7884/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
   vllm-tokenizer:
     image: m.daocloud.io/docker.io/vllm/vllm-openai-cpu:v0.35.0
     environment:

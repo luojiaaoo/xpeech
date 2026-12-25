@@ -32,7 +32,7 @@ from .....utils.answer import InteractionType
 from .....utils.channel_jwt import UserJWTAuth
 from .....utils.command_template import CommandTemplateError
 from .....utils.ids import generate_session_id, validate_session_id
-from .....utils.internal_jwt import create_internal_access_token
+from .....utils.internal_jwt import InternalJWT
 from ...helper import (
     BackendAuthParams,
     BackendJWTParams,
@@ -444,7 +444,7 @@ def create_proxy_router(
         if statistics_path:
             upstream_url = f"{upstream_url}/{statistics_path}"
         upstream = await proxy_get(
-            BackendJWTParams(jwt_token=create_internal_access_token()),
+            BackendJWTParams(jwt_token=InternalJWT.create()),
             upstream_url,
             params=request.query_params.multi_items(),
         )

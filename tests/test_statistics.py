@@ -25,7 +25,7 @@ from xpeech.agent.server.routes.statistics import (
     get_statistics_repository,
 )
 from xpeech.utils.database import get_async_database_engine
-from xpeech.utils.internal_jwt import create_internal_access_token
+from xpeech.utils.internal_jwt import InternalJWT
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
@@ -115,7 +115,7 @@ def test_statistics_api_exposes_dashboard_aggregates_and_complete_latest_records
     engine = asyncio.run(_seed_statistics_database())
     repository = ConversationStatisticsRepository(engine)
     app.dependency_overrides[get_statistics_repository] = lambda: repository
-    token = create_internal_access_token()
+    token = InternalJWT.create()
     headers = {"Authorization": f"Bearer {token}"}
 
     try:
@@ -237,7 +237,7 @@ def test_statistics_api_rejects_invalid_filters(tmp_path: Path):
     engine = asyncio.run(_seed_statistics_database())
     repository = ConversationStatisticsRepository(engine)
     app.dependency_overrides[get_statistics_repository] = lambda: repository
-    token = create_internal_access_token()
+    token = InternalJWT.create()
     headers = {"Authorization": f"Bearer {token}"}
 
     try:
@@ -278,7 +278,7 @@ def test_statistics_deduplicates_users_across_names_and_channels(tmp_path: Path)
     asyncio.run(append_renamed_user())
     repository = ConversationStatisticsRepository(engine)
     app.dependency_overrides[get_statistics_repository] = lambda: repository
-    headers = {"Authorization": f"Bearer {create_internal_access_token()}"}
+    headers = {"Authorization": f"Bearer {InternalJWT.create()}"}
     try:
         with TestClient(app) as client:
             overview = client.get("/statistics", headers=headers).json()
@@ -331,7 +331,7 @@ def test_channel_queries_and_export_include_all_matching_records(tmp_path: Path)
     asyncio.run(append_export_records())
     repository = ConversationStatisticsRepository(engine)
     app.dependency_overrides[get_statistics_repository] = lambda: repository
-    headers = {"Authorization": f"Bearer {create_internal_access_token()}"}
+    headers = {"Authorization": f"Bearer {InternalJWT.create()}"}
     params = [("channel", "feishu"), ("user_id", "session-alice"), ("user_id", "session-bob"), ("keyword", " export question ")]
     try:
         with TestClient(app) as client:
@@ -374,7 +374,7 @@ def test_statistics_downloads_the_yaml_for_one_record(tmp_path: Path):
     engine = asyncio.run(_seed_statistics_database())
     repository = ConversationStatisticsRepository(engine)
     app.dependency_overrides[get_statistics_repository] = lambda: repository
-    headers = {"Authorization": f"Bearer {create_internal_access_token()}"}
+    headers = {"Authorization": f"Bearer {InternalJWT.create()}"}
     try:
         with TestClient(app) as client:
             record = client.get("/statistics/records/latest", headers=headers).json()["data"][0]

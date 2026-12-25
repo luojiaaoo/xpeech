@@ -209,14 +209,14 @@ tool_timeout = 120
 # connect_timeout = 30
 # tool_timeout = 120
 
-# 远程 MCP OAuth2 配置示例（待实现）。按用户隔离连接，无需配置 headers。
-# 客户端在每次 MCP HTTP 请求中自动携带 Authorization: Bearer <access_token>。
+# 远程 MCP OAuth2 设备授权示例。mcp-token-manager 按 MCP 名称和用户管理令牌。
+# 启用后自动设置 user_scoped = true。backend 的 MCP 请求自动携带令牌仍待接入。
 # [tool.mcpServers.my-api-oauth2]
 # description = "查询 CRM 客户资料和订单"
 # transport = "streamable-http" # 使用 sse 时将 url 改为服务的 SSE 地址。
 # url = "https://mcp.example.com/mcp"
 
-# 取消服务表、OAuth2 主表和一个授权子表的注释，授权码和设备授权二选一。
+# 同时取消服务表、OAuth2 主表和设备授权子表的注释。
 # [tool.mcpServers.my-api-oauth2.oauth2]
 # client_id = "your-client-id"
 # client_secret = "your-client-secret"
@@ -224,14 +224,7 @@ tool_timeout = 120
 # token_url = "https://auth.example.com/oauth2/token"
 # scopes = ["crm:read"]
 
-# 授权码流程
-# [tool.mcpServers.my-api-oauth2.oauth2.authorization_code]
-# authorization_url = "https://auth.example.com/oauth2/authorize"
-# redirect_uri = "https://xpeech.example.com/api/auth/mcp/oauth2/callback" # 按部署环境替换，与授权服务登记的回调地址一致。
-# use_pkce = true
-# extra_authorization_params = { prompt = "login" }
-
-# 设备授权流程
+# 设备授权流程。若服务要求 offline_access 才签发 refresh_token，请在 scopes 中加入。
 # [tool.mcpServers.my-api-oauth2.oauth2.device_code]
 # device_authorization_url = "https://auth.example.com/oauth2/device_authorization"
 

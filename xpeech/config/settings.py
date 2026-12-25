@@ -164,6 +164,7 @@ class MCPServerSettings(BaseModel):
     url: str | None = None
     transport: Literal["stdio", "sse", "streamable-http"] | None = None
     command_authorization_token_template: str | None = None
+    oauth2: "MCPOAuth2Config | None" = None
     user_scoped: bool = Field(default=False, description="按用户隔离远程 MCP 连接；stdio 或配置 command_authorization_token_template 时强制隔离")
     headers: dict[str, str] | None = None
     verify_tls: bool = True
@@ -184,6 +185,14 @@ class MCPServerSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_stdio_env(self) -> "MCPServerSettings":
+        if self.oauth2 is not None:
+            if self.command or self.transport == "stdio" or not self.url:
+                raise ValueError("MCP OAuth2 requires a remote HTTP server")
+            if self.command_authorization_token_template or any(
+                name.lower() == "authorization" for name in self.headers or {}
+            ):
+                raise ValueError("MCP OAuth2 manages the Authorization header")
+            self.user_scoped = True
         if self.env is not None:
             if not self.command or self.transport not in (None, "stdio"):
                 raise ValueError("MCP env is only supported for stdio servers")
@@ -380,6 +389,28 @@ class OAuth2DeviceCodeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     device_authorization_url: OAuth2Endpoint = ""
+
+
+class MCPOAuth2Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1)
+    client_secret: SecretStr | None = None
+    token_auth_method: Literal["client_secret_post", "client_secret_basic", "none"] = "client_secret_post"
+    token_url: OAuth2Endpoint
+    scopes: list[str] = Field(default_factory=list)
+    device_code: OAuth2DeviceCodeConfig
+
+    @model_validator(mode="after")
+    def validate_device_flow(self) -> "MCPOAuth2Config":
+        if not self.client_id.strip() or any(not scope.strip() for scope in self.scopes):
+            raise ValueError("MCP OAuth2 requires a client ID and non-blank scopes")
+        if self.token_auth_method != "none" and not self.client_secret:
+            raise ValueError("MCP OAuth2 requires client_secret for client authentication")
+        for endpoint in (self.token_url, self.device_code.device_authorization_url):
+            if urlsplit(endpoint).scheme != "https":
+                raise ValueError("MCP OAuth2 device and token endpoints require HTTPS")
+        return self
 
 
 OAuth2FlowConfig = OAuth2AuthorizationCodeConfig | OAuth2DeviceCodeConfig

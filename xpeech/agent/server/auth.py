@@ -8,7 +8,7 @@ from pydantic import BaseModel
 from ...config.settings import settings
 from ...exceptions import PathProtectionError
 from ...utils.channel_jwt import ChannelJWTAuth, ChannelTokenParams, UserJWTAuth, UserTokenParams, create_token
-from ...utils.internal_jwt import decode_internal_access_token
+from ...utils.internal_jwt import InternalJWT
 
 router = APIRouter(tags=["auth"])
 oauth2_scheme = OAuth2PasswordBearer(
@@ -99,7 +99,7 @@ async def require_internal_jwt(
     """Authenticate calls made by trusted Xpeech services only."""
 
     try:
-        claims = decode_internal_access_token(token)
+        claims = InternalJWT.decode(token)
     except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
