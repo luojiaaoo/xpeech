@@ -3,7 +3,6 @@ import {
   CopyrightOutlined,
   ExportOutlined,
   LockOutlined,
-  ScanOutlined,
   SafetyCertificateOutlined,
   UserOutlined,
 } from '@ant-design/icons';
@@ -37,7 +36,7 @@ export default function LoginPage({
       ? oauth2LoginKey(requestedProviderKey)
       : 'password';
   });
-  const [deviceLoginRequested, setDeviceLoginRequested] = useState(false);
+  const [deviceLinkRequested, setDeviceLinkRequested] = useState(false);
   const [qrLogin, setQrLogin] = useState<OAuth2QrLogin>();
   const [qrError, setQrError] = useState<string>();
   const [qrRefreshKey, setQrRefreshKey] = useState(0);
@@ -51,8 +50,9 @@ export default function LoginPage({
       && !provider.device_authorization,
   )?.[0];
   const selectedProviderKey = oauth2Providers.find(([key]) => oauth2LoginKey(key) === loginMethod)?.[0];
-  const requiresDeviceStart = selectedProviderKey !== undefined
-    && oauth2[selectedProviderKey].device_authorization && !deviceLoginRequested;
+  const selectedProvider = selectedProviderKey ? oauth2[selectedProviderKey] : undefined;
+  const requiresDeviceStart = selectedProvider?.device_authorization
+    && selectedProvider.display_type === 'link' && !deviceLinkRequested;
 
   const redirectToProvider = useCallback(async () => {
     if (!autoRedirectProviderKey) return;
@@ -164,8 +164,8 @@ export default function LoginPage({
 
   const oauth2Login = (provider: OAuth2Provider) => (
     <div className="oauth2-login">
-      {provider.device_authorization && !deviceLoginRequested ? (
-        <Button type="primary" onClick={() => setDeviceLoginRequested(true)}>
+      {requiresDeviceStart ? (
+        <Button type="primary" onClick={() => setDeviceLinkRequested(true)}>
           开始授权
         </Button>
       ) : qrError ? (
@@ -177,22 +177,9 @@ export default function LoginPage({
         />
       ) : qrLogin ? (
         provider.display_type === 'qrcode' ? (
-          <>
-            <div className="oauth2-qr-frame">
-              <QRCode value={qrLogin.authorization_url} size={204} bordered={false} />
-              <span className="oauth2-qr-badge"><ScanOutlined /></span>
-            </div>
-            <Typography.Text strong>
-              {provider.device_authorization
-                ? `扫码前往 ${provider.provider_name} 授权`
-                : `请使用 ${provider.provider_name} 扫码登录`}
-            </Typography.Text>
-            <Typography.Text type="secondary" className="oauth2-login-hint">
-              二维码 {qrLogin.expires_in % 60 === 0
-                ? `${qrLogin.expires_in / 60} 分钟`
-                : `${qrLogin.expires_in} 秒`}内有效，授权后本页面会自动登录
-            </Typography.Text>
-          </>
+          <div className="oauth2-qr-frame">
+            <QRCode value={qrLogin.authorization_url} size={204} bordered={false} />
+          </div>
         ) : (
           <div className="oauth2-link-login">
             <div className="oauth2-link-icon"><ExportOutlined /></div>
@@ -224,7 +211,7 @@ export default function LoginPage({
           </Typography.Text>
         </div>
       )}
-      {!qrError && qrLogin?.user_code && qrLogin.verification_uri ? (
+      {provider.display_type === 'link' && !qrError && qrLogin?.user_code && qrLogin.verification_uri ? (
         <>
           <Typography.Link href={qrLogin.verification_uri} target="_blank" rel="noopener noreferrer">
             {qrLogin.verification_uri}
@@ -278,7 +265,7 @@ export default function LoginPage({
               activeKey={loginMethod}
               onChange={(key) => {
                 setLoginMethod(key);
-                setDeviceLoginRequested(false);
+                setDeviceLinkRequested(false);
                 setQrLogin(undefined);
                 setQrError(undefined);
               }}
