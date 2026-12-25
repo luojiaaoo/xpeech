@@ -24,6 +24,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from ...config.settings import settings
 from ...utils.database import get_database_engine
+from ...utils.device_authorization import device_authorization_link
 from ...utils.security.sandbox.shell_command_env import decode_shell_user_token
 from .dao import DeviceAuthorization, TokenSession, TokenStore
 
@@ -416,17 +417,26 @@ async def health() -> dict[str, bool]:
 async def _start_device_authorization(user_id: str, scopes: list[str]) -> dict[str, Any]:
     """Create or reuse a device code while the caller holds the user's lock."""
     existing = store.authorization(user_id, pending_only=True, valid_at=int(time.time()))
-    if existing and set(existing.scope.split()) == set(scopes):
+    if existing and set(existing.scope.split()) == set(scopes) and (link := existing.authorization_link):
         authorization = existing
     else:
         data = await _request_device_code(scopes)
+        string_fields = {key: value for key, value in data.items() if isinstance(value, str)}
+        link = device_authorization_link(
+            string_fields.get("verification_uri_complete", ""),
+            string_fields.get("verification_uri", ""),
+            string_fields.get("user_code", ""),
+        )
+        if not link:
+            raise HTTPException(status_code=502, detail="飞书未返回可用的授权链接或用户码。")
         now = int(time.time())
+        user_code = link.get("user_code", "")
         authorization = DeviceAuthorization(
             user_id=user_id,
             device_code=data["device_code"],
-            user_code=data.get("user_code", ""),
-            verification_uri=data.get("verification_uri", ""),
-            verification_uri_complete=data.get("verification_uri_complete") or data.get("verification_uri", ""),
+            user_code=user_code,
+            verification_uri=link["authorization_url"] if user_code else "",
+            verification_uri_complete="" if user_code else link["authorization_url"],
             scope=" ".join(scopes),
             interval_seconds=max(1, int(data.get("interval", 5))),
             expires_at=now + max(1, int(data.get("expires_in", data.get("expire_in", 240)))),
@@ -436,9 +446,7 @@ async def _start_device_authorization(user_id: str, scopes: list[str]) -> dict[s
     _schedule_poll(user_id)
     return {
         "status": "pending",
-        "authorization_url": authorization.verification_uri_complete or authorization.verification_uri,
-        "verification_uri": authorization.verification_uri,
-        "user_code": authorization.user_code,
+        **link,
         "expires_at": authorization.expires_at,
         "scopes": scopes,
     }
@@ -524,8 +532,13 @@ async def status(user_id: ManagerUser) -> dict[str, Any]:
         "access_expires_at": row.access_expires_at,
         "refresh_expires_at": row.refresh_expires_at,
     }
-    if pending:
-        result.update({"status": "pending", "authorization_url": pending.verification_uri_complete or pending.verification_uri, "verification_uri": pending.verification_uri, "user_code": pending.user_code, "authorization_expires_at": pending.expires_at, "requested_scopes": pending.scope.split()})
+    if pending and (link := pending.authorization_link):
+        result.update({
+            "status": "pending",
+            **link,
+            "authorization_expires_at": pending.expires_at,
+            "requested_scopes": pending.scope.split(),
+        })
     return result
 
 

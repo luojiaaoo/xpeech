@@ -4,10 +4,13 @@ from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.config.settings import JWTChannelConfig, JWTConfig, WebExtraChannelConfig, settings
+from xpeech.config.settings import (
+    JWTChannelConfig, JWTConfig, OAuth2AuthorizationCodeConfig, WebExtraChannelConfig, settings,
+)
 from xpeech.subapp.channel.helper import ChatStream, _backend_headers
 from xpeech.subapp.channel.web_client.dao import User
 from xpeech.subapp.channel.web_client.session import authorize_web_channel
@@ -15,7 +18,6 @@ from xpeech.utils.channel_jwt import UserJWTAuth
 
 web = import_module("xpeech.subapp.channel.web_client.app")
 proxy = import_module("xpeech.subapp.channel.web_client.routes.proxy")
-oauth = import_module("xpeech.subapp.channel.web_client.routes.auth")
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 
 
@@ -88,11 +90,10 @@ def organization_client(configured_channels, monkeypatch, tmp_path, oauth_displa
         backend_url="http://backend.test", static_dir=tmp_path / "static", system_name="默认助手",
         session_history_path=tmp_path / "history",
         oauth2={"test": web.OAuth2WebConfig(
+            flow=OAuth2AuthorizationCodeConfig(authorization_url="https://oauth.test/authorize"),
             provider_name="test", display_type=oauth_display_type, client_id="client", client_secret="secret",
-            authorization_url="https://oauth.test/authorize", token_url="https://oauth.test/token",
-            userinfo_url="https://oauth.test/user", redirect_uri=None, scopes=(),
-            user_id_claim=".sub", username_claim=".name", use_pkce=True,
-            token_auth_method="client_secret_post", extra_authorization_params={},
+            token_url="https://oauth.test/token", userinfo_url="https://oauth.test/user", scopes=(),
+            user_id_claim=".sub", username_claim=".name", token_auth_method="client_secret_post",
         )},
     ))
     with TestClient(app) as client:
@@ -126,14 +127,13 @@ def test_organization_filter_checks_login_and_existing_sessions(organization_cli
 
 @pytest.mark.parametrize("oauth_display_type", ["qrcode", "link"], indirect=True)
 @pytest.mark.parametrize("allowed", [True, False])
-def test_organization_filter_checks_oauth_callback_and_poll(organization_client, monkeypatch, oauth_display_type, allowed):
+def test_organization_filter_checks_oauth_callback_and_poll(organization_client, oauth_provider, oauth_display_type, allowed):
     client, dao, lookup = organization_client
     lookup.return_value = "公司/客服/支持" if allowed else None
-    provider = AsyncMock()
-    provider.__aenter__.return_value = provider
-    provider.post.return_value = httpx.Response(200, json={"access_token": "token"})
-    provider.get.return_value = httpx.Response(200, json={"sub": "admin", "name": "Admin"})
-    monkeypatch.setattr(oauth.httpx, "AsyncClient", lambda **kwargs: provider)
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "token"}),
+        httpx2.Response(200, json={"sub": "admin", "name": "Admin"}),
+    ]
     qr = client.post("/api/auth/oauth2/qr", json={"provider_key": "test", "channel": "crm"}).json()
     state = parse_qs(urlsplit(qr["authorization_url"]).query)["state"][0]
     response = client.get("/api/auth/oauth2/callback", params={"state": state, "code": "ok"}, follow_redirects=False)
@@ -171,11 +171,10 @@ def channel_client(postgres_database, configured_channels, monkeypatch, tmp_path
         session_history_path=tmp_path / "history",
         inject_prompt=web.InjectPromptWebConfig(enabled=True, command_template="printf ${state}"),
         oauth2={"test": web.OAuth2WebConfig(
+            flow=OAuth2AuthorizationCodeConfig(authorization_url="https://oauth.test/authorize"),
             provider_name="test", display_type=oauth_display_type, client_id="client", client_secret="secret",
-            authorization_url="https://oauth.test/authorize", token_url="https://oauth.test/token",
-            userinfo_url="https://oauth.test/user", redirect_uri=None, scopes=(),
-            user_id_claim=".sub", username_claim=".name", use_pkce=True,
-            token_auth_method="client_secret_post", extra_authorization_params={},
+            token_url="https://oauth.test/token", userinfo_url="https://oauth.test/user", scopes=(),
+            user_id_claim=".sub", username_claim=".name", token_auth_method="client_secret_post",
         )},
     ))
     with TestClient(app) as client:
@@ -292,24 +291,11 @@ def test_custom_channel_is_used_for_http_websocket_jwt_and_isolated_history(chan
 
 @pytest.mark.parametrize("oauth_display_type", ["qrcode", "link"], indirect=True)
 @pytest.mark.parametrize("entry_state", [None, "state-token-1234567890"])
-def test_oauth2_binds_channel_to_attempt_and_preserves_it_after_callback(channel_client, monkeypatch, oauth_display_type, entry_state):
-    class OAuthClient:
-        def __init__(self, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def post(self, *args, **kwargs):
-            return httpx.Response(200, json={"access_token": "provider-token"})
-
-        async def get(self, *args, **kwargs):
-            return httpx.Response(200, json={"sub": "admin", "name": "Admin"})
-
-    monkeypatch.setattr(oauth.httpx, "AsyncClient", OAuthClient)
+def test_oauth2_binds_channel_to_attempt_and_preserves_it_after_callback(channel_client, oauth_provider, oauth_display_type, entry_state):
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "provider-token"}),
+        httpx2.Response(200, json={"sub": "admin", "name": "Admin"}),
+    ]
     body = {"provider_key": "test", "channel": "crm"}
     if entry_state is not None:
         body["state"] = entry_state

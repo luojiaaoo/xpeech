@@ -3,7 +3,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from ....config.settings import OAuth2ProviderKey
+from ....config.settings import OAuth2DisplayType, OAuth2FlowConfig, OAuth2ProviderKey
 
 from .dao import User
 
@@ -15,22 +15,19 @@ INJECT_PROMPT_STATE_PATTERN = r"^[A-Za-z0-9._~-]+$"
 
 @dataclass(frozen=True)
 class OAuth2WebConfig:
+    flow: OAuth2FlowConfig
     provider_name: str
     client_id: str
     client_secret: str
-    authorization_url: str
     token_url: str
     userinfo_url: str
-    redirect_uri: str | None
     scopes: tuple[str, ...]
     user_id_claim: str
-    username_claim: str
-    use_pkce: bool
     token_auth_method: str
-    extra_authorization_params: dict[str, str]
+    display_type: OAuth2DisplayType
+    username_claim: str = ".name"
     userinfo_filter: str | None = None
     auto_create_users: bool = False
-    display_type: str = "qrcode"
 
 
 @dataclass(frozen=True)

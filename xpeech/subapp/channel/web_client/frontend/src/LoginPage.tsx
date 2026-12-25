@@ -1,17 +1,58 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ClockCircleOutlined,
   ExportOutlined,
   LockOutlined,
-  ScanOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Form, Input, QRCode, Skeleton, Spin, Tabs, Typography, message } from 'antd';
-import { authApi } from './api';
+import { ApiError, authApi } from './api';
 import type { AppConfig, OAuth2Provider, OAuth2QrLogin, User } from './types';
+
+const QR_COUNTDOWN_INTERVAL_MS = 500;
+const QR_URGENT_THRESHOLD_SECONDS = 30;
 
 function oauth2LoginKey(providerKey: string) {
   return `oauth2:${providerKey}`;
+}
+
+export function formatQrCountdown(seconds: number): string {
+  const totalSeconds = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(secs).padStart(2, '0');
+  return hours > 0 ? `${String(hours).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+export function computeQrRemainingSeconds(expiresAtMs: number, nowMs = Date.now()): number {
+  if (!Number.isFinite(expiresAtMs)) return 0;
+  return Math.max(0, Math.ceil((expiresAtMs - nowMs) / 1000));
+}
+
+export function isQrExpiredError(error: unknown): boolean {
+  if (error instanceof ApiError) {
+    if (error.status === 404) return true;
+    if (error.status === 400 && /已过期|已失效|过期|失效/.test(error.message)) return true;
+  }
+  if (typeof error === 'object' && error !== null && 'status' in error && 'message' in error) {
+    const { status, message } = error as { status?: unknown; message?: unknown };
+    if (status === 404) return true;
+    if (status === 400 && typeof message === 'string' && /已过期|已失效|过期|失效/.test(message)) return true;
+  }
+  const detail = formatErrorMessage(error);
+  return /已过期|已失效/.test(detail);
+}
+
+function formatErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'object' && error !== null && 'message' in error && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message;
+  }
+  return String(error);
 }
 
 export default function LoginPage({
@@ -27,22 +68,45 @@ export default function LoginPage({
   injectPromptEnabled: boolean;
   onLogin: (user: User) => void;
 }) {
-  const [submitting, setSubmitting] = useState(false);
-  const [loginMethod, setLoginMethod] = useState('password');
-  const [qrLogin, setQrLogin] = useState<OAuth2QrLogin>();
-  const [qrError, setQrError] = useState<string>();
-  const [qrRefreshKey, setQrRefreshKey] = useState(0);
-
   const searchParams = new URLSearchParams(window.location.search);
   const requestedProviderKey = searchParams.get('oauth2provider');
+  const [submitting, setSubmitting] = useState(false);
+  const [loginMethod, setLoginMethod] = useState(() => {
+    const provider = requestedProviderKey ? oauth2[requestedProviderKey] : undefined;
+    return requestedProviderKey && provider?.device_authorization
+      ? oauth2LoginKey(requestedProviderKey)
+      : 'password';
+  });
+  const [qrLogin, setQrLogin] = useState<OAuth2QrLogin>();
+  const [qrRemainingSeconds, setQrRemainingSeconds] = useState(0);
+  const [qrExpired, setQrExpired] = useState(false);
+  const [qrError, setQrError] = useState<string>();
+  const [qrRefreshing, setQrRefreshing] = useState(false);
+  const refreshQrRef = useRef<(() => Promise<void>) | undefined>(undefined);
+  const refreshingRef = useRef(false);
+
   const stateParam = searchParams.get('state');
   const injectPromptState = injectPromptEnabled && stateParam?.trim() ? stateParam : undefined;
-  const oauth2Providers = Object.entries(oauth2).filter(([, provider]) => provider.enabled);
+  const oauth2Providers = Object.entries(oauth2);
 
   const autoRedirectProviderKey = oauth2Providers.find(
-    ([key, provider]) => key === requestedProviderKey && provider.display_type === 'link',
+    ([key, provider]) => key === requestedProviderKey && provider.display_type === 'link'
+      && !provider.device_authorization,
   )?.[0];
   const selectedProviderKey = oauth2Providers.find(([key]) => oauth2LoginKey(key) === loginMethod)?.[0];
+
+  const resetQrState = useCallback(() => {
+    setQrLogin(undefined);
+    setQrRemainingSeconds(0);
+    setQrExpired(false);
+    setQrError(undefined);
+    setQrRefreshing(false);
+    refreshingRef.current = false;
+  }, []);
+
+  const refreshQrCode = useCallback(() => {
+    void refreshQrRef.current?.();
+  }, []);
 
   const redirectToProvider = useCallback(async () => {
     if (!autoRedirectProviderKey) return;
@@ -51,7 +115,7 @@ export default function LoginPage({
       const qr = await authApi.createOAuth2Qr(autoRedirectProviderKey, injectPromptState, channel);
       window.location.replace(qr.authorization_url);
     } catch (error) {
-      setQrError(String(error));
+      setQrError(formatErrorMessage(error));
     }
   }, [autoRedirectProviderKey, injectPromptState, channel]);
 
@@ -60,7 +124,7 @@ export default function LoginPage({
     try {
       onLogin(await authApi.login(values.user_id, values.password, channel));
     } catch (error) {
-      message.error(String(error));
+      message.error(formatErrorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -70,11 +134,110 @@ export default function LoginPage({
     if (autoRedirectProviderKey || !selectedProviderKey) return;
 
     let cancelled = false;
+    let stopped = false;
     let pollTimer: number | undefined;
+    let countdownTimer: number | undefined;
+    let activeExpiresAt: number | undefined;
+    let activeLoginId: string | undefined;
 
-    const beginOAuth2Login = async () => {
-      setQrLogin(undefined);
+    const clearTimers = () => {
+      if (pollTimer !== undefined) {
+        window.clearTimeout(pollTimer);
+        pollTimer = undefined;
+      }
+      if (countdownTimer !== undefined) {
+        window.clearInterval(countdownTimer);
+        countdownTimer = undefined;
+      }
+    };
+
+    const markExpired = () => {
+      stopped = true;
+      clearTimers();
+      setQrRemainingSeconds(0);
+      setQrExpired(true);
+    };
+
+    const syncCountdown = () => {
+      if (cancelled || stopped || activeExpiresAt === undefined) return;
+      const remaining = computeQrRemainingSeconds(activeExpiresAt);
+      if (remaining <= 0) {
+        markExpired();
+        return;
+      }
+      setQrRemainingSeconds(remaining);
+    };
+
+    const poll = async (loginId: string, pollToken: string, expiresAtMs: number) => {
+      if (cancelled || stopped) return;
+      if (Date.now() >= expiresAtMs) {
+        markExpired();
+        return;
+      }
+      try {
+        const result = await authApi.pollOAuth2(loginId, pollToken);
+        if (cancelled || loginId !== activeLoginId) return;
+        if (result.status === 'approved') {
+          stopped = true;
+          clearTimers();
+          onLogin(result.user);
+          return;
+        }
+        if (stopped || Date.now() >= expiresAtMs) {
+          markExpired();
+          return;
+        }
+        pollTimer = window.setTimeout(() => {
+          void poll(loginId, pollToken, expiresAtMs);
+        }, 1500);
+      } catch (error) {
+        if (cancelled || loginId !== activeLoginId) return;
+        if (Date.now() >= expiresAtMs || isQrExpiredError(error)) {
+          markExpired();
+          return;
+        }
+        stopped = true;
+        clearTimers();
+        setQrError(formatErrorMessage(error));
+      }
+    };
+
+    const startLogin = (qr: OAuth2QrLogin) => {
+      if (cancelled) return;
+      const receivedAt = Date.now();
+      const expiresIn = Number.isFinite(qr.expires_in) && qr.expires_in > 0
+        ? Math.ceil(qr.expires_in)
+        : 0;
+      const expiresAtMs = receivedAt + expiresIn * 1000;
+      activeLoginId = qr.login_id;
+      activeExpiresAt = expiresAtMs;
+
+      setQrLogin(qr);
       setQrError(undefined);
+      setQrExpired(false);
+      setQrRefreshing(false);
+      setQrRemainingSeconds(expiresIn);
+
+      if (expiresIn <= 0) {
+        markExpired();
+        return;
+      }
+
+      if (typeof window.setInterval === 'function') {
+        countdownTimer = window.setInterval(syncCountdown, QR_COUNTDOWN_INTERVAL_MS);
+      }
+      pollTimer = window.setTimeout(() => {
+        void poll(qr.login_id, qr.poll_token, expiresAtMs);
+      }, 1200);
+    };
+
+    refreshQrRef.current = async () => {
+      if (cancelled || refreshingRef.current) return;
+      refreshingRef.current = true;
+      setQrRefreshing(true);
+      activeLoginId = undefined;
+      stopped = true;
+      clearTimers();
       try {
         const qr = await authApi.createOAuth2Qr(
           selectedProviderKey,
@@ -82,34 +245,51 @@ export default function LoginPage({
           channel,
         );
         if (cancelled) return;
-        setQrLogin(qr);
-
-        async function poll() {
-          try {
-            const result = await authApi.pollOAuth2(qr.login_id, qr.poll_token);
-            if (cancelled) return;
-            if (result.status === 'approved') {
-              onLogin(result.user);
-              return;
-            }
-            pollTimer = window.setTimeout(poll, 1500);
-          } catch (error) {
-            if (!cancelled) setQrError(String(error));
-          }
-        }
-
-        pollTimer = window.setTimeout(poll, 1200);
+        stopped = false;
+        startLogin(qr);
       } catch (error) {
-        if (!cancelled) setQrError(String(error));
+        if (cancelled) return;
+        setQrExpired(false);
+        setQrError(formatErrorMessage(error));
+        setQrRefreshing(false);
+      } finally {
+        refreshingRef.current = false;
       }
     };
 
+    const canListenVisibility = typeof document !== 'undefined' && typeof document.addEventListener === 'function';
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') syncCountdown();
+    };
+
+    const beginOAuth2Login = async () => {
+      resetQrState();
+      try {
+        const qr = await authApi.createOAuth2Qr(
+          selectedProviderKey,
+          injectPromptState,
+          channel,
+        );
+        startLogin(qr);
+      } catch (error) {
+        if (!cancelled) setQrError(formatErrorMessage(error));
+      }
+    };
+
+    if (canListenVisibility) {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     void beginOAuth2Login();
     return () => {
       cancelled = true;
-      if (pollTimer !== undefined) window.clearTimeout(pollTimer);
+      clearTimers();
+      if (canListenVisibility) {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      refreshQrRef.current = undefined;
+      refreshingRef.current = false;
     };
-  }, [autoRedirectProviderKey, injectPromptState, channel, onLogin, qrRefreshKey, selectedProviderKey]);
+  }, [autoRedirectProviderKey, injectPromptState, channel, onLogin, selectedProviderKey, resetQrState]);
 
   useEffect(() => {
     if (!autoRedirectProviderKey) return;
@@ -152,63 +332,135 @@ export default function LoginPage({
     </Form>
   );
 
-  const oauth2Login = (provider: OAuth2Provider) => (
-    <div className="oauth2-login">
-      {qrError ? (
-        <Alert
-          type="error"
-          showIcon
-          message={provider.display_type === 'qrcode' ? '二维码登录失败' : '授权登录失败'}
-          description={qrError}
-        />
-      ) : qrLogin ? (
-        provider.display_type === 'qrcode' ? (
-          <>
-            <div className="oauth2-qr-frame">
-              <QRCode value={qrLogin.authorization_url} size={204} bordered={false} />
-              <span className="oauth2-qr-badge"><ScanOutlined /></span>
+  const oauth2Login = (provider: OAuth2Provider) => {
+    const isQrCode = provider.display_type === 'qrcode';
+    const isExpired = Boolean(qrLogin) && !qrError && (qrExpired || qrRemainingSeconds <= 0);
+
+    return (
+      <div className="oauth2-login">
+        {qrError ? (
+          <Alert
+            type="error"
+            showIcon
+            message={isQrCode ? '二维码登录失败' : '授权登录失败'}
+            description={qrError}
+          />
+        ) : qrLogin ? (
+          isQrCode ? (
+            isExpired ? (
+              <>
+                <div className="oauth2-qr-frame is-expired">
+                  <div className="oauth2-qr-canvas-wrap is-expired">
+                    <QRCode value={qrLogin.authorization_url} size={204} bordered={false} />
+                    <button
+                      type="button"
+                      className="oauth2-qr-expired-overlay"
+                      onClick={refreshQrCode}
+                      disabled={qrRefreshing}
+                      aria-label={qrRefreshing ? '正在刷新二维码' : '二维码已过期，点击刷新二维码'}
+                    >
+                      <span className="oauth2-qr-expired-title" role="status">
+                        {qrRefreshing ? '正在刷新…' : '二维码已过期'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <Typography.Text type="secondary" className="oauth2-login-hint">
+                  {qrRefreshing ? '正在刷新二维码…' : '请点击下方按钮刷新二维码'}
+                </Typography.Text>
+              </>
+            ) : (
+              <>
+                <div className="oauth2-qr-frame">
+                  <QRCode value={qrLogin.authorization_url} size={204} bordered={false} />
+                </div>
+                <Typography.Text
+                  type="secondary"
+                  role="timer"
+                  className={`oauth2-qr-countdown${qrRemainingSeconds <= QR_URGENT_THRESHOLD_SECONDS ? ' is-urgent' : ''}`}
+                >
+                  二维码有效倒计时：
+                  <span className="oauth2-qr-countdown-value">{formatQrCountdown(qrRemainingSeconds)}</span>
+                </Typography.Text>
+              </>
+            )
+          ) : isExpired ? (
+            <div className="oauth2-link-login is-expired">
+              <div className="oauth2-link-icon is-expired"><ClockCircleOutlined /></div>
+              <Typography.Text strong role="status">授权链接已过期</Typography.Text>
+              <Typography.Text type="secondary" className="oauth2-login-hint">
+                {qrRefreshing ? '正在刷新授权链接…' : '请刷新链接后重新发起授权'}
+              </Typography.Text>
+              <Button
+                type="primary"
+                icon={<ReloadOutlined />}
+                loading={qrRefreshing}
+                className="oauth2-link-button"
+                onClick={refreshQrCode}
+              >
+                {qrRefreshing ? '正在刷新…' : '刷新链接'}
+              </Button>
             </div>
-            <Typography.Text strong>请使用 {provider.provider_name} 扫码登录</Typography.Text>
-            <Typography.Text type="secondary" className="oauth2-login-hint">
-              二维码 {Math.floor(qrLogin.expires_in / 60)} 分钟内有效，授权后本页面会自动登录
-            </Typography.Text>
-          </>
-        ) : (
-          <div className="oauth2-link-login">
-            <div className="oauth2-link-icon"><ExportOutlined /></div>
-            <Typography.Text strong>使用 {provider.provider_name} 授权登录</Typography.Text>
-            <Typography.Text type="secondary" className="oauth2-login-hint">
-              点击下方按钮前往授权页
-            </Typography.Text>
-            <Button
-              type="primary"
-              icon={<ExportOutlined />}
-              href={qrLogin.authorization_url}
-              className="oauth2-link-button"
-            >
-              {provider.provider_name}登录
-            </Button>
-          </div>
-        )
-      ) : (
-        <div className="oauth2-qr-loading">
-          {provider.display_type === 'qrcode' ? (
-            <Skeleton.Avatar active shape="square" size={204} />
           ) : (
-            <Skeleton.Button active size="large" block />
-          )}
-          <Typography.Text type="secondary">
-            {provider.display_type === 'qrcode' ? '正在生成登录二维码…' : '正在生成授权链接…'}
+            <div className="oauth2-link-login">
+              <div className="oauth2-link-icon"><ExportOutlined /></div>
+              <Typography.Text strong>使用 {provider.provider_name} 授权登录</Typography.Text>
+              <Typography.Text type="secondary" className="oauth2-login-hint">
+                点击下方按钮前往授权页
+              </Typography.Text>
+              <Button
+                type="primary"
+                icon={<ExportOutlined />}
+                href={qrLogin.authorization_url}
+                target={provider.device_authorization ? '_blank' : undefined}
+                rel={provider.device_authorization ? 'noopener noreferrer' : undefined}
+                className="oauth2-link-button"
+              >
+                {provider.provider_name}登录
+              </Button>
+              <Typography.Text
+                type="secondary"
+                role="timer"
+                className={`oauth2-qr-countdown${qrRemainingSeconds <= QR_URGENT_THRESHOLD_SECONDS ? ' is-urgent' : ''}`}
+              >
+                链接有效倒计时：
+                <span className="oauth2-qr-countdown-value">{formatQrCountdown(qrRemainingSeconds)}</span>
+              </Typography.Text>
+            </div>
+          )
+        ) : (
+          <div className="oauth2-qr-loading">
+            {isQrCode ? (
+              <Skeleton.Avatar active shape="square" size={204} />
+            ) : (
+              <Skeleton.Button active size="large" block />
+            )}
+            <Typography.Text type="secondary">
+              {isQrCode ? '正在生成登录二维码…' : '正在生成授权链接…'}
+            </Typography.Text>
+          </div>
+        )}
+        {provider.device_authorization && !qrError && !isExpired && qrLogin?.user_code ? (
+          <Typography.Text>
+            请在授权页面输入用户码 <Typography.Text strong copyable>{qrLogin.user_code}</Typography.Text>
           </Typography.Text>
-        </div>
-      )}
-      {qrError ? (
-        <Button className="oauth2-refresh" onClick={() => setQrRefreshKey((value) => value + 1)}>
-          {provider.display_type === 'qrcode' ? '刷新二维码' : '重新生成链接'}
-        </Button>
-      ) : null}
-    </div>
-  );
+        ) : null}
+        {qrError || (isQrCode && isExpired) ? (
+          <Button
+            type="primary"
+            icon={<ReloadOutlined />}
+            loading={qrRefreshing}
+            className="oauth2-refresh"
+            onClick={refreshQrCode}
+          >
+            {qrRefreshing
+              ? '正在刷新…'
+              : isQrCode ? '刷新二维码' : '重新生成链接'}
+          </Button>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <main className="login-page">
@@ -247,8 +499,7 @@ export default function LoginPage({
               activeKey={loginMethod}
               onChange={(key) => {
                 setLoginMethod(key);
-                setQrLogin(undefined);
-                setQrError(undefined);
+                resetQrState();
               }}
               centered
               items={[

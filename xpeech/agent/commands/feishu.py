@@ -38,7 +38,7 @@ async def authorize_feishu(user_id: str) -> str:
                     link = f"[打开飞书授权页面]({link_url})"
                     user_code = result.get("user_code")
                     if isinstance(user_code, str) and user_code:
-                        link += f" 如有提示，请输入验证码 {user_code}。"
+                        link += f" 请在授权页面输入用户码 {user_code}。"
                     return link
         logger.warning("Unexpected Feishu device authorization response")
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

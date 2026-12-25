@@ -106,7 +106,13 @@ async def test_token_manager_uses_device_flow_and_returns_nonblocking_url(monkey
         assert started.status_code == 200
         body = started.json()
         assert body["status"] == "pending"
-        assert body["authorization_url"].startswith("https://feishu.cn/device")
+        assert body["authorization_url"] == "https://feishu.cn/device?code=ABCD-EFGH"
+        assert "user_code" not in body
+        assert "verification_uri" not in body
+        pending = (await client.get("/v1/status")).json()
+        assert pending["authorization_url"] == body["authorization_url"]
+        assert "user_code" not in pending
+        assert "verification_uri" not in pending
         assert "access_token" not in body
         assert "redirect_uri" not in body
 

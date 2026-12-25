@@ -10,6 +10,7 @@ from sqlalchemy.orm import registry
 from sqlmodel import Field, Session, SQLModel, delete, select
 
 from ...utils.database import create_tables
+from ...utils.device_authorization import device_authorization_link
 
 _token_registry = registry()
 
@@ -47,6 +48,10 @@ class DeviceAuthorization(_TokenSQLModel, table=True):
     status: str = "pending"
     last_error: str = ""
     updated_at: int = Field(sa_type=BigInteger)
+
+    @property
+    def authorization_link(self) -> dict[str, str]:
+        return device_authorization_link(self.verification_uri_complete, self.verification_uri, self.user_code)
 
 
 class TokenStore:

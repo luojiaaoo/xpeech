@@ -628,30 +628,88 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
   text-align: center;
 }
 .oauth2-qr-frame {
-  position: relative;
   display: grid;
   place-items: center;
-  margin-bottom: 3px;
   padding: 10px;
   border: 1px solid #e1e6f2;
   border-radius: 16px;
   background: #fff;
   box-shadow: 0 12px 34px #30456f17;
+  transition: border-color .2s ease, background .2s ease, box-shadow .2s ease;
 }
-.oauth2-qr-badge {
-  position: absolute;
-  top: -8px;
-  right: -8px;
-  width: 32px;
-  height: 32px;
+.oauth2-qr-frame.is-expired {
+  border-color: #d8e0f2;
+  background: #f8faff;
+  box-shadow: 0 8px 24px #30456f10;
+}
+.oauth2-qr-canvas-wrap {
+  position: relative;
   display: grid;
   place-items: center;
-  border: 3px solid #fff;
-  border-radius: 50%;
-  color: #fff;
-  background: linear-gradient(145deg, #3370ff, #6957f5);
-  box-shadow: 0 5px 16px #385ee04d;
-  font-size: 15px;
+  width: 204px;
+  height: 204px;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.oauth2-qr-canvas-wrap.is-expired .ant-qrcode {
+  opacity: .16;
+  filter: blur(1.5px);
+  transition: opacity .2s ease, filter .2s ease;
+  pointer-events: none;
+}
+.oauth2-qr-expired-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  border: 0;
+  border-radius: 10px;
+  background: radial-gradient(circle at center, #fffffff5 0%, #ffffffd1 65%, #ffffffa8 100%);
+  color: #4b5675;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color .2s ease, background .2s ease;
+}
+.oauth2-qr-expired-overlay:hover:not(:disabled) {
+  color: #245be0;
+  background: radial-gradient(circle at center, #fffffffa 0%, #eef3ffd9 68%, #eef3ffb3 100%);
+}
+.oauth2-qr-expired-overlay:focus-visible {
+  outline: 2px solid #4e75e8;
+  outline-offset: -4px;
+}
+.oauth2-qr-expired-overlay:disabled {
+  cursor: wait;
+  opacity: .85;
+}
+.oauth2-qr-expired-title {
+  line-height: 1.4;
+}
+.oauth2-login .oauth2-qr-countdown {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.oauth2-qr-countdown-value {
+  color: #3262e9;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .02em;
+}
+.oauth2-qr-countdown.is-urgent .oauth2-qr-countdown-value {
+  color: #d97706;
 }
 .oauth2-login-hint {
   max-width: 280px;
@@ -679,6 +737,12 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
   box-shadow: 0 12px 32px #385ee026;
   font-size: 28px;
 }
+.oauth2-link-icon.is-expired {
+  border-color: #e3e7f0;
+  color: #6b7694;
+  background: linear-gradient(145deg, #f7f9fe, #eef2fa);
+  box-shadow: 0 10px 24px #30456f14;
+}
 .login-card .oauth2-link-button.ant-btn { width: min(260px, 100%); margin-top: 12px; }
 .oauth2-auto-redirect {
   display: flex;
@@ -703,10 +767,14 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 }
 .oauth2-login .ant-alert { width: 100%; text-align: left; }
 .login-card .oauth2-refresh.ant-btn {
-  width: 140px;
+  width: 148px;
   height: 38px;
-  margin-top: 8px;
+  margin-top: 6px;
   letter-spacing: .04em;
+}
+.login-card .ant-btn:disabled:hover,
+.login-card .ant-btn-loading:hover {
+  transform: none;
 }
 .login-card .ant-form-item { margin-bottom: 22px; }
 .login-card .ant-form-item-label > label {

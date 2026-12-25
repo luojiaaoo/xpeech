@@ -60,11 +60,21 @@ func (p *Provider) ResolveToken(ctx context.Context, req credential.TokenSpec) (
     var body struct {
         AccessToken string `json:"access_token"`
         Scope string `json:"scope"`
-        Detail struct { Type string `json:"type"`; AuthorizationURL string `json:"authorization_url"`; Message string `json:"message"` } `json:"detail"`
+        Detail struct {
+            Type string `json:"type"`
+            AuthorizationURL string `json:"authorization_url"`
+            UserCode string `json:"user_code"`
+            Message string `json:"message"`
+        } `json:"detail"`
     }
     if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&body); err != nil { return nil, fmt.Errorf("decode token manager response: %w", err) }
     if response.StatusCode != http.StatusOK || body.AccessToken == "" {
-        if body.Detail.Type == "authorization_required" && body.Detail.AuthorizationURL != "" { return nil, fmt.Errorf("authorization_required: open %s", body.Detail.AuthorizationURL) }
+        if body.Detail.Type == "authorization_required" && body.Detail.AuthorizationURL != "" {
+            if body.Detail.UserCode != "" {
+                return nil, fmt.Errorf("authorization_required: open %s and enter user code %s", body.Detail.AuthorizationURL, body.Detail.UserCode)
+            }
+            return nil, fmt.Errorf("authorization_required: open %s", body.Detail.AuthorizationURL)
+        }
         return nil, fmt.Errorf("token manager rejected token request: %s", firstNonEmpty(body.Detail.Message, response.Status))
     }
     return &credential.Token{Value: body.AccessToken, Scopes: body.Scope, Source: "xpeech:lark-token-manager"}, nil

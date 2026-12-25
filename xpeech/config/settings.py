@@ -299,30 +299,61 @@ class LoggingConfig(BaseModel):
 
 
 OAuth2ProviderKey = Annotated[str, Field(min_length=1)]
+OAuth2DisplayType = Literal["link", "qrcode"]
+
+
+def _validate_oauth2_endpoint(value: str) -> str:
+    if value:
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("OAuth2 endpoints must be absolute HTTP(S) URLs")
+    return value
+
+
+OAuth2Endpoint = Annotated[str, AfterValidator(_validate_oauth2_endpoint)]
+
+
+class OAuth2AuthorizationCodeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    authorization_url: OAuth2Endpoint = ""
+    redirect_uri: OAuth2Endpoint | None = None
+    use_pkce: bool = True
+    extra_authorization_params: dict[str, str] = Field(default_factory=dict)
+
+
+class OAuth2DeviceCodeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_authorization_url: OAuth2Endpoint = ""
+
+
+OAuth2FlowConfig = OAuth2AuthorizationCodeConfig | OAuth2DeviceCodeConfig
 
 
 class OAuth2Config(BaseModel):
-    """Optional OAuth2 authorization-code login settings for the web client."""
+    """OAuth2 login settings for a web client provider."""
 
-    enabled: bool = False
+    model_config = ConfigDict(extra="forbid")
+
     provider_name: str = Field(default="OAuth2", min_length=1, max_length=32)
-    display_type: Literal["qrcode", "link"] = "qrcode"
     client_id: str = ""
     client_secret: str = Field(default="", repr=False)
-    authorization_url: str = ""
-    token_url: str = ""
-    userinfo_url: str = ""
-    redirect_uri: str | None = None
+    token_url: OAuth2Endpoint = ""
+    userinfo_url: OAuth2Endpoint = ""
     scopes: list[str] = Field(default_factory=lambda: ["openid", "profile"])
     user_id_claim: str = Field(default=".sub", min_length=1)
     username_claim: str = Field(default=".name", min_length=1)
+    userinfo_filter: str | None = Field(default=None, min_length=1)
     auto_create_users: bool = False
-    use_pkce: bool = True
-    token_auth_method: Literal["client_secret_post", "client_secret_basic"] = (
+    token_auth_method: Literal["client_secret_post", "client_secret_basic", "none"] = (
         "client_secret_post"
     )
-    extra_authorization_params: dict[str, str] = Field(default_factory=dict)
-    userinfo_filter: str | None = Field(default=None, min_length=1)
+    authorization_code: OAuth2AuthorizationCodeConfig | None = None
+    device_code: OAuth2DeviceCodeConfig | None = None
+    display_type: OAuth2DisplayType = Field(
+        default_factory=lambda fields: "qrcode" if fields["device_code"] is not None else "link",
+    )
 
     @field_validator("user_id_claim", "username_claim", "userinfo_filter")
     @classmethod
@@ -343,37 +374,38 @@ class OAuth2Config(BaseModel):
             raise ValueError("OAuth2 provider_name cannot be empty")
         return value
 
-    @field_validator(
-        "authorization_url",
-        "token_url",
-        "userinfo_url",
-        "redirect_uri",
-    )
-    @classmethod
-    def validate_http_url(cls, value: str | None) -> str | None:
-        if not value:
-            return value
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("OAuth2 endpoints must be absolute HTTP(S) URLs")
-        return value
-
     @model_validator(mode="after")
-    def validate_enabled_settings(self) -> "OAuth2Config":
-        if self.enabled:
-            required = {
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
-                "authorization_url": self.authorization_url,
-                "token_url": self.token_url,
-                "userinfo_url": self.userinfo_url,
-            }
-            missing = [name for name, value in required.items() if not value]
-            if missing:
-                raise ValueError(
-                    f"enabled OAuth2 login requires: {', '.join(missing)}"
-                )
+    def validate_settings(self) -> "OAuth2Config":
+        if (self.authorization_code is None) == (self.device_code is None):
+            raise ValueError("Configure exactly one OAuth2 subtable: authorization_code or device_code")
+        if self.authorization_code is not None and self.token_auth_method == "none":
+            raise ValueError("OAuth2 authorization_code requires client authentication")
+        self._validate_provider()
         return self
+
+    @property
+    def flow(self) -> OAuth2FlowConfig:
+        if self.authorization_code is not None:
+            return self.authorization_code
+        assert self.device_code is not None
+        return self.device_code
+
+    def _validate_provider(self) -> None:
+        required = {"client_id": self.client_id, "token_url": self.token_url, "userinfo_url": self.userinfo_url}
+        if self.token_auth_method != "none":
+            required["client_secret"] = self.client_secret
+        flow = self.flow
+        if isinstance(flow, OAuth2AuthorizationCodeConfig):
+            required["authorization_code.authorization_url"] = flow.authorization_url
+        else:
+            required["device_code.device_authorization_url"] = flow.device_authorization_url
+        missing = [name for name, value in required.items() if not value.strip()]
+        if missing:
+            raise ValueError(f"OAuth2 login requires: {', '.join(missing)}")
+        if isinstance(flow, OAuth2DeviceCodeConfig):
+            for name in ("device_code.device_authorization_url", "token_url", "userinfo_url"):
+                if urlsplit(required[name]).scheme != "https":
+                    raise ValueError(f"OAuth2 device_code requires HTTPS for {name}")
 
 
 class InjectPromptConfig(BaseModel):

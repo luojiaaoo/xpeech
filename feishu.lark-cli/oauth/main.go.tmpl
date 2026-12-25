@@ -79,7 +79,7 @@ func run(args []string) int {
             return 1
         }
         fmt.Println(result.AuthorizationURL)
-        if result.UserCode != "" { fmt.Fprintf(os.Stderr, "如未自动带入验证码，请输入：%s\n", result.UserCode) }
+        if result.UserCode != "" { fmt.Fprintf(os.Stderr, "请在授权页面输入用户码：%s\n", result.UserCode) }
         fmt.Fprintf(os.Stderr, "请打开以上飞书设备授权链接。授权完成后即可继续执行原命令。scope: %s\n", strings.Join(result.Scopes, " "))
         return 0
     case "status":

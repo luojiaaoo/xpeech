@@ -127,7 +127,12 @@ async def test_context_commands_continue_with_trailing_prompt(
         (
             200,
             {"status": "pending", "authorization_url": "https://feishu.cn/device", "user_code": "ABCD"},
-            "[打开飞书授权页面](https://feishu.cn/device) 如有提示，请输入验证码 ABCD。",
+            "[打开飞书授权页面](https://feishu.cn/device) 请在授权页面输入用户码 ABCD。",
+        ),
+        (
+            200,
+            {"status": "pending", "authorization_url": "https://feishu.cn/device?code=ABCD"},
+            "[打开飞书授权页面](https://feishu.cn/device?code=ABCD)",
         ),
         (200, {"status": "authorized"}, "已授权全部预设飞书权限。"),
         (503, {}, "暂时无法发起飞书授权，请稍后重试。"),
