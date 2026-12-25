@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -6,9 +8,9 @@ from importlib import import_module
 from pathlib import Path
 from threading import Event
 from unittest.mock import AsyncMock, MagicMock
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
-import httpx
+import httpx2
 import pytest
 from fakeredis.aioredis import FakeRedis
 from fastapi.testclient import TestClient
@@ -29,13 +31,9 @@ prompt_routes = import_module("xpeech.subapp.channel.web_client.routes.inject_pr
 resolve_injected_prompt = prompt_routes.resolve_injected_prompt
 
 
-class FakeOAuthResponse:
-    def __init__(self, payload: dict[str, object], status_code: int = 200):
-        self._payload = payload
-        self.status_code = status_code
-
-    def json(self):
-        return self._payload
+def form_data(request: httpx2.Request) -> dict[str, str]:
+    assert request.headers["content-type"].partition(";")[0] == "application/x-www-form-urlencoded"
+    return dict(parse_qsl(request.content.decode(), strict_parsing=True))
 
 
 def provider_settings(flow="authorization_code"):
@@ -130,17 +128,14 @@ def test_oauth2_validates_device_endpoints():
 
 
 @pytest.fixture
-def device_login_client(tmp_path, monkeypatch):
+def device_login_client(tmp_path, monkeypatch, oauth_provider):
     user = User(id=42, user_id="device-user", username="Device User", password_hash="unused")
     dao = MagicMock(
         initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock(return_value=user),
         create_session=AsyncMock(),
     )
-    upstream = AsyncMock()
-    upstream.__aenter__.return_value = upstream
     clock = MagicMock(return_value=0)
     monkeypatch.setattr(device_code, "monotonic", clock)
-    monkeypatch.setattr(httpx, "AsyncClient", MagicMock(return_value=upstream))
     monkeypatch.setattr(web_client_app, "WebClientDAO", lambda engine: dao)
     web_settings = WebClientSettingsConfig(
         session_history_path=tmp_path / "history",
@@ -157,24 +152,24 @@ def device_login_client(tmp_path, monkeypatch):
     monkeypatch.setattr(web_client_app.uvicorn, "run", serve)
     web_client_app.run(backend_url="http://backend.test")
     with TestClient(serve.call_args.args[0]) as client:
-        yield client, upstream, dao, clock
+        yield client, oauth_provider, dao, clock
 
 
 def test_device_authorization_polls_at_provider_interval_and_logs_in_without_callback(device_login_client):
     client, upstream, dao, clock = device_login_client
     verification_uri = "https://oauth.test/verify"
-    upstream.post.side_effect = [
-        FakeOAuthResponse({
+    upstream.side_effect = [
+        httpx2.Response(200, json={
             "device_code": "provider-device-secret", "user_code": "AAAA-BBBB",
             "verification_uri": verification_uri, "verification_uri_complete": f"{verification_uri}?code=AAAA-BBBB",
             "expires_in": 300,
         }),
-        FakeOAuthResponse({"error": "authorization_pending"}, 400),
-        FakeOAuthResponse({"error": "slow_down"}, 400),
-        httpx.ReadTimeout("provider timed out"),
-        FakeOAuthResponse({"access_token": "provider-access-token"}),
+        httpx2.Response(400, json={"error": "authorization_pending"}),
+        httpx2.Response(400, json={"error": "slow_down"}),
+        httpx2.ReadTimeout("provider timed out"),
+        httpx2.Response(200, json={"access_token": "provider-access-token"}),
+        httpx2.Response(200, json={"sub": "device-user", "name": "Device User"}),
     ]
-    upstream.get.return_value = FakeOAuthResponse({"sub": "device-user", "name": "Device User"})
 
     provider = client.get("/api/config").json()["oauth2"]["device"]
     assert provider["device_authorization"] is True
@@ -194,12 +189,12 @@ def test_device_authorization_polls_at_provider_interval_and_logs_in_without_cal
 
     clock.return_value = 5
     assert client.post("/api/auth/oauth2/poll", json={**poll, "poll_token": "wrong"}).status_code == 404
-    assert upstream.post.await_count == 1
+    assert upstream.await_count == 1
 
     for time, post_count in ((4, 1), (5, 2), (9, 2), (10, 3), (19, 3), (20, 4), (39, 4)):
         clock.return_value = time
         assert client.post("/api/auth/oauth2/poll", json=poll).json() == {"status": "pending"}
-        assert upstream.post.await_count == post_count
+        assert upstream.await_count == post_count
     dao.create_session.assert_not_awaited()
 
     clock.return_value = 40
@@ -209,32 +204,36 @@ def test_device_authorization_polls_at_provider_interval_and_logs_in_without_cal
     assert "xpeech_session=" in approved.headers["set-cookie"]
     assert client.post("/api/auth/oauth2/poll", json=poll).status_code == 404
     dao.create_session.assert_awaited_once()
-    start_request, *token_requests = upstream.post.await_args_list
-    assert start_request.args == ("https://oauth.test/device",)
-    assert start_request.kwargs["data"] == {"scope": "openid profile"}
-    assert start_request.kwargs["auth"] == ("device%2Bclient", "client%3Asecret")
+    start_request, *token_requests, userinfo = [call.args[0] for call in upstream.await_args_list]
+    assert str(start_request.url) == "https://oauth.test/device"
+    assert form_data(start_request) == {"scope": "openid profile"}
+    basic = base64.b64encode(b"device%2Bclient:client%3Asecret").decode()
+    assert start_request.headers["authorization"] == f"Basic {basic}"
     assert len(token_requests) == 4
     for request in token_requests:
-        assert request.args == ("https://oauth.test/token",)
-        assert request.kwargs["data"] == {
+        assert str(request.url) == "https://oauth.test/token"
+        assert form_data(request) == {
             "grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": "provider-device-secret",
         }
-        assert request.kwargs["auth"] == start_request.kwargs["auth"]
-    upstream.get.assert_awaited_once_with(
-        "https://oauth.test/userinfo",
-        headers={"Accept": "application/json", "Authorization": "Bearer provider-access-token"},
-    )
+        assert request.headers["authorization"] == start_request.headers["authorization"]
+    assert str(userinfo.url) == "https://oauth.test/userinfo"
+    assert userinfo.headers["authorization"] == "Bearer provider-access-token"
 
 
-@pytest.mark.parametrize("error, expected_status", [("access_denied", 400), ("expired_token", 400), ("invalid_grant", 502)])
-def test_device_authorization_stops_after_terminal_error(device_login_client, error, expected_status):
+@pytest.mark.parametrize("payload, expected_status", [
+    ({"error": "access_denied"}, 400),
+    ({"error": "expired_token"}, 400),
+    ({"error": "invalid_grant"}, 502),
+    ({"access_token": "invalid"}, 502),
+])
+def test_device_authorization_stops_after_terminal_error(device_login_client, payload, expected_status):
     client, upstream, dao, clock = device_login_client
-    upstream.post.side_effect = [
-        FakeOAuthResponse({
+    upstream.side_effect = [
+        httpx2.Response(200, json={
             "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
             "expires_in": 120, "interval": 2,
         }),
-        FakeOAuthResponse({"error": error}, 400),
+        httpx2.Response(400, json=payload),
     ]
     login = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"}).json()
     assert login["authorization_url"] == login["verification_uri"]
@@ -244,7 +243,7 @@ def test_device_authorization_stops_after_terminal_error(device_login_client, er
     clock.return_value = 2
     assert client.post("/api/auth/oauth2/poll", json=poll).status_code == expected_status
     assert client.post("/api/auth/oauth2/poll", json=poll).status_code == 404
-    assert upstream.post.await_count == 2
+    assert upstream.await_count == 2
     dao.create_user.assert_not_awaited()
     dao.create_session.assert_not_awaited()
 
@@ -254,18 +253,19 @@ def test_concurrent_device_polls_exchange_the_device_code_once(device_login_clie
     token_requested = Event()
     release_token = Event()
 
-    async def post(url, **_kwargs):
-        if url.endswith("/device"):
-            return FakeOAuthResponse({
+    async def post(request):
+        if request.method == "GET":
+            return httpx2.Response(200, json={"sub": "device-user", "name": "Device User"})
+        if request.url.path == "/device":
+            return httpx2.Response(200, json={
                 "device_code": "secret", "user_code": "AAAA-BBBB", "verification_uri": "https://oauth.test/verify",
                 "expires_in": 120,
             })
         token_requested.set()
         assert await asyncio.to_thread(release_token.wait, 5)
-        return FakeOAuthResponse({"access_token": "token"})
+        return httpx2.Response(200, json={"access_token": "token"})
 
-    upstream.post.side_effect = post
-    upstream.get.return_value = FakeOAuthResponse({"sub": "device-user", "name": "Device User"})
+    upstream.side_effect = post
     login = client.post("/api/auth/oauth2/qr", json={"provider_key": "device"}).json()
     poll = {"login_id": login["login_id"], "poll_token": login["poll_token"]}
     clock.return_value = 5
@@ -278,7 +278,7 @@ def test_concurrent_device_polls_exchange_the_device_code_once(device_login_clie
         finally:
             release_token.set()
         assert pending.result(timeout=5).json()["status"] == "approved"
-    assert upstream.post.await_count == 2
+    assert upstream.await_count == 3
     dao.create_session.assert_awaited_once()
 
 
@@ -303,8 +303,8 @@ def test_oauth2_login_maps_to_an_existing_web_user(
     tmp_path: Path,
     monkeypatch,
     display_type: str,
+    oauth_provider,
 ):
-    oauth_requests: list[tuple[str, str, dict[str, object]]] = []
     userinfo_payload = {
         "code": 0,
         "data": {
@@ -314,26 +314,11 @@ def test_oauth2_login_maps_to_an_existing_web_user(
     }
     oauth_logger = MagicMock()
 
-    class FakeOAuthClient:
-        def __init__(self, **_kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, url: str, **kwargs):
-            oauth_requests.append(("POST", url, kwargs))
-            return FakeOAuthResponse({"access_token": "provider-access-token"})
-
-        async def get(self, url: str, **kwargs):
-            oauth_requests.append(("GET", url, kwargs))
-            return FakeOAuthResponse(userinfo_payload)
-
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "provider-access-token"}),
+        httpx2.Response(200, json=userinfo_payload),
+    ]
     monkeypatch.setattr(web_client_app, "PBKDF2_ITERATIONS", 1)
-    monkeypatch.setattr(httpx, "AsyncClient", FakeOAuthClient)
     monkeypatch.setattr(common, "logger", oauth_logger)
     app = create_app(
         WebConfig(
@@ -481,7 +466,7 @@ def test_oauth2_login_maps_to_an_existing_web_user(
         assert injected.json()["user_prefix"] == f"unused-{entry_state}"
         assert injected.headers["cache-control"] == "no-store"
 
-        assert len(oauth_requests) == 2
+        assert oauth_provider.await_count == 2
 
         assert client.post(
             "/api/auth/oauth2/qr",
@@ -492,23 +477,17 @@ def test_oauth2_login_maps_to_an_existing_web_user(
             json={"provider_key": "xx", "state": "state+token-1234567890"},
         ).status_code == 422
 
-    token_request = oauth_requests[0]
-    assert token_request[0:2] == ("POST", "https://login.example.test/token")
-    assert token_request[2]["data"]["code"] == "oauth-code"
-    assert token_request[2]["data"]["client_id"] == "oauth-client"
-    assert token_request[2]["data"]["client_secret"] == "oauth-secret"
-    assert token_request[2]["data"]["code_verifier"]
-    assert token_request[2]["data"]["redirect_uri"] == expected_redirect_uri
-    assert oauth_requests[1] == (
-        "GET",
-        "https://login.example.test/userinfo",
-        {
-            "headers": {
-                "Accept": "application/json",
-                "Authorization": "Bearer provider-access-token",
-            }
-        },
-    )
+    token_request, userinfo = [call.args[0] for call in oauth_provider.await_args_list]
+    assert (token_request.method, str(token_request.url)) == ("POST", "https://login.example.test/token")
+    data = form_data(token_request)
+    assert data["code"] == "oauth-code"
+    assert data["client_id"] == "oauth-client"
+    assert data["client_secret"] == "oauth-secret"
+    assert data["redirect_uri"] == expected_redirect_uri
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(data["code_verifier"].encode()).digest()).decode().rstrip("=")
+    assert authorization_query["code_challenge"] == [challenge]
+    assert (userinfo.method, str(userinfo.url)) == ("GET", "https://login.example.test/userinfo")
+    assert userinfo.headers["authorization"] == "Bearer provider-access-token"
     oauth_logger.info.assert_called_once()
     log_args = oauth_logger.info.call_args.args
     assert log_args[:2] == (
@@ -518,26 +497,12 @@ def test_oauth2_login_maps_to_an_existing_web_user(
     assert json.loads(log_args[2]) == userinfo_payload
 
 
-def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
-    oauth_requests: list[tuple[str, str, dict[str, object]]] = []
+def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oauth_provider):
 
-    class FakeOAuthClient:
-        def __init__(self, **_kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return None
-
-        async def post(self, url: str, **kwargs):
-            oauth_requests.append(("POST", url, kwargs))
-            return FakeOAuthResponse({"access_token": "second-access-token"})
-
-        async def get(self, url: str, **kwargs):
-            oauth_requests.append(("GET", url, kwargs))
-            return FakeOAuthResponse({"sub": "multi-provider-user", "name": "User"})
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "second-access-token"}),
+        httpx2.Response(200, json={"sub": "multi-provider-user", "name": "User"}),
+    ]
 
     def provider(name: str, client_id: str, base_url: str) -> OAuth2WebConfig:
         return OAuth2WebConfig(
@@ -556,7 +521,6 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
 
     dao = MagicMock(initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock())
     monkeypatch.setattr(web_client_app, "WebClientDAO", lambda engine: dao)
-    monkeypatch.setattr(httpx, "AsyncClient", FakeOAuthClient)
     app = create_app(
         WebConfig(
             backend_url="http://backend.test",
@@ -600,16 +564,16 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch):
         )
         assert callback.status_code == 200
 
-    assert oauth_requests[0][0:2] == (
-        "POST",
-        "https://second.example.test/token",
-    )
-    assert oauth_requests[0][2]["data"]["client_id"] == "second-client"
-    assert oauth_requests[0][2]["data"]["client_secret"] == "second-client-secret"
-    assert oauth_requests[1][0:2] == (
-        "GET",
-        "https://second.example.test/userinfo",
-    )
+    token_request, userinfo = [call.args[0] for call in oauth_provider.await_args_list]
+    assert (token_request.method, str(token_request.url)) == ("POST", "https://second.example.test/token")
+    data = form_data(token_request)
+    assert data["client_id"] == "second-client"
+    assert data["client_secret"] == "second-client-secret"
+    challenge = hashlib.sha256(data["code_verifier"].encode()).digest()
+    assert parse_qs(authorization_url.query)["code_challenge"] == [
+        base64.urlsafe_b64encode(challenge).decode().rstrip("="),
+    ]
+    assert (userinfo.method, str(userinfo.url)) == ("GET", "https://second.example.test/userinfo")
 
 
 @pytest.mark.usefixtures("postgres_database")

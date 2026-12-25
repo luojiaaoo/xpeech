@@ -68,7 +68,7 @@ def create_oauth2_router(
                 provider, flow, channel=channel, poll_token_hash=poll_token_hash,
             )
         else:
-            attempt, login_details = AuthorizationCodeLoginAttempt.start(
+            attempt, login_details = await AuthorizationCodeLoginAttempt.start(
                 provider,
                 flow,
                 channel=channel,

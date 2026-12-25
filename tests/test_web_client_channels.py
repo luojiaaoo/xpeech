@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
@@ -128,14 +129,13 @@ def test_organization_filter_checks_login_and_existing_sessions(organization_cli
 
 @pytest.mark.parametrize("oauth_display_type", ["qrcode", "link"], indirect=True)
 @pytest.mark.parametrize("allowed", [True, False])
-def test_organization_filter_checks_oauth_callback_and_poll(organization_client, monkeypatch, oauth_display_type, allowed):
+def test_organization_filter_checks_oauth_callback_and_poll(organization_client, oauth_provider, oauth_display_type, allowed):
     client, dao, lookup = organization_client
     lookup.return_value = "公司/客服/支持" if allowed else None
-    provider = AsyncMock()
-    provider.__aenter__.return_value = provider
-    provider.post.return_value = httpx.Response(200, json={"access_token": "token"})
-    provider.get.return_value = httpx.Response(200, json={"sub": "admin", "name": "Admin"})
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: provider)
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "token"}),
+        httpx2.Response(200, json={"sub": "admin", "name": "Admin"}),
+    ]
     qr = client.post("/api/auth/oauth2/qr", json={"provider_key": "test", "channel": "crm"}).json()
     state = parse_qs(urlsplit(qr["authorization_url"]).query)["state"][0]
     response = client.get("/api/auth/oauth2/callback", params={"state": state, "code": "ok"}, follow_redirects=False)
@@ -318,24 +318,11 @@ def test_custom_channel_is_used_for_http_websocket_jwt_and_isolated_history(chan
 
 @pytest.mark.parametrize("oauth_display_type", ["qrcode", "link"], indirect=True)
 @pytest.mark.parametrize("entry_state", [None, "state-token-1234567890"])
-def test_oauth2_binds_channel_to_attempt_and_preserves_it_after_callback(channel_client, monkeypatch, oauth_display_type, entry_state):
-    class OAuthClient:
-        def __init__(self, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def post(self, *args, **kwargs):
-            return httpx.Response(200, json={"access_token": "provider-token"})
-
-        async def get(self, *args, **kwargs):
-            return httpx.Response(200, json={"sub": "admin", "name": "Admin"})
-
-    monkeypatch.setattr(httpx, "AsyncClient", OAuthClient)
+def test_oauth2_binds_channel_to_attempt_and_preserves_it_after_callback(channel_client, oauth_provider, oauth_display_type, entry_state):
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "provider-token"}),
+        httpx2.Response(200, json={"sub": "admin", "name": "Admin"}),
+    ]
     body = {"provider_key": "test", "channel": "crm"}
     if entry_state is not None:
         body["state"] = entry_state

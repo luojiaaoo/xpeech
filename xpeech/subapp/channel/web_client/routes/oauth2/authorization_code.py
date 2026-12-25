@@ -1,5 +1,3 @@
-import base64
-import hashlib
 import html
 import secrets
 from collections.abc import Awaitable, Callable
@@ -7,7 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Self
 
-import httpx
+import httpx2
+from authlib.integrations.httpx_client import OAuthError
 from fastapi import HTTPException, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from yarl import URL
@@ -20,8 +19,7 @@ from .common import (
     LoadOAuth2User,
     OAuth2LoginAttempt,
     OAuth2LoginError,
-    oauth2_payload,
-    post_oauth2_form,
+    oauth2_client,
 )
 
 OAUTH2_LOGIN_MINUTES = 5
@@ -39,7 +37,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
     error: str | None = None
 
     @classmethod
-    def start(
+    async def start(
         cls,
         oauth2: OAuth2WebConfig,
         flow: OAuth2AuthorizationCodeConfig,
@@ -49,24 +47,23 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
         redirect_uri: str,
         inject_prompt_state: str | None,
     ) -> tuple[Self, dict[str, object]]:
-        state_value = secrets.token_urlsafe(32)
         code_verifier = secrets.token_urlsafe(64) if flow.use_pkce else None
-        params = {
-            **flow.extra_authorization_params,
-            "response_type": "code",
-            "client_id": oauth2.client_id,
-            "redirect_uri": redirect_uri,
-            "state": state_value,
-        }
+        params = dict(flow.extra_authorization_params)
+        for key in ("response_type", "client_id", "redirect_uri", "state", "code_verifier"):
+            params.pop(key, None)
         if oauth2.scopes:
             params["scope"] = " ".join(oauth2.scopes)
-        if code_verifier is not None:
-            challenge = hashlib.sha256(code_verifier.encode()).digest()
-            params["code_challenge"] = base64.urlsafe_b64encode(challenge).rstrip(b"=").decode()
-            params["code_challenge_method"] = "S256"
+        # Authlib appends query parameters. Merge them once so configured values take precedence.
+        endpoint = URL(flow.authorization_url)
+        async with oauth2_client(oauth2) as client:
+            client.redirect_uri = redirect_uri
+            client.code_challenge_method = "S256" if flow.use_pkce else None
+            authorization_url, state = client.create_authorization_url(
+                str(endpoint.with_query(None)), state=secrets.token_urlsafe(32), code_verifier=code_verifier, **params,
+            )
         attempt = cls(
             oauth2=oauth2,
-            state=state_value,
+            state=state,
             poll_token_hash=poll_token_hash,
             redirect_uri=redirect_uri,
             code_verifier=code_verifier,
@@ -75,7 +72,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
             channel=channel,
         )
         login_details = {
-            "authorization_url": str(URL(flow.authorization_url).update_query(params)),
+            "authorization_url": str(endpoint.update_query(URL(authorization_url).query)),
             "expires_in": OAUTH2_LOGIN_MINUTES * 60,
         }
         return attempt, login_details
@@ -98,24 +95,20 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
             self.error = error_description or error or "OAuth2 授权未完成"
             return authorization_result_page(False, self.error)
 
-        token_data = {
-            "grant_type": "authorization_code",
-            "code": code,
-            "redirect_uri": self.redirect_uri,
-        }
-        if self.code_verifier is not None:
-            token_data["code_verifier"] = self.code_verifier
-
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                token_response = await post_oauth2_form(client, oauth2, oauth2.token_url, token_data)
-                if not 200 <= token_response.status_code < 300:
-                    raise ValueError("OAuth2 token endpoint rejected the request")
-                user = await load_oauth2_user(client, oauth2, oauth2_payload(token_response))
+            async with oauth2_client(oauth2) as client:
+                await client.fetch_token(
+                    oauth2.token_url,
+                    grant_type="authorization_code",
+                    code=code,
+                    redirect_uri=self.redirect_uri,
+                    code_verifier=self.code_verifier,
+                )
+                user = await load_oauth2_user(client, oauth2)
         except OAuth2LoginError as error:
             self.error = str(error)
             return authorization_result_page(False, self.error)
-        except (httpx.HTTPError, TypeError, ValueError):
+        except (OAuthError, httpx2.HTTPError, TypeError, ValueError):
             self.error = OAUTH2_REQUEST_ERROR
             return authorization_result_page(False, self.error)
         self.user_id = user.user_id

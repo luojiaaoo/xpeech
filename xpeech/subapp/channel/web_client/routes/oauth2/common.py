@@ -4,12 +4,12 @@ import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime
-from urllib.parse import quote_plus
 
-import httpx
+import httpx2
+from authlib.integrations.httpx_client import AsyncOAuth2Client
 from loguru import logger
 
-from ......config.settings import extract_string_claim, settings
+from ......config.settings import OAuth2DeviceCodeConfig, extract_string_claim, settings
 from ......utils.command_template import CommandTemplateError
 from ...dao import User, WebClientDAO
 from ...models import USER_ID_PATTERN, OAuth2WebConfig
@@ -17,7 +17,7 @@ from ...models import USER_ID_PATTERN, OAuth2WebConfig
 OAUTH2_REQUEST_ERROR = "OAuth2 服务请求失败，请返回登录页重试。"
 
 PasswordHash = Callable[[str], str]
-LoadOAuth2User = Callable[[httpx.AsyncClient, OAuth2WebConfig, dict[str, object]], Awaitable[User]]
+LoadOAuth2User = Callable[[AsyncOAuth2Client, OAuth2WebConfig], Awaitable[User]]
 
 
 @dataclass(kw_only=True)
@@ -32,52 +32,45 @@ class OAuth2LoginError(ValueError):
     """An OAuth2 login error that can be shown on the login page."""
 
 
-async def post_oauth2_form(
-    client: httpx.AsyncClient,
-    oauth2: OAuth2WebConfig,
-    url: str,
-    data: dict[str, str],
-    *,
-    encode_basic_credentials: bool = False,
-) -> httpx.Response:
-    auth = None
-    if oauth2.token_auth_method == "client_secret_basic":
-        auth = (oauth2.client_id, oauth2.client_secret)
-        if encode_basic_credentials:
-            auth = (quote_plus(oauth2.client_id), quote_plus(oauth2.client_secret))
-    else:
-        data["client_id"] = oauth2.client_id
-        if oauth2.token_auth_method == "client_secret_post":
-            data["client_secret"] = oauth2.client_secret
-    return await client.post(url, data=data, headers={"Accept": "application/json"}, auth=auth)
+def check_token_response(response: httpx2.Response) -> httpx2.Response:
+    # RFC 8628 reports pending and slow_down as OAuth errors in HTTP 400 responses.
+    if response.status_code == 400:
+        payload = response.json()
+        if isinstance(payload, dict) and payload.get("error"):
+            return response
+    return response.raise_for_status()
 
 
-def oauth2_payload(response: httpx.Response) -> dict[str, object]:
-    payload = response.json()
-    if not isinstance(payload, dict):
-        raise ValueError("OAuth2 response must be a JSON object")
-    return payload
+def oauth2_client(oauth2: OAuth2WebConfig) -> AsyncOAuth2Client:
+    client = AsyncOAuth2Client(
+        client_id=oauth2.client_id,
+        client_secret=oauth2.client_secret,
+        token_endpoint_auth_method=oauth2.token_auth_method,
+        encode_client_credentials=isinstance(oauth2.flow, OAuth2DeviceCodeConfig),
+        headers={"Accept": "application/json"},
+        timeout=15,
+        leeway=0,
+    )
+    client.register_compliance_hook("access_token_response", check_token_response)
+    return client
 
 
 async def load_oauth2_user(
-    client: httpx.AsyncClient,
+    client: AsyncOAuth2Client,
     oauth2: OAuth2WebConfig,
-    token_payload: dict[str, object],
     *,
     dao: WebClientDAO,
     password_hash: PasswordHash,
     fallback_username: str | None,
 ) -> User:
-    access_token = token_payload.get("access_token")
+    access_token = (client.token or {}).get("access_token")
     if not isinstance(access_token, str) or not access_token:
         raise ValueError("OAuth2 token response is missing access_token")
-    userinfo_response = await client.get(
-        oauth2.userinfo_url,
-        headers={"Accept": "application/json", "Authorization": f"Bearer {access_token}"},
-    )
-    if not 200 <= userinfo_response.status_code < 300:
-        raise ValueError("OAuth2 userinfo endpoint rejected the request")
-    userinfo = oauth2_payload(userinfo_response)
+    response = await client.get(oauth2.userinfo_url)
+    response.raise_for_status()
+    userinfo = response.json()
+    if not isinstance(userinfo, dict):
+        raise ValueError("OAuth2 userinfo must be a JSON object")
     logger.info(
         "OAuth2 userinfo received provider={} userinfo={}",
         oauth2.provider_name,

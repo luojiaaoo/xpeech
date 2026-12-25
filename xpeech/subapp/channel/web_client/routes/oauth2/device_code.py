@@ -3,7 +3,8 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Self
 
-import httpx
+import httpx2
+from authlib.integrations.httpx_client import OAuthError
 from fastapi import HTTPException, status
 from pydantic import BaseModel, Field, field_validator
 from yarl import URL
@@ -16,8 +17,7 @@ from .common import (
     LoadOAuth2User,
     OAuth2LoginAttempt,
     OAuth2LoginError,
-    oauth2_payload,
-    post_oauth2_form,
+    oauth2_client,
 )
 
 DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
@@ -53,18 +53,18 @@ class DeviceLoginAttempt(OAuth2LoginAttempt):
     async def start(
         cls, oauth2: OAuth2WebConfig, flow: OAuth2DeviceCodeConfig, *, channel: str, poll_token_hash: str,
     ) -> tuple[Self, dict[str, object]]:
-        device_data = {"scope": " ".join(oauth2.scopes)} if oauth2.scopes else {}
+        data = {"scope": " ".join(oauth2.scopes)} if oauth2.scopes else {}
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
-                upstream = await post_oauth2_form(
-                    client, oauth2, flow.device_authorization_url, device_data,
-                    encode_basic_credentials=True,
+            async with oauth2_client(oauth2) as client:
+                upstream = await client.post(
+                    flow.device_authorization_url,
+                    data=data,
+                    auth=client.client_auth(client.token_endpoint_auth_method),
                 )
-                if not 200 <= upstream.status_code < 300:
-                    raise ValueError("OAuth2 device authorization request was rejected")
+                upstream.raise_for_status()
                 device = DeviceAuthorization.model_validate(upstream.json())
             expires_at = datetime.now(UTC) + timedelta(seconds=device.expires_in)
-        except (httpx.HTTPError, ValueError, OverflowError) as error:
+        except (httpx2.HTTPError, ValueError, OverflowError) as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, OAUTH2_REQUEST_ERROR) from error
 
         interval = max(1, device.interval)
@@ -99,33 +99,29 @@ class DeviceLoginAttempt(OAuth2LoginAttempt):
     async def _exchange_token(self, load_oauth2_user: LoadOAuth2User) -> User | None:
         oauth2 = self.oauth2
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with oauth2_client(oauth2) as client:
                 try:
-                    token_response = await post_oauth2_form(
-                        client, oauth2, oauth2.token_url,
-                        {"grant_type": DEVICE_CODE_GRANT_TYPE, "device_code": self.device_code},
-                        encode_basic_credentials=True,
+                    await client.fetch_token(
+                        oauth2.token_url, grant_type=DEVICE_CODE_GRANT_TYPE, device_code=self.device_code,
                     )
-                except httpx.TimeoutException:
+                except httpx2.TimeoutException:
                     self.interval *= 2
                     return None
-
-                token_payload = oauth2_payload(token_response)
-                match token_payload.get("error"):
-                    case "authorization_pending":
-                        return None
-                    case "slow_down":
-                        self.interval += 5
-                        return None
-                    case "access_denied":
-                        raise OAuth2LoginError("设备授权已被拒绝。")
-                    case "expired_token":
-                        raise OAuth2LoginError(DEVICE_CODE_EXPIRED)
-                    case None if 200 <= token_response.status_code < 300:
-                        return await load_oauth2_user(client, oauth2, token_payload)
-                    case _:
-                        raise ValueError("OAuth2 device token request was rejected")
+                except OAuthError as error:
+                    match error.error:
+                        case "authorization_pending":
+                            return None
+                        case "slow_down":
+                            self.interval += 5
+                            return None
+                        case "access_denied":
+                            raise OAuth2LoginError("设备授权已被拒绝。") from error
+                        case "expired_token":
+                            raise OAuth2LoginError(DEVICE_CODE_EXPIRED) from error
+                        case _:
+                            raise
+                return await load_oauth2_user(client, oauth2)
         except OAuth2LoginError as error:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, str(error)) from error
-        except (httpx.HTTPError, TypeError, ValueError) as error:
+        except (OAuthError, httpx2.HTTPError, TypeError, ValueError) as error:
             raise HTTPException(status.HTTP_502_BAD_GATEWAY, OAUTH2_REQUEST_ERROR) from error

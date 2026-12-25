@@ -16,7 +16,7 @@ from xpeech.subapp.channel.web_client.routes.auth import create_auth_router
 def test_oauth2_state_is_independent_and_unique_for_each_login(entry_state):
     oauth = OAuth2WebConfig(
         flow=OAuth2AuthorizationCodeConfig(
-            authorization_url="https://oauth.test/authorize",
+            authorization_url="https://oauth.test/authorize?client_id=old&state=old&tenant=demo",
             redirect_uri="http://testserver/api/auth/oauth2/callback",
         ),
         provider_name="test", client_id="client", client_secret="secret",
@@ -39,7 +39,10 @@ def test_oauth2_state_is_independent_and_unique_for_each_login(entry_state):
         for _ in range(2):
             response = api.post("/api/auth/oauth2/qr", json=body)
             assert response.status_code == 200
-            state = parse_qs(urlsplit(response.json()["authorization_url"]).query)["state"][0]
+            params = parse_qs(urlsplit(response.json()["authorization_url"]).query)
+            assert params["client_id"] == ["client"]
+            assert params["tenant"] == ["demo"]
+            state, = params["state"]
             assert re.fullmatch(r"[A-Za-z0-9_-]{43}", state)
             if entry_state is not None:
                 assert entry_state not in state

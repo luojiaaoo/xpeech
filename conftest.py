@@ -3,13 +3,25 @@
 import asyncio
 import json
 import os
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
+import httpx2
 import pytest
 from sqlalchemy.engine import make_url
 from sqlmodel import create_engine
+
+
+@pytest.fixture
+def oauth_provider(monkeypatch):
+    from xpeech.subapp.channel.web_client.routes.oauth2 import common
+
+    handler = AsyncMock()
+    transport = httpx2.MockTransport(handler)
+    monkeypatch.setattr(common, "AsyncOAuth2Client", partial(common.AsyncOAuth2Client, transport=transport))
+    return handler
 
 
 @pytest.fixture

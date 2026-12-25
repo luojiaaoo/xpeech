@@ -6,6 +6,7 @@ from contextlib import nullcontext
 from importlib import import_module
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx2
 import pytest
 
 from xpeech.config.settings import (
@@ -193,7 +194,7 @@ def test_global_claim_validation(claim):
 @pytest.mark.parametrize("display_type", ["link", "qrcode"])
 def test_oauth_login_creates_local_account_by_default(
     monkeypatch, tmp_path, local_claim, extra_claim, existing_user, display_type, username_source,
-    fallback_username, lookup_fails, username_result,
+    fallback_username, lookup_fails, username_result, oauth_provider,
 ):
     from types import SimpleNamespace
     from urllib.parse import parse_qs, urlsplit
@@ -215,25 +216,10 @@ def test_oauth_login_creates_local_account_by_default(
         session_metadata_claims={"employee_name": ".name"},
     ))
 
-    class OAuthClient:
-        def __init__(self, **kwargs):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        async def post(self, *args, **kwargs):
-            return SimpleNamespace(status_code=200, json=lambda: {"access_token": "token"})
-
-        async def get(self, *args, **kwargs):
-            return SimpleNamespace(status_code=200, json=lambda: {
-                "sub": "alice", "name": oauth_username, "blank": "  ",
-            })
-
-    monkeypatch.setattr(httpx, "AsyncClient", OAuthClient)
+    oauth_provider.side_effect = [
+        httpx2.Response(200, json={"access_token": "token"}),
+        httpx2.Response(200, json={"sub": "alice", "name": oauth_username, "blank": "  "}),
+    ]
     local_user = User(
         id=1, user_id="alice", username="Database Alice", password_hash="hash",
         is_admin=True, is_active=existing_user != "disabled",
