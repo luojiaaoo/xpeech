@@ -1141,11 +1141,15 @@ Web 原始事件历史由 `web_client.session_history_path` 配置，默认为
 ### OAuth2 登录
 
 Web 客户端支持多个 OAuth2 服务商。每个服务商选择授权码或设备授权（RFC 8628），登录页按
-`provider_name` 显示登录选项。`display_type = "qrcode"` 显示二维码，
+`provider_name` 显示登录选项。`display_type = "qrcode"` 显示二维码和下方的“打开授权链接”按钮，
 `display_type = "link"` 显示授权按钮。页面显示剩余有效时间，过期后可手动刷新。
+二维码过期时，页面会隐藏授权链接。
 
 授权码登录默认使用链接、PKCE 和独立的随机 `state`，授权链接有效期为 5 分钟。
+扫码后，原页面轮询登录状态。点击二维码下方的“打开授权链接”会在当前页发起新的授权码登录，
+完成后由回调创建会话并跳转到首页。
 设备授权默认显示二维码，按服务商返回的有效期和间隔轮询，无需回调地址。
+点击设备授权链接会在新标签页打开授权页，原页面继续轮询并在授权成功后自动登录。
 优先使用完整授权链接。服务商只提供普通验证地址时，用户需在授权页面输入显示的用户码。
 
 当授权码服务商的 `display_type = "link"` 时，未登录用户可以通过
@@ -1263,6 +1267,8 @@ userinfo_filter = 'select(.data.department == "R&D")'
 `extra_authorization_params` 移入 `authorization_code` 子表。每个服务商只能配置一个授权子表。
 `GET /api/config` 的 `oauth2` 字段按键返回已启用的服务商，`POST /api/auth/oauth2/qr`
 通过 `provider_key` 选择服务商。
+授权码服务商配置为 `qrcode` 时，点击“打开授权链接”会传入 `direct_login: true`。
+扫码请求省略该字段，默认由原页面轮询完成登录。
 
 使用授权码登录时，需要在 OAuth2 服务商后台将 `redirect_uri` 注册为回调地址。服务端会用
 `user_id_claim` 指定的用户信息字段查找本地用户的 `user_id`。默认

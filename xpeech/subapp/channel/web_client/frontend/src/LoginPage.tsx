@@ -82,6 +82,7 @@ export default function LoginPage({
   const [qrExpired, setQrExpired] = useState(false);
   const [qrError, setQrError] = useState<string>();
   const [qrRefreshing, setQrRefreshing] = useState(false);
+  const [directProviderKey, setDirectProviderKey] = useState<string>();
   const refreshQrRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const refreshingRef = useRef(false);
 
@@ -89,7 +90,7 @@ export default function LoginPage({
   const injectPromptState = injectPromptEnabled && stateParam?.trim() ? stateParam : undefined;
   const oauth2Providers = Object.entries(oauth2);
 
-  const autoRedirectProviderKey = oauth2Providers.find(
+  const autoRedirectProviderKey = directProviderKey ?? oauth2Providers.find(
     ([key, provider]) => key === requestedProviderKey && provider.display_type === 'link'
       && !provider.device_authorization,
   )?.[0];
@@ -112,7 +113,7 @@ export default function LoginPage({
     if (!autoRedirectProviderKey) return;
     setQrError(undefined);
     try {
-      const qr = await authApi.createOAuth2Qr(autoRedirectProviderKey, injectPromptState, channel);
+      const qr = await authApi.createOAuth2Qr(autoRedirectProviderKey, injectPromptState, channel, true);
       window.location.replace(qr.authorization_url);
     } catch (error) {
       setQrError(formatErrorMessage(error));
@@ -382,6 +383,17 @@ export default function LoginPage({
                   二维码有效倒计时：
                   <span className="oauth2-qr-countdown-value">{formatQrCountdown(qrRemainingSeconds)}</span>
                 </Typography.Text>
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<ExportOutlined />}
+                  href={provider.device_authorization ? qrLogin.authorization_url : undefined}
+                  target={provider.device_authorization ? '_blank' : undefined}
+                  rel={provider.device_authorization ? 'noopener noreferrer' : undefined}
+                  onClick={provider.device_authorization ? undefined : () => setDirectProviderKey(selectedProviderKey)}
+                >
+                  打开授权链接
+                </Button>
               </>
             )
           ) : isExpired ? (
