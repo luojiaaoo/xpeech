@@ -127,25 +127,35 @@ def test_organization_filter_checks_login_and_existing_sessions(organization_cli
     assert client.get("/api/auth/me").status_code == 200
 
 
-@pytest.mark.parametrize("oauth_display_type", ["qrcode", "link"], indirect=True)
+@pytest.mark.parametrize("oauth_display_type,direct_login", [
+    ("qrcode", False), ("qrcode", True), ("link", False),
+], indirect=["oauth_display_type"])
 @pytest.mark.parametrize("allowed", [True, False])
-def test_organization_filter_checks_oauth_callback_and_poll(organization_client, oauth_provider, oauth_display_type, allowed):
+def test_organization_filter_checks_oauth_callback_and_poll(
+    organization_client, oauth_provider, oauth_display_type, direct_login, allowed,
+):
     client, dao, lookup = organization_client
     lookup.return_value = "公司/客服/支持" if allowed else None
     oauth_provider.side_effect = [
         httpx2.Response(200, json={"access_token": "token"}),
         httpx2.Response(200, json={"sub": "admin", "name": "Admin"}),
     ]
-    qr = client.post("/api/auth/oauth2/qr", json={"provider_key": "test", "channel": "crm"}).json()
+    qr = client.post("/api/auth/oauth2/qr", json={
+        "provider_key": "test", "channel": "crm", "direct_login": direct_login, "state": "state-token-1234567890",
+    }).json()
     state = parse_qs(urlsplit(qr["authorization_url"]).query)["state"][0]
     response = client.get("/api/auth/oauth2/callback", params={"state": state, "code": "ok"}, follow_redirects=False)
-    if not allowed and oauth_display_type == "link":
+    redirect = direct_login or oauth_display_type == "link"
+    if not allowed and redirect:
         assert response.status_code == 400
         assert "所属组织无权访问" in response.text
         assert "set-cookie" not in response.headers
         dao.create_session.assert_not_awaited()
-    elif oauth_display_type == "link":
+    elif redirect:
         assert response.status_code == 303
+        assert parse_qs(urlsplit(response.headers["location"]).query) == {
+            "channel": ["crm"], "state": ["state-token-1234567890"],
+        }
         assert client.get("/api/auth/me").status_code == 200
     else:
         assert response.status_code == 200

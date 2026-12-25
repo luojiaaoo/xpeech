@@ -32,6 +32,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
     state: str
     redirect_uri: str
     code_verifier: str | None
+    direct_login: bool
     inject_prompt_state: str | None = None
     user_id: str | None = None
     error: str | None = None
@@ -46,6 +47,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
         poll_token_hash: str,
         redirect_uri: str,
         inject_prompt_state: str | None,
+        direct_login: bool,
     ) -> tuple[Self, dict[str, object]]:
         code_verifier = secrets.token_urlsafe(64) if flow.use_pkce else None
         params = dict(flow.extra_authorization_params)
@@ -69,6 +71,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
             code_verifier=code_verifier,
             expires_at=datetime.now(UTC) + timedelta(minutes=OAUTH2_LOGIN_MINUTES),
             inject_prompt_state=inject_prompt_state,
+            direct_login=direct_login,
             channel=channel,
         )
         login_details = {
@@ -113,7 +116,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
             return authorization_result_page(False, self.error)
         self.user_id = user.user_id
 
-        if oauth2.display_type == "link":
+        if self.direct_login:
             target_url = URL("/")
             if self.channel != "web_client":
                 target_url = target_url.update_query(channel=self.channel)

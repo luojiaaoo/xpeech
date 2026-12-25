@@ -200,6 +200,7 @@ test('login and OAuth2 send the selected channel while embedded config omits log
     api.authApi.createOAuth2Qr('test', undefined, 'crm'),
     api.authApi.createOAuth2Qr('test', undefined, 'crm'),
     api.authApi.createOAuth2Qr('test', undefined, 'erp'),
+    api.authApi.createOAuth2Qr('test', undefined, 'crm', true),
   ]);
   assert.equal(calls[0].url, '/api/config?channel=crm');
   assert.equal(calls[0].init.credentials, 'same-origin');
@@ -207,9 +208,10 @@ test('login and OAuth2 send the selected channel while embedded config omits log
   assert.equal(calls[1].init.credentials, 'omit');
   assert.equal(JSON.parse(String(calls[2].init.body)).channel, 'crm');
   const oauthCalls = calls.filter(call => call.url === '/api/auth/oauth2/qr');
-  assert.equal(oauthCalls.length, 2);
+  assert.equal(oauthCalls.length, 3);
   assert.deepEqual(oauthCalls.map(call => JSON.parse(String(call.init.body))), [
     { provider_key: 'test', channel: 'crm' },
     { provider_key: 'test', channel: 'erp' },
+    { provider_key: 'test', channel: 'crm', direct_login: true },
   ]);
 });

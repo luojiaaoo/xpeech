@@ -126,8 +126,8 @@ async function createLoginHarness(options: {
     ApiError: FakeApiError,
     authApi: {
       async login() { throw new Error('unused'); },
-      async createOAuth2Qr(providerKey: string, state?: string, channel?: string) {
-        qrCalls.push([providerKey, state, channel]);
+      async createOAuth2Qr(providerKey: string, state?: string, channel?: string, directLogin = false) {
+        qrCalls.push([providerKey, state, channel, directLogin]);
         return options.createQr(providerKey, state, channel);
       },
       async pollOAuth2(loginId: string, pollToken: string) {
@@ -410,6 +410,11 @@ test('QR code scan login shows live countdown, stops polling on expiry, and supp
   assert.equal(harness.qrCalls.length, 1);
   const qrNode = collectNodes(view, node => node.type === 'QRCode')[0];
   assert.equal(qrNode.props.value, 'https://oauth.test/qr-1');
+  const link = findButtons(view).find(button => button.props.type === 'link');
+  assert.equal(link.props.size, 'small');
+  assert.equal(link.props.href, qrNode.props.value);
+  assert.equal(link.props.target, '_blank');
+  assert.equal(link.props.rel, 'noopener noreferrer');
   assert.equal(findByClass(view, 'oauth2-qr-expired-overlay'), undefined);
   // No manual refresh button while QR code is still valid
   assert.equal(findByClass(view, 'oauth2-refresh'), undefined);
@@ -445,6 +450,7 @@ test('QR code scan login shows live countdown, stops polling on expiry, and supp
 
   // Expired UI and manual refresh button are shown
   const expiredOverlay = findByClass(view, 'oauth2-qr-expired-overlay');
+  assert.equal(findButtons(view).some(button => button.props.type === 'link'), false);
   assert.ok(expiredOverlay);
   assert.match(textOf(expiredOverlay), /二维码已过期/);
   const refreshButton = findByClass(view, 'oauth2-refresh');
@@ -766,6 +772,40 @@ test('device link mode auto-generates link without user_code, shows countdown, s
   assert.equal(findByClass(view, 'oauth2-link-button').props.href, 'https://oauth.test/deviceLink-3');
   assert.equal(textOf(findByClass(view, 'oauth2-qr-countdown-value')), '00:04');
 
+  harness.unmount();
+});
+
+test('authorization code QR link starts a direct login in the current tab and stops QR polling', async () => {
+  let sequence = 0;
+  const harness = await createLoginHarness({
+    search: '?state=state-token-1234567890',
+    oauth2: {
+      auth: { provider_name: '统一认证', display_type: 'qrcode', device_authorization: false },
+    },
+    createQr: async () => ({
+      authorization_url: `https://oauth.test/authorize-${++sequence}`,
+      login_id: 'auth-login',
+      poll_token: 'auth-token',
+      expires_in: 60,
+    }),
+    poll: async () => ({ status: 'pending' }),
+  });
+  await harness.render();
+  collectNodes(harness.getTree(), node => node.type === 'Tabs')[0].props.onChange('oauth2:auth');
+  await harness.render();
+  const link = findButtons(visibleTree(harness.getTree())).find(button => button.props.type === 'link');
+  assert.equal(link.props.size, 'small');
+  assert.equal(link.props.target, undefined);
+  assert.deepEqual(harness.redirects, []);
+  link.props.onClick();
+  await harness.render();
+  assert.deepEqual(harness.qrCalls, [
+    ['auth', 'state-token-1234567890', 'web_client', false],
+    ['auth', 'state-token-1234567890', 'web_client', true],
+  ]);
+  assert.deepEqual(harness.redirects, ['https://oauth.test/authorize-2']);
+  assert.equal(harness.intervals.size, 0);
+  assert.equal(harness.timeouts.size, 0);
   harness.unmount();
 });
 

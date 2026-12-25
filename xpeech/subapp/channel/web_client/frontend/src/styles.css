@@ -979,7 +979,7 @@ button.question-pages-option:focus-visible,
   margin-inline-end: 10px;
   color: #8e99b4;
 }
-.login-card .ant-btn {
+.login-card .ant-btn:not(.ant-btn-link) {
   position: relative;
   overflow: hidden;
   height: 48px;
@@ -991,7 +991,7 @@ button.question-pages-option:focus-visible,
   letter-spacing: .12em;
   transition: box-shadow .2s ease, transform .2s ease;
 }
-.login-card .ant-btn::after {
+.login-card .ant-btn:not(.ant-btn-link)::after {
   content: "";
   position: absolute;
   top: 0;
@@ -1002,11 +1002,11 @@ button.question-pages-option:focus-visible,
   transform: skewX(-18deg);
   animation: buttonShine 3.6s 1.6s ease-in-out infinite;
 }
-.login-card .ant-btn:hover {
+.login-card .ant-btn:not(.ant-btn-link):hover {
   box-shadow: 0 15px 34px #385ee05c;
   transform: translateY(-2px);
 }
-.login-card .ant-btn:active { transform: translateY(0); }
+.login-card .ant-btn:not(.ant-btn-link):active { transform: translateY(0); }
 .login-attribution {
   display: block;
   margin-top: 18px;

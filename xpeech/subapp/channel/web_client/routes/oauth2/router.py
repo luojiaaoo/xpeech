@@ -75,6 +75,7 @@ def create_oauth2_router(
                 poll_token_hash=poll_token_hash,
                 redirect_uri=flow.redirect_uri or str(request.url_for("oauth2_callback")),
                 inject_prompt_state=body.state,
+                direct_login=body.direct_login or provider.display_type == "link",
             )
 
         prune_attempts()

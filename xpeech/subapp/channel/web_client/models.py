@@ -70,6 +70,7 @@ class InjectPromptCreateBody(BaseModel):
 
 class OAuth2CreateBody(BaseModel):
     provider_key: OAuth2ProviderKey
+    direct_login: bool = False
     channel: str | None = None
     state: str | None = Field(
         default=None,
