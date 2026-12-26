@@ -236,6 +236,9 @@ uv run -m xpeech feishu
 
 # Lark 令牌管理
 uv run -m xpeech token_manager
+
+# MCP OAuth2 令牌管理（单实例）
+uv run -m xpeech mcp_token_manager
 ```
 
 默认访问地址：
@@ -349,6 +352,7 @@ Compose 会启动以下容器：
 
 - `vllm-tokenizer`：独立 CPU vLLM render 服务，负责全部上下文 token 计数
 - `lark-token-manager`：飞书用户令牌管理服务
+- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 设备授权及令牌，backend 通过 `XPEECH_MCP_TOKEN_MANAGER_URL` 访问
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
 - `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
@@ -665,6 +669,10 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
 - `/feishu-auth`：为当前用户发起飞书设备授权，申请适配 lark-cli `v1.0.101` 的 223 项预设用户权限和 `offline_access`。当前授权已覆盖清单时直接复用。命令后的文字会被忽略。
   授权待确认时，命令回复包含 Markdown 授权链接。需要手动填写时同时显示用户码。
   Web 和飞书私聊均可点击确认。已有授权覆盖全部预设权限时，服务会复用可用的访问令牌，或刷新后重新核对权限。
+- `/mcp-auth`：列出当前用户可见且待授权的 OAuth2 MCP 服务，每个服务提供一个授权链接，必要时附上用户码。
+  飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
+  后端按当前用户、通道和组织应用 MCP 的 `filter`，复用有效的待确认链接。授权完成后再次发送命令即可查看剩余待授权项。
+  本地运行时，在 backend 进程设置 `XPEECH_MCP_TOKEN_MANAGER_URL=http://127.0.0.1:7884`，Compose 已配置内部地址。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
 帮助、状态提示和排队回执使用 `{"type":"raw","content":"原文"}`，授权链接使用 `{"type":"markdown","content":"Markdown 正文"}`。

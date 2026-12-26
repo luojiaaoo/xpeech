@@ -2,6 +2,7 @@ import json
 import os
 import time
 from datetime import UTC, datetime
+from functools import partial
 from unittest.mock import AsyncMock
 
 import httpx
@@ -14,7 +15,7 @@ from sqlmodel import create_engine
 from xpeech.agent.commands import feishu as feishu_auth
 from xpeech.agent.loop import AgentLoop
 from xpeech.agent.server.api import app
-from xpeech.config.settings import settings
+from xpeech.config.settings import ToolConfig, settings
 from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
 from xpeech.subapp.channel.schema import ChatEvent
 from xpeech.subapp.channel.web_client.dao import User
@@ -22,7 +23,7 @@ from xpeech.subapp.channel.web_client.history import JsonlEventHistoryRepository
 from xpeech.subapp.channel.web_client.routes import proxy
 from xpeech.subapp.lark_token_manager import app as token_manager
 from xpeech.utils.jwt_auth import (
-    ChannelToken, VerifyChannelToken, create_token, verify_token,
+    ChannelToken, MCP_TOKEN_MANAGER_AUDIENCE, VerifyChannelToken, VerifyInternalUserToken, create_token, verify_token,
 )
 
 
@@ -45,11 +46,82 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
     response = client.get("/chat_command", headers=headers, params={"user_id": "bob"})
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
-    assert {item["name"] for item in response.json()["commands"]} == {"help", "new", "clear", "feishu-auth"}
+    assert {item["name"] for item in response.json()["commands"]} == {"help", "new", "clear", "feishu-auth", "mcp-auth"}
     assert response.json()["skills"] == [{
         "name": "demo", "description": "Describe demo", "sandbox_filepath": str(workspace / "skills/demo/SKILL.md"),
     }]
     assert client.get("/chat_command").status_code == 401
+
+
+@pytest.mark.parametrize(("channel", "state"), [
+    ("feishu", "mixed"), ("web_client", "mixed"), ("feishu", "authorized"), ("web_client", "empty"),
+])
+def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monkeypatch, channel, state):
+    client, _, _ = chat_command_client
+    server = {
+        "url": "https://mcp.example.test",
+        "oauth2": {
+            "client_id": "app", "token_auth_method": "none", "token_url": "https://auth.example.test/token",
+            "device_code": {"device_authorization_url": "https://auth.example.test/device"},
+        },
+    }
+    servers = {
+        "crm": {**server, "filter": f'channel("{channel}") and org("研发/") and user_id("alice")'},
+        "orders": server,
+        "authorized": server,
+        "failed": server,
+        "hidden": {**server, "filter": 'user_id("bob")'},
+        "public": {"url": "https://public.example.test"},
+    }
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcpServers={} if state == "empty" else servers))
+    monkeypatch.setattr(type(settings.extra_user_info), "resolve_user_organization", AsyncMock(return_value="研发/平台"))
+    monkeypatch.setattr("xpeech.agent.tools.mcp_client.MCPServerRegistration._get_tool_bindings", AsyncMock(return_value=[]))
+    monkeypatch.setenv("XPEECH_MCP_TOKEN_MANAGER_URL", "http://manager:7884/")
+    calls = []
+
+    def respond(request):
+        assert request.url == "http://manager:7884/v1/token/resolve"
+        token = request.headers["authorization"].removeprefix("Bearer ")
+        assert verify_token(VerifyInternalUserToken(token, MCP_TOKEN_MANAGER_AUDIENCE)).user_id == "alice"
+        name = json.loads(request.content)["mcp_name"]
+        calls.append(name)
+        if state == "authorized" or name == "authorized":
+            return httpx.Response(200, json={"access_token": "secret"})
+        if name == "failed":
+            return httpx.Response(502, json={"detail": "secret"})
+        detail = {"type": "authorization_required", "authorization_url": "https://auth.example.test/device"}
+        if name == "crm":
+            detail["authorization_url"] += "?code=(ABCD)"
+        else:
+            detail["user_code"] = "1234"
+        return httpx.Response(428, json={"detail": detail})
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(respond)))
+    token = create_token(ChannelToken(channel, user_id="alice"))
+    response = client.post("/chat", headers={
+        "Authorization": f"Bearer {token}", "x-user-id": "bob", "x-sender-name": "Alice",
+        "x-session-id": "00000000-0000-7000-8000-000000000000",
+    }, data={"content": json.dumps([{"text": "/mcp-auth bob"}])})
+    assert response.status_code == 200
+    user, command = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+    assert command["event"] == "command" and command["turn_id"] == user["turn_id"]
+    backend_openai_client.chat.completions.create.assert_not_awaited()
+    if state == "empty":
+        assert not calls
+        assert json.loads(command["context"]) == {"type": "raw", "content": "当前没有可用的 OAuth2 MCP 服务。"}
+        return
+    assert sorted(calls) == ["authorized", "crm", "failed", "orders"]
+    if state == "authorized":
+        assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权。"}
+        return
+    content = (
+        "[授权 crm](https://auth.example.test/device?code=%28ABCD%29)\n\n"
+        "[授权 orders](https://auth.example.test/device) 请在授权页面输入用户码 1234。\n\n"
+        "failed 暂时无法获取授权链接，请稍后重试。"
+    )
+    assert json.loads(command["context"]) == {"type": "markdown", "content": content}
+    card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(command))
+    assert content in card["card"]["body"]["elements"][0]["content"]
 
 
 @pytest.mark.parametrize("prior_grant", [

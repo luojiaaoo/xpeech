@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from ..server.schema import CommandReply, InboundMessage
 from .context import clear_context, new_session
 from .feishu import authorize_feishu
+from .mcp import authorize_mcp
 
 if TYPE_CHECKING:
     from ..loop import AgentLoop
@@ -39,4 +40,5 @@ CHAT_COMMANDS = {
         accepts_prompt=True, help_description="清空上下文（不进行记忆总结）",
     ),
     "/feishu-auth": ChatCommand("一键申请全部预设飞书权限", authorize_feishu),
+    "/mcp-auth": ChatCommand("查看待授权的 MCP 服务并获取授权链接", authorize_mcp),
 }
