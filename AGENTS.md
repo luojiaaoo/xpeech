@@ -671,7 +671,8 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
   Web 和飞书私聊均可点击确认。已有授权覆盖全部预设权限时，服务会复用可用的访问令牌，或刷新后重新核对权限。
 - `/mcp-auth`：列出当前用户可见且待授权的 OAuth2 MCP 服务，每个服务提供一个授权链接，必要时附上用户码。
   飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
-  后端按当前用户、通道和组织应用 MCP 的 `filter`，复用有效的待确认链接。授权完成后再次发送命令即可查看剩余待授权项。
+  后端按当前用户、通道和组织应用 MCP 的 `filter`。待确认链接按 MCP 服务名和用户 ID 保存在 PostgreSQL 的 `mcp_token_sessions.link` 中。
+  再次发送命令时，剩余有效期超过 60 秒的链接会复用，剩余 60 秒或更少时重新申请。授权完成后再次发送命令即可查看剩余待授权项。
   本地运行时，在 backend 进程设置 `XPEECH_MCP_TOKEN_MANAGER_URL=http://127.0.0.1:7884`，Compose 已配置内部地址。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
@@ -845,6 +846,8 @@ Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看�
 
 查询只读取本地状态，不等待连接或探测远端。普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
 `idle` 时无需等待，已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
+OAuth2 MCP 在连接前向令牌服务查询当前用户的访问令牌。缺少有效授权时，状态为 `authorization_required`，用户发送 `/mcp-auth` 获取授权链接。后台工具发现只查询令牌，设备授权由命令发起。授权完成后重新发送消息，backend 会在连接时自动携带 Bearer 令牌。
+MCP 令牌服务的 `POST /v1/token/resolve` 要求传入 `mcp_name` 和布尔字段 `start_authorization`。后台发现传 `false`，`/mcp-auth` 传 `true`。
 其他状态包括正在连接或发现工具（`connecting`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间。并发会话共享正在进行的连接和工具发现任务。
 
 每个 MCP 可配置 `description` 说明用途。所有服务在握手后按 `instructions`、`serverInfo.description`、配置里的 `description` 的顺序选用第一项非空说明。查询尚未就绪的普通服务时展示配置里的说明，查询延迟加载的服务时展示连接记录中的说明。查询结果即时读取这些信息，后台发现完成时同名覆盖注册查询工具，供后续模型请求使用更新后的描述。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `query_unloaded_mcp_servers`。

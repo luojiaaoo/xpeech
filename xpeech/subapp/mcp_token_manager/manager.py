@@ -12,6 +12,7 @@ from .oauth import OAuthError, Pending, Token, TokenResponse, device_code, refre
 
 REFRESH_AHEAD = 15 * 60
 RETRY_INTERVAL = 60
+MIN_LINK_VALIDITY_SECONDS = 60
 
 
 class TokenManager:
@@ -53,13 +54,15 @@ class TokenManager:
         async with self._lock(key):
             return self._save_token(key, response)
 
-    async def resolve(self, key: Key) -> Token | Pending:
+    async def resolve(self, key: Key, *, start_authorization: bool) -> Token | Pending | None:
         async with self._lock(key):
             row = self.store.load(key)
             now = time.time()
             if row:
                 state, next_action = row
-                if isinstance(state, Pending) and state.expires_at > now:
+                if isinstance(state, Pending) and start_authorization and (
+                    state.expires_at - now > MIN_LINK_VALIDITY_SECONDS
+                ):
                     return state
                 if isinstance(state, Token):
                     if next_action <= now:
@@ -68,6 +71,8 @@ class TokenManager:
                         return state
                     if state:
                         raise OAuthError("temporary_failure")
+            if not start_authorization:
+                return None
             pending = await device_code.start(self.servers[key[0]])
             self._schedule_poll(key, pending)
             return pending

@@ -1,6 +1,7 @@
 import asyncio
 from functools import partial
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
 
 import httpx
@@ -79,7 +80,9 @@ async def test_save_resolve_and_cleanup(service):
             "/v1/token/save", headers=auth(user), json={**payload, "mcp_name": name, "access_token": f"{name}-{user}"},
         )
         assert saved.json() == {"saved": True, "expires_at": clock.now + 3600}
-        response = await client.post("/v1/token/resolve", headers=auth(user), json={"mcp_name": name})
+        response = await client.post(
+            "/v1/token/resolve", headers=auth(user), json={"mcp_name": name, "start_authorization": False},
+        )
         assert response.json() == {"access_token": f"{name}-{user}", "expires_at": clock.now + 3600, "scope": "read"}
     store = service_manager.store
     with Session(store.engine) as session:
@@ -118,11 +121,21 @@ async def test_device_poll_and_rotation(service, monkeypatch):
         common, "AsyncOAuth2Client", partial(common.AsyncOAuth2Client, transport=httpx2.MockTransport(provider)),
     )
     key = ("crm", "alice")
-    requests = [client.post("/v1/token/resolve", headers=auth(), json={"mcp_name": key[0]}) for _ in range(2)]
+    lookup = {"mcp_name": key[0], "start_authorization": False}
+    response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
+    assert response.status_code == 428
+    assert response.json() == {"detail": {"type": "authorization_required"}}
+    assert not calls
+    assert service_manager.store.load(key) is None
+    start = {"mcp_name": key[0], "start_authorization": True}
+    requests = [client.post("/v1/token/resolve", headers=auth(), json=start) for _ in range(2)]
     for response in await asyncio.gather(*requests):
         assert response.status_code == 428
         assert response.json()["detail"]["user_code"] == "ABCD"
         assert "private" not in response.text
+    response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
+    assert response.status_code == 428
+    assert response.json() == {"detail": {"type": "authorization_required"}}
     assert calls == [{"client_id": ["client"], "scope": ["read"]}]
     clock.now += 5
     await service_manager.process_due(key)
@@ -130,16 +143,50 @@ async def test_device_poll_and_rotation(service, monkeypatch):
     clock.now += 10
     await service_manager.process_due(key)
     assert calls[2]["device_code"] == ["private"]
+    response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
+    assert response.json()["access_token"] == "first"
     clock.now += 60
-    await asyncio.gather(service_manager.process_due(key), service_manager.resolve(key))
+    await asyncio.gather(service_manager.process_due(key), service_manager.resolve(key, start_authorization=False))
     assert calls[3]["refresh_token"] == ["old"]
     assert len(calls) == 4
     clock.now += 60
     await service_manager.process_due(key)
     assert calls[4]["refresh_token"] == ["new"]
-    token = await service_manager.resolve(key)
+    token = await service_manager.resolve(key, start_authorization=False)
     assert token.access_token == "third"
     assert token.refresh_token == "new"
+
+
+@pytest.mark.asyncio
+async def test_renew_pending_link_when_only_one_minute_remains(service, monkeypatch):
+    client, service_manager, clock = service
+    key = ("crm", "alice")
+    old = oauth.Pending(
+        device_code="old", link={"authorization_url": "https://auth.example.org/old"},
+        expires_at=clock.now + 61, interval=5,
+    )
+    service_manager.store.save(key, old, clock.now + 5)
+    new = oauth.Pending(
+        device_code="new", link={"authorization_url": "https://auth.example.org/new"},
+        expires_at=clock.now + 300, interval=5,
+    )
+    start = AsyncMock(return_value=new)
+    monkeypatch.setattr(oauth.device_code, "start", start)
+    payload = {"mcp_name": "crm", "start_authorization": True}
+    response = await client.post("/v1/token/resolve", headers=auth(), json=payload)
+    assert response.json()["detail"]["authorization_url"] == old.link["authorization_url"]
+    start.assert_not_awaited()
+
+    clock.now += 1
+    response = await client.post("/v1/token/resolve", headers=auth(), json={**payload, "start_authorization": False})
+    assert response.json() == {"detail": {"type": "authorization_required"}}
+    start.assert_not_awaited()
+    requests = [client.post("/v1/token/resolve", headers=auth(), json=payload) for _ in range(2)]
+    for response in await asyncio.gather(*requests):
+        assert response.status_code == 428
+        assert response.json()["detail"]["authorization_url"] == new.link["authorization_url"]
+    start.assert_awaited_once_with(service_manager.servers["crm"])
+    assert service_manager.store.load(key) == (new, clock.now + new.interval)
 
 
 @pytest.mark.asyncio
@@ -153,7 +200,7 @@ async def test_external_save_replaces_pending_device_authorization(service):
     )
     assert response.status_code == 200
     await service_manager.process_due(key)
-    assert (await service_manager.resolve(key)).access_token == "external"
+    assert (await service_manager.resolve(key, start_authorization=False)).access_token == "external"
     clock.now += 30
     await service_manager.process_due(key)
     assert service_manager.store.load(key) is None

@@ -83,7 +83,9 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         assert request.url == "http://manager:7884/v1/token/resolve"
         token = request.headers["authorization"].removeprefix("Bearer ")
         assert verify_token(VerifyInternalUserToken(token, MCP_TOKEN_MANAGER_AUDIENCE)).user_id == "alice"
-        name = json.loads(request.content)["mcp_name"]
+        payload = json.loads(request.content)
+        assert payload["start_authorization"] is True
+        name = payload["mcp_name"]
         calls.append(name)
         if state == "authorized" or name == "authorized":
             return httpx.Response(200, json={"access_token": "secret"})
