@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.api import app
 from xpeech.agent.server.dependencies import settings
-from xpeech.utils.channel_jwt import UserTokenParams, create_token
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 
 
 @pytest.fixture
@@ -33,7 +33,7 @@ def chat_requests(monkeypatch, tmp_path, backend_openai_client):
     )
     monkeypatch.setattr(AgentRunner, "create", create)
     monkeypatch.setattr(settings.llm, "support_json_output", True)
-    token = create_token(UserTokenParams("web_client", user_id="user"))
+    token = create_token(ChannelToken("web_client", user_id="user"))
     headers = {
         "Authorization": f"Bearer {token}",
         "x-session-id": "00000000-0000-7000-8000-000000000000",

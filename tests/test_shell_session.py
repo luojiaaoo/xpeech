@@ -17,8 +17,8 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.config.settings import Settings, ShellConfig, ToolConfig, settings
-from xpeech.utils import internal_jwt
-from xpeech.utils.internal_jwt import ShellUserJWT
+from xpeech.utils import jwt_auth
+from xpeech.utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox import session as session_module
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
@@ -143,7 +143,7 @@ async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, 
     session, spawn, _ = stubbed_sandbox
     loader = SkillsLoader(session.workspace, channel="web_client", user_id="test-user")
     issued_at = datetime.now(UTC).replace(microsecond=0)
-    monkeypatch.setattr(internal_jwt, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    monkeypatch.setattr(jwt_auth, "datetime", SimpleNamespace(now=lambda tz: issued_at))
     tokens = []
 
     async def capture(request):
@@ -154,7 +154,7 @@ async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, 
     for timeout_ms in (1_000, 120_000, 240_000, 120_000):
         await session.execute("true", timeout_ms, skills_loader=loader)
         token = tokens[-1]
-        assert ShellUserJWT.decode(token) == "test-user"
+        assert verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id == "test-user"
         claims = jwt.decode(
             token, settings.jwt.secret_key, algorithms=[settings.jwt.algorithm], audience="xpeech:shell-user",
         )
@@ -414,7 +414,8 @@ async def test_reused_sandbox_gets_a_fresh_user_token_for_each_command(tmp_path,
     assert first_network == second_network
     assert session.config_id == config_id
     assert first_token != second_token
-    assert ShellUserJWT.decode(first_token) == ShellUserJWT.decode(second_token) == "test-user"
+    for token in (first_token, second_token):
+        assert verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id == "test-user"
 
 
 @linux_sandbox

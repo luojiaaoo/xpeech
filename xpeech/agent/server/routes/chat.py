@@ -8,7 +8,7 @@ from fastapi.sse import EventSourceResponse
 from pydantic import Json
 
 from ....utils.answer import InteractionType
-from ....utils.channel_jwt import UserJWTAuth
+from ....utils.jwt_auth import JWTAuth
 from ...execute import execute_chat, execute_chat_stream
 from ...loop import AgentLoop, PendingAnswer
 from ..auth import require_user_jwt
@@ -80,7 +80,7 @@ async def submit_answer(
 
 async def chat_events(
     request: Request,
-    auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
     user_id: Annotated[str, Depends(authenticated_user_id)],
     session_id: Annotated[str, Depends(session_id_header)],
     sender_name: Annotated[str, Depends(sender_name_header)],
@@ -129,7 +129,7 @@ async def chat(
 )
 async def chat_sync(
     request: Request,
-    auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
     user_id: Annotated[str, Depends(authenticated_user_id)],
     session_id: Annotated[str, Depends(session_id_header)],
     sender_name: Annotated[str, Depends(sender_name_header)],

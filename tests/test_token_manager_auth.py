@@ -10,8 +10,9 @@ from sqlmodel import create_engine
 
 from xpeech.config.settings import settings
 from xpeech.subapp.lark_token_manager import app as manager
-from xpeech.utils.channel_jwt import UserTokenParams, create_token
-from xpeech.utils.internal_jwt import InternalJWT, ShellUserJWT
+from xpeech.utils.jwt_auth import (
+    ChannelToken, InternalToken, InternalUserToken, SHELL_USER_AUDIENCE, create_token,
+)
 
 
 @pytest.mark.parametrize(("path", "extra"), [
@@ -41,7 +42,7 @@ def test_manager_rejects_untrusted_requests(monkeypatch, path, extra):
         settings.jwt.secret_key, algorithm=settings.jwt.algorithm,
     )
     for invalid in (
-        None, "broken", expired, InternalJWT.create(), create_token(UserTokenParams("feishu", user_id="bob")),
+        None, "broken", expired, create_token(InternalToken()), create_token(ChannelToken("feishu", user_id="bob")),
     ):
         assert request(invalid).status_code == 401
     assert not store.mock_calls
@@ -55,7 +56,7 @@ def test_manager_uses_only_signed_subject(tmp_path, monkeypatch):
         monkeypatch.setattr(manager, "store", store)
         client = TestClient(manager.app)
         assert client.get("/health").status_code == 200
-        token = ShellUserJWT.create("alice", lifetime=timedelta(seconds=60))
+        token = create_token(InternalUserToken("alice", SHELL_USER_AUDIENCE, lifetime=timedelta(seconds=60)))
         client.headers.update({"Authorization": f"Bearer {token}", "x-user-id": "bob"})
         assert client.post("/v1/migrate", json={
             "app_id": settings.feishu.app_id, "access_token": "alice-access",

@@ -17,7 +17,7 @@ from xpeech.config.settings import (
 from xpeech.subapp.channel import helper
 from xpeech.subapp.channel.feishu.backend import iter_chat_events
 from xpeech.subapp.channel.schema import ChatEventType, Message, TextData
-from xpeech.utils.channel_jwt import UserJWTAuth
+from xpeech.utils.jwt_auth import VerifyChannelToken, verify_token
 
 TEST_CHANNEL = "test"
 TEST_SECRET_KEY = "test-channel-key-that-is-at-least-32-bytes"
@@ -95,7 +95,7 @@ async def test_backend_requests_bind_user_in_jwt_subject(monkeypatch):
         else:
             assert request.headers["x-session-id"] == SESSION_ID
         token = request.headers["authorization"].removeprefix("Bearer ")
-        auth = UserJWTAuth(token)
+        auth = verify_token(VerifyChannelToken(token))
         assert auth.channel == TEST_CHANNEL
         assert auth.user_id == "alice"
         assert set(auth.claims) == {"exp", "sub"}

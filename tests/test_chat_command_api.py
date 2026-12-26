@@ -21,7 +21,9 @@ from xpeech.subapp.channel.web_client.dao import User
 from xpeech.subapp.channel.web_client.history import JsonlEventHistoryRepository
 from xpeech.subapp.channel.web_client.routes import proxy
 from xpeech.subapp.lark_token_manager import app as token_manager
-from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
+from xpeech.utils.jwt_auth import (
+    ChannelToken, VerifyChannelToken, create_token, verify_token,
+)
 
 
 @pytest.fixture
@@ -30,7 +32,7 @@ def chat_command_client(tmp_path, mock_builtin_skill_dirs, monkeypatch):
     mock_builtin_skill_dirs([])
     workspace = tmp_path / "alice"
     workspace.mkdir()
-    token = create_token(UserTokenParams("web_client", user_id="alice"))
+    token = create_token(ChannelToken("web_client", user_id="alice"))
     return TestClient(app), workspace, {"Authorization": f"Bearer {token}"}
 
 
@@ -238,7 +240,7 @@ def test_file_choices_limit_results_and_handle_new_workspaces(chat_command_clien
     assert second_page["truncated"] is False
     assert not {item["path"] for item in result["entries"]} & {item["path"] for item in second_page["entries"]}
     assert client.get("/files/list", headers=headers, params={"offset": -1}).status_code == 422
-    token = create_token(UserTokenParams("web_client", user_id="new-user"))
+    token = create_token(ChannelToken("web_client", user_id="new-user"))
     assert client.get("/files/list", headers={"Authorization": f"Bearer {token}"}).json() == {
         "entries": [], "truncated": False,
     }
@@ -252,7 +254,7 @@ def test_workspace_routes_reject_workspace_roots_linked_to_another_user(chat_com
     other.mkdir()
     (other / "private.txt").write_text("private")
     (tmp_path / "alias").symlink_to(other, target_is_directory=True)
-    token = create_token(UserTokenParams("web_client", user_id="alias"))
+    token = create_token(ChannelToken("web_client", user_id="alias"))
     headers = {"Authorization": f"Bearer {token}"}
     for endpoint, params in (
         ("/files/list", {}), ("/files/search", {"query": "*"}), ("/files", {"path": "private.txt"}),
@@ -456,8 +458,11 @@ def test_search_stops_walking_after_enough_matches(chat_command_client, monkeypa
 @pytest.mark.parametrize("endpoint", ["chat_command", "files/list", "files/search"])
 @pytest.mark.parametrize("status_code", [200, 403])
 def test_chat_command_proxy_preserves_auth_query_and_errors(tmp_path, monkeypatch, identity, endpoint, status_code):
-    token = create_token(UserTokenParams("web_client", user_id="alice"))
-    user = UserJWTAuth(token) if identity == "jwt" else User(user_id="alice", username="Alice", password_hash="unused")
+    token = create_token(ChannelToken("web_client", user_id="alice"))
+    if identity == "jwt":
+        user = verify_token(VerifyChannelToken(token))
+    else:
+        user = User(user_id="alice", username="Alice", password_hash="unused")
 
     def current_user():
         return user
@@ -471,7 +476,7 @@ def test_chat_command_proxy_preserves_auth_query_and_errors(tmp_path, monkeypatc
         assert request.url.path == f"/{endpoint}"
         assert request.url.params["query"] == "中文"
         forwarded = request.headers["authorization"].removeprefix("Bearer ")
-        assert UserJWTAuth(forwarded).user_id == "alice"
+        assert verify_token(VerifyChannelToken(forwarded)).user_id == "alice"
         if identity == "jwt":
             assert forwarded == token
         return httpx.Response(status_code, json={"result": "choices"})

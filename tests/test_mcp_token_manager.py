@@ -14,7 +14,7 @@ from xpeech.config.settings import ToolConfig, settings
 from xpeech.subapp.mcp_token_manager import app, dao, manager, oauth
 from xpeech.subapp.mcp_token_manager.oauth import common
 from xpeech.utils.database import get_database_engine
-from xpeech.utils.internal_jwt import InternalJWT, MCPTokenManagerJWT
+from xpeech.utils.jwt_auth import InternalToken, InternalUserToken, MCP_TOKEN_MANAGER_AUDIENCE, create_token
 
 
 @pytest_asyncio.fixture
@@ -46,7 +46,7 @@ async def service(monkeypatch):
 
 
 def auth(user="alice"):
-    return {"Authorization": "Bearer " + MCPTokenManagerJWT.create(user)}
+    return {"Authorization": "Bearer " + create_token(InternalUserToken(user, MCP_TOKEN_MANAGER_AUDIENCE))}
 
 
 def test_postgres_restart_removes_only_unconfigured_servers(postgres_database):
@@ -68,7 +68,7 @@ def test_postgres_restart_removes_only_unconfigured_servers(postgres_database):
 async def test_save_resolve_and_cleanup(service):
     client, service_manager, clock = service
     payload = {"mcp_name": "crm", "access_token": "secret-access", "refresh_token": "secret-refresh", "expires_in": 3600}
-    for headers in ({}, {"Authorization": "Bearer " + InternalJWT.create()}):
+    for headers in ({}, {"Authorization": "Bearer " + create_token(InternalToken())}):
         response = await client.post("/v1/token/save", headers=headers, json=payload)
         assert response.status_code == 401
     response = await client.post("/v1/token/save", headers=auth(), json={**payload, "user_id": "bob"})

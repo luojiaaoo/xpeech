@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from xpeech.agent.server.api import app
 from xpeech.agent.server.schema import InboundMessage
 from xpeech.agent.server.session_guard import CHAT_GUARD
-from xpeech.utils.channel_jwt import UserTokenParams, create_token
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 OTHER_SESSION_ID = "018f0000-0000-7000-8000-000000000002"
@@ -15,8 +15,8 @@ OTHER_SESSION_ID = "018f0000-0000-7000-8000-000000000002"
 
 @pytest.mark.asyncio
 async def test_chat_status_tracks_the_lease_and_isolates_users_and_sessions():
-    token = create_token(UserTokenParams("web_client", user_id="status-user"))
-    other_token = create_token(UserTokenParams("web_client", user_id="other-user"))
+    token = create_token(ChannelToken("web_client", user_id="status-user"))
+    other_token = create_token(ChannelToken("web_client", user_id="other-user"))
     headers = {"Authorization": f"Bearer {token}", "x-session-id": SESSION_ID}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         idle = await client.get("/chat/status", headers=headers)
@@ -45,7 +45,7 @@ async def test_chat_status_tracks_the_lease_and_isolates_users_and_sessions():
 
 @pytest.mark.parametrize("session_id", [None, "", "not-a-uuid"])
 def test_chat_status_requires_a_valid_session_id(session_id):
-    token = create_token(UserTokenParams("web_client", user_id="status-user"))
+    token = create_token(ChannelToken("web_client", user_id="status-user"))
     headers = {"Authorization": f"Bearer {token}"}
     if session_id is not None:
         headers["x-session-id"] = session_id

@@ -6,7 +6,7 @@ import jwt
 from fastapi import Header, HTTPException
 
 from ....config.settings import WebExtraChannelConfig, settings
-from ....utils.channel_jwt import UserJWTAuth
+from ....utils.jwt_auth import JWTAuth, VerifyChannelToken, verify_token
 
 
 def web_channel(channel_name: str | None) -> str:
@@ -62,14 +62,14 @@ def session_token(cookie: str | None, authorization: str | None = None) -> str |
 
 def require_embedded_jwt(
     authorization: Annotated[str | None, Header()] = None,
-) -> UserJWTAuth:
+) -> JWTAuth:
     """Verify each business JWT without reading or creating a login session."""
     try:
         token = session_token(None, authorization)
         if not token or len(token) > 16384:
             raise jwt.InvalidTokenError("Missing embedded JWT")
-        auth = UserJWTAuth(token)
-        if not auth.user_id.strip():
+        auth = verify_token(VerifyChannelToken(token))
+        if not auth.user_id or not auth.user_id.strip():
             raise jwt.InvalidTokenError("Empty user identity")
         embedded_channel(auth.channel)
         expires_at = auth.claims["exp"]

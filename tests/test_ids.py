@@ -2,7 +2,6 @@ from uuid import UUID
 
 import pytest
 
-from xpeech.exceptions import PathProtectionError
 from xpeech.utils.ids import generate_session_id, validate_session_id
 
 
@@ -26,7 +25,7 @@ def test_session_id_accepts_canonical_uuidv7():
     ],
 )
 def test_session_id_rejects_non_uuidv7_or_noncanonical_values(session_id):
-    with pytest.raises(PathProtectionError, match="UUIDv7"):
+    with pytest.raises(ValueError, match="UUIDv7"):
         validate_session_id(session_id)
 
 

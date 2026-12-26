@@ -14,13 +14,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import SQLModel
 
 from xpeech.utils.database import get_database_engine
-from xpeech.utils.internal_jwt import ShellUserJWT
+from xpeech.utils.jwt_auth import InternalUserToken, SHELL_USER_AUDIENCE, create_token
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
 
 def manager_client(manager, user_id):
-    token = ShellUserJWT.create(user_id, lifetime=timedelta(seconds=60))
+    token = create_token(InternalUserToken(user_id, SHELL_USER_AUDIENCE, lifetime=timedelta(seconds=60)))
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=manager.app), base_url="http://manager",
         headers={"Authorization": f"Bearer {token}"},

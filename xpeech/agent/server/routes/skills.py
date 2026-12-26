@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
 from ....config.settings import settings
 from ....exceptions import PathProtectionError
-from ....utils.channel_jwt import UserJWTAuth
+from ....utils.jwt_auth import JWTAuth
 from ....utils.file_io import ensure_path
 from ....utils.helper import resolve_path_without_symlinks
 from ...skills.skill import BUILTIN_SKILLS_DIR, SkillInfo, SkillsLoader
@@ -51,7 +51,7 @@ def _import_skill_file(data: bytes, workspace: Path) -> SkillInfo:
 
 @router.get("", response_model=list[SkillInfo])
 async def list_skills(
-    auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
     user_id: Annotated[str, Depends(authenticated_user_id)],
 ) -> list[SkillInfo]:
     """返回内置技能，以及 JWT 用户可用的 SKILL 列表。"""

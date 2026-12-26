@@ -7,7 +7,6 @@ import pytest
 import yaml
 
 from xpeech.agent.history import YamlHistoryRepository
-from xpeech.exceptions import PathProtectionError
 
 SESSION_IDS = [f"018f0000-0000-7000-8000-{index:012x}" for index in range(1, 10)]
 
@@ -337,7 +336,7 @@ class TestYamlHistoryRepository:
         assert loaded == messages
 
         for invalid in ("chat-1", "01234567-89ab-4def-8123-456789abcdef"):
-            with pytest.raises(PathProtectionError, match="UUIDv7"):
+            with pytest.raises(ValueError, match="UUIDv7"):
                 await repository.save("alice", invalid, messages, channel="web")
 
     def test_rejects_invalid_retention_days(self, tmp_path: Path):

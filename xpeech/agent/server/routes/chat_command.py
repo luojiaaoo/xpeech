@@ -5,7 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
-from ....utils.channel_jwt import UserJWTAuth
+from ....utils.jwt_auth import JWTAuth
 from ...commands import CHAT_COMMANDS
 from ..auth import require_user_jwt
 from ..dependencies import authenticated_user_id
@@ -16,7 +16,7 @@ router = APIRouter()
 
 @router.get("/chat_command")
 async def chat_command_choices(
-    auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
     user_id: Annotated[str, Depends(authenticated_user_id)],
 ):
     skills = await list_skills(auth, user_id)

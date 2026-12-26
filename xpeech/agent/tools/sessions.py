@@ -5,7 +5,6 @@ from typing import Self
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from ...exceptions import PathProtectionError
 from ...utils.ids import validate_session_id
 from ..history import YamlHistoryRepository
 
@@ -34,10 +33,7 @@ class ReadSessionArgs(BaseModel):
     @field_validator("session_id")
     @classmethod
     def validate_uuid7_session_id(cls, value: str) -> str:
-        try:
-            return validate_session_id(value)
-        except PathProtectionError as error:
-            raise ValueError(str(error)) from None
+        return validate_session_id(value)
 
 
 def build_session_tools(*, user_id: str, history_path: Path, max_history_days: int = 30):

@@ -14,7 +14,7 @@ from xpeech.subapp.channel.helper import BackendJWTParams
 from xpeech.subapp.channel.web_client.history import JsonlEventHistoryRepository
 from xpeech.subapp.channel.web_client.routes import proxy
 from xpeech.subapp.channel.web_client.session import require_embedded_jwt
-from xpeech.utils.channel_jwt import UserTokenParams, create_token
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 from xpeech.utils.command_template import CommandTemplateError
 
 settings_module = import_module("xpeech.config.settings")
@@ -52,7 +52,7 @@ def test_embedded_sender_name_in_http_and_websocket(tmp_path, monkeypatch, provi
     app.include_router(proxy.create_proxy_router(
         "http://backend.test", current_user, current_user, JsonlEventHistoryRepository(tmp_path), "unused",
     ))
-    token = create_token(UserTokenParams(channel="crm", user_id="alice"))
+    token = create_token(ChannelToken(channel="crm", user_id="alice"))
     headers = {"Authorization": f"Bearer {token}", "x-session-id": SESSION_ID}
     start = {"type": "start", "session_id": SESSION_ID, "token": token, "content": "[]"}
     if provided is not None:

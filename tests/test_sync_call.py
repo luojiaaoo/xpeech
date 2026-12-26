@@ -15,14 +15,14 @@ from xpeech.agent.server.context import get_model_affinity_id, get_session_id
 from xpeech.agent.server.dependencies import settings
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.session_guard import CHAT_GUARD
-from xpeech.utils.channel_jwt import UserTokenParams, create_token
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 
 UUID7_SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 BUSY_UUID7_SESSION_ID = "018f0000-0000-7000-8000-000000000002"
 
 
 def chat_headers(**extra):
-    token = create_token(UserTokenParams("web_client", user_id="user"))
+    token = create_token(ChannelToken("web_client", user_id="user"))
     headers = {
         "Authorization": f"Bearer {token}",
         "x-session-id": "00000000-0000-7000-8000-000000000000",

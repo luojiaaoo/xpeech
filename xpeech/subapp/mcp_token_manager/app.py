@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.settings import settings
 from ...utils.database import get_database_engine
-from ...utils.internal_jwt import MCPTokenManagerJWT
+from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
 from .dao import Key, TokenStore
 from .manager import TokenManager
 from .oauth import OAuthError, Pending, TokenResponse
@@ -53,7 +53,7 @@ async def manager_user(
 ) -> str:
     if credentials is not None:
         try:
-            return MCPTokenManagerJWT.decode(credentials.credentials)
+            return verify_token(VerifyInternalUserToken(credentials.credentials, MCP_TOKEN_MANAGER_AUDIENCE)).user_id
         except jwt.InvalidTokenError:
             pass
     raise HTTPException(401, "Invalid MCP token manager credential", headers={"WWW-Authenticate": "Bearer"})

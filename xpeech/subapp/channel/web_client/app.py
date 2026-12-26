@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.cors import CORSMiddleware
 
 from ....config.settings import OAuth2DeviceCodeConfig
-from ....utils.channel_jwt import UserJWTAuth
+from ....utils.jwt_auth import JWTAuth
 from ....utils.database import get_async_database_engine
 from ....utils.redis_state import redis_pool
 from .dao import User, WebClientDAO
@@ -165,7 +165,7 @@ def create_app(config: WebConfig) -> FastAPI:
     async def current_identity(
         token: Annotated[str | None, Cookie(alias=config.cookie_name)] = None,
         authorization: Annotated[str | None, Header()] = None,
-    ) -> User | UserJWTAuth:
+    ) -> User | JWTAuth:
         if authorization is not None:
             return require_embedded_jwt(authorization)
         if not token:
@@ -177,8 +177,8 @@ def create_app(config: WebConfig) -> FastAPI:
         await authorize_web_channel(user.channel, user.user_id)
         return user
 
-    def current_user(identity: Annotated[User | UserJWTAuth, Depends(current_identity)]) -> User:
-        if isinstance(identity, UserJWTAuth):
+    def current_user(identity: Annotated[User | JWTAuth, Depends(current_identity)]) -> User:
+        if isinstance(identity, JWTAuth):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "嵌入会话不能访问本地账号接口")
         return identity
 
