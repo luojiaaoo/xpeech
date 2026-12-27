@@ -32,7 +32,7 @@ from xpeech.agent.tools.wait_tool import WaitToolArgs, result_dir, wait_for_task
 from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDecision, background, wrap_tool
 from xpeech.config.settings import settings
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
-from xpeech.utils._model_messages import ReminderScope
+from xpeech.utils._model_messages import UserMessageType
 from xpeech.utils.answer import EXECUTION_DESCRIPTION, QuestionForm, build_execution_confirmation
 from xpeech.utils.helper import ensure_async
 
@@ -592,6 +592,8 @@ async def test_chat_inserts_each_queued_message_before_next_model_call(
     else:
         assert previous == {"role": "assistant", "content": "first answer"}
     assert [first["role"], second["role"]] == ["user", "user"]
+    assert first["user_message_type"] == second["user_message_type"] == UserMessageType.GUIDANCE
+    assert "timestamp" in first and "timestamp" in second
     assert [first["content"][1]["text"], second["content"][1]["text"]] == ["follow-up 1", long_text]
     assert "sender_name: Alice" in second["content"][0]["text"]
     assert "note.txt" in second["content"][2]["text"]
@@ -604,7 +606,7 @@ async def test_chat_inserts_each_queued_message_before_next_model_call(
 async def test_queued_messages_preserve_tool_context_and_json_output(turn, monkeypatch, json_output):
     agent, message = turn
     monkeypatch.setattr(loop_module, "build_user_prompt", build_user_prompt)
-    reminder = build_system_reminder("runtime context", scope=ReminderScope.TURN)
+    reminder = build_system_reminder("runtime context", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)
     loop_module.build_context_messages.return_value.dynamic_system_message = reminder
     message.session_metadata = {"open_id": "alice-open-id", "initial_only": "value"}
     message.json_output = json_output
@@ -725,7 +727,7 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
     expected_messages = [
         build_system_reminder(
             ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name=name, observed_count=count),
-            scope=ReminderScope.CONVERSATION,
+            message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER,
         )
         for name, count in expected
     ]
@@ -735,7 +737,7 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
     def reminders(messages):
         return [
             msg for msg in messages
-            if msg.get("context_scope") == "conversation"
+            if msg.get("user_message_type") == UserMessageType.REPEATED_TOOL_CALL_REMINDER
         ]
 
     assert reminders(calls[-1]) == expected_messages
@@ -756,7 +758,7 @@ async def test_repeated_tool_calls_inject_reminders_without_splitting_results(tu
                 completed_tools += 1
             elif msg["role"] == "user":
                 assert not outstanding
-                if msg.get("context_scope") == "conversation":
+                if msg.get("user_message_type") == UserMessageType.REPEATED_TOOL_CALL_REMINDER:
                     assert completed_tools >= 3
 
 
@@ -786,7 +788,7 @@ async def test_anomaly_reminder_is_appended_once_after_compression_and_retained(
     _ = [event async for event in agent.run(message, not_interactive=False)]
     reminder = build_system_reminder(
         ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
-        scope=ReminderScope.CONVERSATION,
+        message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER,
     )
     assert [messages.count(reminder) for messages in calls] == [0, 0, 0, 1, 1]
     assert calls[3] == [
@@ -831,7 +833,7 @@ async def test_inbox_message_resets_repeated_tool_call_count(turn):
     saved = agent.history.save.await_args.args[2]
     reminder = build_system_reminder(
         ModelAnomalyGuard.REPEATED_TOOL_CALL_PROMPT.format(tool_name="lookup", observed_count=3),
-        scope=ReminderScope.CONVERSATION,
+        message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER,
     )
     assert saved.count(reminder) == 1
     assert agent.records.append.await_args.kwargs["messages"].count(reminder) == 1

@@ -8,6 +8,7 @@ from typing import Any
 from loguru import logger
 
 from ..provider.schema import ToolCallRequest
+from ..utils._model_messages import UserMessageType, build_user_message
 from .helper import append_turn_message
 from .tools.postprocess import PostProcessRequest, SendFileRequest, ToolExecutionResult
 
@@ -105,4 +106,5 @@ class ToolMessages:
 
     def finish(self) -> None:
         if self._user_blocks:
-            append_turn_message(self.history, self.turn, {"role": "user", "content": self._user_blocks})
+            message = build_user_message(self._user_blocks, UserMessageType.TOOL_RESULT_BLOCKS)
+            append_turn_message(self.history, self.turn, message)

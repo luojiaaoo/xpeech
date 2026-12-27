@@ -30,8 +30,8 @@ async def test_usage_event_uses_display_counts_without_recounting_full_context(m
     usage = TokenUsage(provider=provider, compression_threshold=147_000)
     messages = [
         {"role": "system", "content": "rules"},
-        {"role": "user", "content": "<system-reminder>identity</system-reminder>", "context_scope": "turn"},
-        {"role": "user", "content": "hello", "timestamp": 1.0},
+        {"role": "user", "content": "<system-reminder>identity</system-reminder>", "user_message_type": "runtime_context_reminder"},
+        {"role": "user", "content": "hello", "user_message_type": "request", "timestamp": 1.0},
         {"role": "assistant", "content": "answer"},
     ]
     event = await usage.build_event(
@@ -39,7 +39,7 @@ async def test_usage_event_uses_display_counts_without_recounting_full_context(m
     )
 
     counter.assert_awaited_once_with([
-        {"role": "user", "content": "hello", "timestamp": 1.0}, {"role": "assistant", "content": "answer"},
+        {"role": "user", "content": "hello", "user_message_type": "request", "timestamp": 1.0}, {"role": "assistant", "content": "answer"},
     ])
     provider.chat_count_tool_tokens.assert_awaited_once_with(messages=messages)
     metrics = json.loads(event["context"])

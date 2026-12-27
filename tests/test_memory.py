@@ -73,8 +73,8 @@ class TestMemoryConsolidator:
 
         result = await consolidator.consolidate([
             {"role": "system", "content": "system"},
-            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>", "context_scope": "turn"},
-            {"role": "user", "content": "<system-reminder>current memory</system-reminder>", "context_scope": "turn"},
+            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>", "user_message_type": "runtime_context_reminder"},
+            {"role": "user", "content": "<system-reminder>current memory</system-reminder>", "user_message_type": "runtime_context_reminder"},
         ])
 
         assert result == ConsolidationResult(status="skipped", message="当前上下文为空，无需记忆")
@@ -117,7 +117,7 @@ class TestMemoryConsolidator:
         )
 
         result = await consolidator.consolidate([
-            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>", "context_scope": "turn"},
+            {"role": "user", "content": "<system-reminder>skill catalog</system-reminder>", "user_message_type": "runtime_context_reminder"},
             {"role": "user", "content": "remember this"},
         ])
 
@@ -125,8 +125,9 @@ class TestMemoryConsolidator:
         assert chat_kwargs is not None
         assert chat_kwargs["parameters"].max_tokens == 20_000
         assert chat_kwargs["messages"][0] == {"role": "system", "content": MEMORY_PROMPT}
-        assert chat_kwargs["messages"][1]["role"] == "user"
+        assert chat_kwargs["messages"][1] == {"role": "user", "content": "## Current Long-term Memory\n(empty)"}
         assert chat_kwargs["messages"][2] == {"role": "user", "content": "remember this"}
+        assert "user_message_type" not in chat_kwargs["messages"][-1]
         assert "skill catalog" not in str(chat_kwargs["messages"])
 
     @pytest.mark.asyncio

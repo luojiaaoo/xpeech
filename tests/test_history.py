@@ -58,8 +58,8 @@ class TestYamlHistoryRepository:
         history = [
             {"role": "system", "content": "hidden"},
             {"role": "user", "content": "hello"},
-            {"role": "user", "content": reminder, "context_scope": "turn"},
-            {"role": "user", "content": reminder, "context_scope": "conversation"},
+            {"role": "user", "content": reminder, "user_message_type": "runtime_context_reminder"},
+            {"role": "user", "content": reminder, "user_message_type": "repeated_tool_call_reminder"},
         ]
         await repository.save(
             "session",

@@ -1,8 +1,9 @@
 from pathlib import Path
 from textwrap import dedent
+from typing import Literal
 
 from ...agent.server.schema import InboundMessage, InputText
-from ...utils._model_messages import CONTEXT_SCOPE, ReminderScope
+from ...utils._model_messages import UserMessageType, build_user_message
 
 
 def wrap_prompt_section(tag: str, content: str) -> str:
@@ -10,13 +11,9 @@ def wrap_prompt_section(tag: str, content: str) -> str:
     return f"<{tag}>\n{content}\n</{tag}>" if content else ""
 
 
-def build_system_reminder(content: str, *, scope: ReminderScope) -> dict[str, str]:
-    """生成带保留范围的运行时提醒。"""
-    return {
-        "role": "user",
-        "content": wrap_prompt_section("system-reminder", content),
-        CONTEXT_SCOPE: scope.value,
-    }
+def build_system_reminder(content: str, *, message_type: UserMessageType) -> dict[str, str]:
+    """生成带具体用途的系统提醒。"""
+    return build_user_message(wrap_prompt_section("system-reminder", content), message_type)
 
 
 def build_inbound_message_metadata(*metas: dict[str, str], sort: bool = False) -> str:
@@ -46,7 +43,14 @@ def build_inbound_message_metadata(*metas: dict[str, str], sort: bool = False) -
     return body
 
 
-async def build_user_prompt(message: InboundMessage, workspace: Path):
+async def build_user_prompt(
+    message: InboundMessage,
+    workspace: Path,
+    *,
+    message_type: Literal[UserMessageType.REQUEST, UserMessageType.GUIDANCE],
+):
+    if message_type is not UserMessageType.REQUEST and message_type is not UserMessageType.GUIDANCE:
+        raise ValueError("message_type 必须是 UserMessageType.REQUEST 或 UserMessageType.GUIDANCE")
 
     # 时间和元数据
     parts = [
@@ -89,8 +93,6 @@ async def build_user_prompt(message: InboundMessage, workspace: Path):
                 + file_paths,
             }
         )
-    return {
-        "role": "user",
-        "timestamp": message.timestamp.timestamp(),
-        "content": parts,
-    }
+    prompt = build_user_message(parts, message_type)
+    prompt["timestamp"] = message.timestamp.timestamp()
+    return prompt

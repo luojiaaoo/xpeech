@@ -12,7 +12,7 @@ from loguru import logger
 from ..config.settings import settings
 from ..provider.openai_provider import OpenAIProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils._model_messages import ReminderScope, remove_all_system_messages
+from ..utils._model_messages import UserMessageType, remove_all_system_messages
 from ..utils.database import get_async_database_engine
 from .commands import CHAT_COMMANDS
 from .compression import AUTOCOMPACT_BUFFER_TOKENS, ConversationCompressor
@@ -174,11 +174,11 @@ class AgentLoop:
         dynamic_system_message = context_messages.dynamic_system_message
         if dynamic_system_message is not None:
             messages_yaml.append(dynamic_system_message)
-        # 时间戳标记真实用户请求，压缩时按完整回合切分。
+        # 本轮首条用户消息作为压缩边界，后续 inbox 消息归入同一回合。
         turn_messages: list[dict[str, Any]] = []
         append_turn_message(
             messages_yaml, turn_messages,
-            await build_user_prompt(message=message, workspace=self.workspace),
+            await build_user_prompt(message=message, workspace=self.workspace, message_type=UserMessageType.REQUEST),
         )
 
         try:
@@ -230,7 +230,7 @@ class AgentLoop:
                         build_system_reminder(
                             f"The previous model call failed with this error: {exc}. "
                             "Please retry the request and adjust your approach if needed.",
-                            scope=ReminderScope.CONVERSATION,
+                            message_type=UserMessageType.MODEL_CALL_ERROR_REMINDER,
                         ),
                     )
                     raise HTTPException(
@@ -282,7 +282,9 @@ class AgentLoop:
                     for incoming in pending:
                         append_turn_message(
                             messages_yaml, turn_messages,
-                            await build_user_prompt(message=incoming, workspace=self.workspace),
+                            await build_user_prompt(
+                                message=incoming, workspace=self.workspace, message_type=UserMessageType.GUIDANCE,
+                            ),
                         )
                     if dynamic_system_message is not None:
                         messages_yaml.remove(dynamic_system_message)
@@ -312,7 +314,9 @@ class AgentLoop:
                     for incoming in inbox.drain():
                         append_turn_message(
                             messages_yaml, turn_messages,
-                            await build_user_prompt(message=incoming, workspace=self.workspace),
+                            await build_user_prompt(
+                                message=incoming, workspace=self.workspace, message_type=UserMessageType.GUIDANCE,
+                            ),
                         )
                 await self.history.save(
                     message.user_id,

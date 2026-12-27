@@ -7,11 +7,11 @@ from loguru import logger
 from ..provider.schema import LLMParameters, LLMResponse
 from ..utils._model_messages import (
     get_system_messages,
+    get_turn_start_timestamp,
     remove_all_system_messages,
     split_fixed_system_message_prefix,
 )
 from ..utils.helper import token_counter
-from .helper import is_timestamped_user_message
 from .prompt.consolidation import SUMMARY_PROMPT, SUMMARY_TOKENS
 
 Message = dict[str, Any]
@@ -78,9 +78,9 @@ class ConversationCompressor:
         last_timestamp = None
         split_index = 0
         for index in range(len(messages) - 1, -1, -1):
-            if not is_timestamped_user_message(messages[index]):
+            timestamp = get_turn_start_timestamp(messages[index])
+            if timestamp is None:
                 continue
-            timestamp = messages[index]["timestamp"]
             if last_timestamp is None:
                 last_timestamp = timestamp
             if last_timestamp - timestamp > timedelta(days=days).total_seconds():
@@ -92,10 +92,13 @@ class ConversationCompressor:
     def _turn_start_indexes(messages: list[Message]) -> list[int]:
         """返回可安全作为保留后缀起点的索引。
 
-        一个原始用户消息及其后直到下一个原始用户消息前的所有内容视为一个
-        完整回合。只从这种边界截断，避免留下没有对应 tool call 的 tool 消息。
+        从首条用户输入到下一轮开始前的所有内容构成一个完整回合，
+        包括工具调用、工具结果和 inbox 补充消息。
         """
-        return [index for index, message in enumerate(messages) if is_timestamped_user_message(message)]
+        return [
+            index for index, message in enumerate(messages)
+            if get_turn_start_timestamp(message) is not None
+        ]
 
     async def compress(self, messages: list[Message]) -> list[Message]:
         """按预算压缩历史，优先保留最近的完整回合。"""

@@ -14,6 +14,7 @@ from xpeech.agent.tools.helper import as_tool
 from xpeech.agent.tools.sessions import ListSessionsArgs, ReadSessionArgs, build_session_tools
 from xpeech.exceptions import PathProtectionError
 from xpeech.provider.schema import ToolCallRequest
+from xpeech.utils._model_messages import UserMessageType
 
 SESSION_IDS = [f"018f0000-0000-7000-8000-{index:012x}" for index in range(1, 10)]
 
@@ -312,7 +313,7 @@ async def test_current_session_metadata_cannot_be_overridden_by_channel_metadata
         json_output=json_output,
     )
 
-    prompt = await build_user_prompt(message, tmp_path)
+    prompt = await build_user_prompt(message, tmp_path, message_type=UserMessageType.REQUEST)
 
     metadata = prompt["content"][0]["text"]
     assert "user_id: alice\n" in metadata
@@ -324,4 +325,16 @@ async def test_current_session_metadata_cannot_be_overridden_by_channel_metadata
     assert parts[1]["text"] == "continue our previous discussion"
     assert "example.csv" in parts[2]["text"]
     assert len(parts) == 3
-    assert prompt == await build_user_prompt(message.model_copy(update={"json_output": not json_output}), tmp_path)
+    assert prompt == await build_user_prompt(
+        message.model_copy(update={"json_output": not json_output}), tmp_path, message_type=UserMessageType.REQUEST,
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_user_prompt_rejects_non_input_types(tmp_path):
+    message = InboundMessage(
+        user_id="alice", session_id="current-chat", sender_name="Alice", channel="feishu",
+        session_metadata={}, content=[InputText(text="hello")], files=[],
+    )
+    with pytest.raises(ValueError, match="REQUEST.*GUIDANCE"):
+        await build_user_prompt(message, tmp_path, message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)

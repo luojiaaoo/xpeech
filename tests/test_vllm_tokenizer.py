@@ -38,14 +38,14 @@ async def test_vllm_tokenize_uses_configured_service(monkeypatch):
     monkeypatch.setattr(settings.llm.tokenizer, "timeout", 42.0)
 
     messages = [
-        {"role": "user", "content": "Hello", "timestamp": 123.0},
-        {"role": "user", "content": "<system-reminder>context</system-reminder>", "context_scope": "turn"},
+        {"role": "user", "content": "Hello", "timestamp": 123.0, "user_message_type": "guidance"},
+        {"role": "user", "content": "<system-reminder>context</system-reminder>", "user_message_type": "runtime_context_reminder"},
     ]
     count = await helper.token_counter(messages)
 
     assert count == 7
     assert messages[0]["timestamp"] == 123.0
-    assert messages[1]["context_scope"] == "turn"
+    assert messages[1]["user_message_type"] == "runtime_context_reminder"
     assert requests == [
         {"base_url": "http://tokenizer.test:8000", "timeout": 42.0},
         {"path": "/tokenize", "json": {

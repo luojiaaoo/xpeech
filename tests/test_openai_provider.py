@@ -466,8 +466,8 @@ async def test_chat_delegates_stream_defaults_to_stream_client(make_openai_sdk_c
     provider._stream_client = StreamClient()
 
     messages = [
-        {"role": "user", "content": "hello", "timestamp": 123.0},
-        {"role": "user", "content": "<system-reminder>notice</system-reminder>", "context_scope": "conversation"},
+        {"role": "user", "content": "hello", "timestamp": 123.0, "user_message_type": "request"},
+        {"role": "user", "content": "<system-reminder>notice</system-reminder>", "user_message_type": "repeated_tool_call_reminder"},
     ]
     response = await provider.chat(
         messages=messages,
@@ -481,7 +481,7 @@ async def test_chat_delegates_stream_defaults_to_stream_client(make_openai_sdk_c
         {"role": "user", "content": "<system-reminder>notice</system-reminder>"},
     ]
     assert messages[0]["timestamp"] == 123.0
-    assert messages[1]["context_scope"] == "conversation"
+    assert messages[1]["user_message_type"] == "repeated_tool_call_reminder"
     assert "stream" not in captured_kwargs
     assert "stream_options" not in captured_kwargs
     assert captured_kwargs["max_tokens"] == 1024

@@ -7,7 +7,7 @@ from textwrap import dedent
 import anyio
 
 from ...config.settings import settings
-from ...utils._model_messages import ReminderScope
+from ...utils._model_messages import UserMessageType
 from ...utils.file_io import LockedFile
 from ...utils.helper import token_counter
 from ..memory import MemoryStore
@@ -248,7 +248,9 @@ async def build_context_messages(
     dynamic_system_prompt = "\n\n".join(filter(None, (history, memos, execution_mode)))
     dynamic_system_message = None
     if dynamic_system_prompt:
-        dynamic_system_message = build_system_reminder(dynamic_system_prompt, scope=ReminderScope.TURN)
+        dynamic_system_message = build_system_reminder(
+            dynamic_system_prompt, message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER,
+        )
         count = await token_counter([dynamic_system_message])
         token_counts["用户上下文"] = token_counts.get("用户上下文", 0) + count
     return ContextMessages(

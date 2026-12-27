@@ -16,7 +16,7 @@ from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.config.settings import settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, LLMResponse
-from xpeech.utils._model_messages import ReminderScope, get_system_messages, is_dynamic_system_message
+from xpeech.utils._model_messages import UserMessageType, get_system_messages, is_dynamic_system_message
 from xpeech.utils.helper import token_counter
 
 pytestmark = pytest.mark.usefixtures("fake_vllm_tokenizer")
@@ -47,7 +47,8 @@ async def test_context_breakdown_accumulates_blocks_and_preserves_internal_metad
     assert {"用户上下文", "长期记忆", "技能", "对话消息"} <= parts.keys()
     assert not {"身份", "工作区", "工作区指令", "人格设定", "用户信息", "工具说明", "备忘录目录"} & parts.keys()
     request_messages = provider.chat.await_args.kwargs["messages"]
-    assert request_messages[1]["context_scope"] == "turn"
+    assert request_messages[1]["user_message_type"] == UserMessageType.RUNTIME_CONTEXT_REMINDER
+    assert request_messages[2]["user_message_type"] == UserMessageType.REQUEST
     assert "timestamp" in request_messages[2]
     saved = agent.history.save.await_args.args[2]
     assert saved[1:3] == request_messages[1:3]
@@ -112,7 +113,7 @@ async def test_context_sections_and_runtime_reminders_are_counted_separately(tmp
     token_counts = contexts.token_counts
     reminder = contexts.dynamic_system_message
     assert reminder is not None
-    assert (reminder["role"], reminder["context_scope"]) == ("user", "turn")
+    assert (reminder["role"], reminder["user_message_type"]) == ("user", UserMessageType.RUNTIME_CONTEXT_REMINDER)
     assert list(token_counts) == ["系统提示词", "用户上下文", "长期记忆", "技能"]
     workspace_sections = static.split("\n\n<memory_context>", 1)[0].split("\n\n<workspace_instructions>", 1)
     workspace_sections[1] = "<workspace_instructions>" + workspace_sections[1]
@@ -233,7 +234,7 @@ async def test_run_inserts_fresh_reminders_without_rewriting_the_history_prefix(
         assert section in second_request[0]["content"]
     assert "first history excerpt" not in str(second_request)
     reminder = second_request[3]
-    assert reminder["context_scope"] == "turn"
+    assert reminder["user_message_type"] == UserMessageType.RUNTIME_CONTEXT_REMINDER
     assert reminder["content"].startswith("<system-reminder>\n")
     assert [item["role"] for item in second_request] == [
         "system", "user", "assistant", "user", "user",
@@ -258,7 +259,7 @@ async def test_compression_preserves_contexts_without_summarizing_them(mode, mon
 
     summarize = AsyncMock(side_effect=lambda **_: response("x"))
     system = {"role": "system", "content": "s"}
-    reminder = build_system_reminder("memory", scope=ReminderScope.TURN)
+    reminder = build_system_reminder("memory", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)
     context_size = await count_tokens(messages=[system, reminder])
     compressor = ConversationCompressor(
         chat=summarize, max_accept_tokens=context_size + 100, target_tokens=context_size + 7,
@@ -266,10 +267,10 @@ async def test_compression_preserves_contexts_without_summarizing_them(mode, mon
     )
     fallback = mode.endswith("fallback")
     history = [
-        {"role": "user", "timestamp": 1, "content": "o" * 40},
+        {"role": "user", "user_message_type": "request", "timestamp": 1, "content": "o" * 40},
         {"role": "assistant", "content": "a" * 10},
         reminder,
-        {"role": "user", "timestamp": 10 * 86400 if mode == "days" else 2,
+        {"role": "user", "user_message_type": "request", "timestamp": 10 * 86400 if mode == "days" else 2,
          "content": "n" * 40 if fallback else "new"},
         {"role": "assistant", "content": "ok"},
     ]

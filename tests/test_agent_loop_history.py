@@ -15,7 +15,7 @@ from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, LLMResponse, ToolCallChunk, ToolCallRequest
-from xpeech.utils._model_messages import ReminderScope
+from xpeech.utils._model_messages import UserMessageType
 from xpeech.utils.helper import token_counter
 
 pytestmark = pytest.mark.usefixtures("fake_vllm_tokenizer")
@@ -223,7 +223,7 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
         target_tokens=85,
         token_counter=agent_loop._count_context_tokens,
     )
-    messages = [{"role": "user", "timestamp": 1.0, "content": "hello"}]
+    messages = [{"role": "user", "user_message_type": "request", "timestamp": 1.0, "content": "hello"}]
     assert await token_counter(messages) < agent_loop.max_accept_token
     assert await agent_loop.compressor.should_compress(messages)
     assert not await agent_loop.compressor._is_within_target(messages)
@@ -407,7 +407,7 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     assert saved_messages[-1] == build_system_reminder(
         "The previous model call failed with this error: provider unavailable. "
         "Please retry the request and adjust your approach if needed.",
-        scope=ReminderScope.CONVERSATION,
+        message_type=UserMessageType.MODEL_CALL_ERROR_REMINDER,
     )
     assert any(
         part.get("text") == "hello"
