@@ -38,6 +38,7 @@ from ...helper import (
     fetch_file,
     open_chat_stream,
     proxy_get,
+    warmup_mcp,
 )
 from ..backend import chat_status, open_chat_sync, stop_chat, submit_answer
 from ..dao import User
@@ -157,6 +158,10 @@ def create_proxy_router(
             {"session_id": session_id, "channel": channel, "events": events},
             headers={"Cache-Control": "no-store"},
         )
+
+    @router.post("/mcp/warmup", status_code=204)
+    async def proxy_warmup_mcp(backend_auth: RequestBackendAuth):
+        return _proxy_response(await warmup_mcp(backend_auth, backend_url))
 
     @router.get("/chat/status")
     async def proxy_chat_status(session_id: ChatSessionId, backend_auth: RequestBackendAuth):

@@ -1,20 +1,25 @@
 """User-bound chat and interaction answer endpoints."""
 
 from collections.abc import AsyncGenerator, AsyncIterator
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.sse import EventSourceResponse
 from pydantic import Json
 
+from ....config.settings import settings
 from ....utils.answer import InteractionType
 from ....utils.jwt_auth import JWTAuth
 from ...execute import execute_chat, execute_chat_stream
 from ...loop import AgentLoop, PendingAnswer
+from ...skills.skill import SkillsLoader
+from ...tools.registry import get_visible_mcp_registrations
 from ..auth import require_user_jwt
 from ..chat_streams import CHAT_STREAMS
 from ..dependencies import (
     authenticated_user_id,
+    authenticated_workspace,
     content,
     json_output_enabled,
     sender_name_header,
@@ -27,6 +32,24 @@ from ..schema import (
 from ..session_guard import CHAT_GUARD
 
 router = APIRouter()
+
+
+@router.post("/mcp/warmup", status_code=204)
+async def warmup_mcp(
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
+    user_id: Annotated[str, Depends(authenticated_user_id)],
+) -> None:
+    """提前启动当前用户可见的 MCP 连接和工具发现，立即返回。"""
+    if not settings.tool.mcp_servers:
+        return
+    workspace = Path(await authenticated_workspace(user_id))
+    organization = await settings.extra_user_info.resolve_user_organization(user_id)
+    skills_loader = SkillsLoader(
+        workspace, user_id=user_id, channel=auth.channel, user_organization=organization,
+    )
+    registrations = await get_visible_mcp_registrations(settings.tool, workspace, skills_loader)
+    for registration in registrations.values():
+        registration.start_tool_discovery()
 
 
 @router.get("/chat/status")

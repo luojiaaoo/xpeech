@@ -115,7 +115,7 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   await module.evaluate();
   const api = module.namespace as {
     setEmbeddedJWT: Function; streamChat: Function; submitAnswer: Function; downloadFile: Function;
-    authApi: { me: Function }; historyApi: { list: Function; get: Function };
+    authApi: { me: Function }; historyApi: { list: Function; get: Function }; warmupMcp: Function;
   };
   const first = '018f0000-0000-7000-8000-000000000001';
   const next = '018f0000-0000-7000-8000-000000000002';
@@ -149,6 +149,10 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   ]);
   await api.downloadFile('report.txt');
   await api.authApi.me();
+  await api.warmupMcp();
+  assert.equal(calls.at(-1)?.url, '/api/mcp/warmup');
+  assert.equal(calls.at(-1)?.init.method, 'POST');
+  assert.equal((calls.at(-1)?.init.headers as Headers).has('x-session-id'), false);
   for (const call of calls) {
     assert.equal((call.init.headers as Headers).get('authorization'), 'Bearer business.jwt.signature');
     assert.equal((call.init.headers as Headers).get('x-channel-name'), null);

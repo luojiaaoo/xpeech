@@ -839,7 +839,11 @@ Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的�
 已有的 `[tool.mcp_servers.<name>]` 配置仍可读取。两种写法同时出现时，以 `[tool.mcpServers]` 下的配置为准。
 升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
-启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
+使用用户 JWT 调用 `POST /mcp/warmup` 可提前连接当前用户、通道和组织允许访问的 MCP Server，并在后台并发发现工具。无需请求体或 `x-session-id`。启动发现后返回 HTTP 204，连接和工具发现可以继续运行。
+
+Web 客户端在对话界面首次可见、切换会话或重新可见时，通过 `POST /api/mcp/warmup` 发起预热。飞书应用需订阅[用户进入与机器人的会话](https://open.feishu.cn/document/group/chat-member/event/bot_p2p_chat_entered)事件 `im.chat.access_event.bot_p2p_chat_entered_v1`。收到事件后，飞书渠道按操作者的 `open_id` 查询工号并以该用户身份发起预热。
+
+聊天与预热共享连接和工具发现任务。聊天开始时仍会启动发现，已就绪的普通工具可用于首次模型请求，较慢的服务就绪后再将工具加入后续请求。
 
 服务设置 `defer_loading = true` 时，模型通过 `tool_search` 查询工具定义，通过 `tool_call` 统一调用。已知完整注册名和参数时可直接调用，例如 `{"name":"mcp__lightpanda__markdown","arguments":{"url":"https://example.com"}}`。无参数时传 `"arguments":{}`。Lightpanda 的内置技能提供工具选择和用法说明。
 

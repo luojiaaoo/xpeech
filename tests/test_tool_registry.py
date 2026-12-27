@@ -6,9 +6,11 @@ from types import SimpleNamespace
 from typing import Annotated, Any
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from pydantic import AliasChoices, AliasPath, BaseModel, ConfigDict, Field, create_model
 
+from xpeech.agent.server.api import app
 from xpeech.agent.server.context import user_id_var
 from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
@@ -23,6 +25,7 @@ from xpeech.agent.tools.wrappers import ExecutionConfirmationParam, ExecutionDec
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.openai_provider import OpenAIProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 from xpeech.utils.security import dcg as shell_module
 
 
@@ -1087,6 +1090,70 @@ async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
                 assert expected_prompts[name] in schema["function"]["description"]
                 assert "第二条" not in schema["function"]["description"]
     finally:
+        await mcp_client.close_all_mcp_connections()
+
+
+@pytest.mark.asyncio
+async def test_mcp_warmup_reuses_ready_tools_and_pending_discovery(tmp_path, monkeypatch, make_openai_sdk_client):
+    release = asyncio.Event()
+    attempts = []
+
+    class Session:
+        async def list_tools(self):
+            return SimpleNamespace(tools=[{"name": "echo"}])
+
+    async def connect(registration):
+        name = registration.config.server_name
+        attempts.append(name)
+        if name == "slow":
+            await release.wait()
+        registration._session = Session()
+
+    config = ToolConfig.model_validate({"mcp_servers": {
+        "fast": {"url": "https://example.test/mcp", "filter": 'user_id("alice") and org("研发/")'},
+        "slow": {"url": "https://example.test/mcp", "filter": 'channel("web_client")'},
+        "private": {"url": "https://example.test/mcp", "filter": 'channel("feishu")'},
+    }})
+    monkeypatch.setattr(settings, "tool", config)
+    monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
+    monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
+    monkeypatch.setattr(type(settings.extra_user_info), "resolve_user_organization", AsyncMock(return_value="研发/平台"))
+    monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
+    token = create_token(ChannelToken("web_client", user_id="alice"))
+    headers = {"Authorization": f"Bearer {token}", "x-user-id": "bob"}
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.post("/mcp/warmup")).status_code == 401
+            for _ in range(2):
+                response = await asyncio.wait_for(client.post("/mcp/warmup", headers=headers), 2)
+                assert response.status_code == 204
+        registrations = {reg.config.server_name: reg for reg in pooled_mcp_registrations()}
+        assert set(registrations) == {"fast", "slow"}
+        fast = registrations["fast"]._discovery_task
+        slow = registrations["slow"]._discovery_task
+        assert fast is not None and slow is not None and not slow.done()
+        await asyncio.wait_for(fast, 2)
+        provider = OpenAIProvider(
+            client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters(),
+        )
+        completion = Mock()
+        monkeypatch.setattr(provider._stream_client, "create", completion)
+        await registry.register_tools(
+            channel="web_client", user_id="alice", user_organization="研发/平台",
+            provider=provider, workspace=tmp_path / "alice", config=config,
+        )
+        await provider.chat(messages=[])
+        first_tools = {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
+        assert "mcp__fast__echo" in first_tools
+        assert "mcp__slow__echo" not in first_tools
+        release.set()
+        await asyncio.wait_for(slow, 2)
+        await provider.chat(messages=[])
+        second_tools = {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
+        assert {"mcp__fast__echo", "mcp__slow__echo"} <= second_tools
+        assert sorted(attempts) == ["fast", "slow"]
+    finally:
+        release.set()
         await mcp_client.close_all_mcp_connections()
 
 

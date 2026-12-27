@@ -335,6 +335,10 @@ export async function chatSync(text: string, files: File[], options: ChatOptions
   return response.json();
 }
 
+export function warmupMcp(): Promise<void> {
+  return request('/api/mcp/warmup', { method: 'POST' });
+}
+
 export async function stopChat(sessionId: string): Promise<{ stopped: boolean }> {
   return request('/api/chat/stop', {
     method: 'POST',

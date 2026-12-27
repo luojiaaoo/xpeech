@@ -17,6 +17,42 @@ from xpeech.utils.jwt_auth import ChannelToken, VerifyChannelToken, create_token
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 
 
+@pytest.mark.parametrize("identity", ["cookie", "jwt"])
+def test_mcp_warmup_proxy_forwards_user_without_session(tmp_path, monkeypatch, identity):
+    token = create_token(ChannelToken("web_client", user_id="alice"))
+    user = (
+        verify_token(VerifyChannelToken(token)) if identity == "jwt"
+        else User(user_id="alice", username="Alice", password_hash="unused")
+    )
+
+    def current_user():
+        return user
+
+    app = FastAPI()
+    app.include_router(create_proxy_router(
+        "http://backend.test", current_user, current_user,
+        JsonlEventHistoryRepository(tmp_path), "test_cookie",
+    ))
+
+    def respond(request):
+        assert request.method == "POST"
+        assert request.url.path == "/mcp/warmup"
+        assert "x-session-id" not in request.headers
+        forwarded = request.headers["authorization"].removeprefix("Bearer ")
+        assert verify_token(VerifyChannelToken(forwarded)).user_id == "alice"
+        if identity == "jwt":
+            assert forwarded == token
+        return httpx.Response(204)
+
+    client_class = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_class(
+        transport=httpx.MockTransport(respond), **kwargs,
+    ))
+    response = TestClient(app).post("/api/mcp/warmup", headers={"x-user-id": "bob"})
+    assert response.status_code == 204
+    assert response.content == b""
+
+
 @pytest.mark.parametrize("extra_data", [None, {}, {"details": ["补充", 42]}])
 def test_answer_proxy_requires_and_forwards_interaction_id_and_type(tmp_path, monkeypatch, extra_data):
     def current_user():

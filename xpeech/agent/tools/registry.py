@@ -31,6 +31,25 @@ from .web import baidu_search, bing_search, web_fetch
 from .wrappers import ExecutionConfirmationParam, register_tool
 
 
+async def get_visible_mcp_registrations(
+    config: ToolConfig,
+    workspace: Path,
+    skills_loader: SkillsLoader,
+) -> dict[str, MCPServerRegistration]:
+    """预热和聊天使用同一份用户上下文及连接池。"""
+    context = FilterContext(
+        channel=skills_loader.channel,
+        org=skills_loader.user_organization,
+        user_id=skills_loader.user_id,
+    )
+    registrations = {}
+    for name, server in iter_visible_mcp_servers(config, context):
+        registrations[name] = await get_session_mcp_registration_from_config(
+            skills_loader.user_id, name, server, workspace=workspace, skills_loader=skills_loader,
+        )
+    return registrations
+
+
 async def register_tools(
     *,
     user_id: str,
@@ -107,17 +126,7 @@ async def register_tools(
             register(tool)
 
     # 按当前用户、渠道和组织筛选允许接入的 MCP 服务。
-    registrations: dict[str, MCPServerRegistration] = {}
-    filter_context = FilterContext(channel=channel, org=user_organization, user_id=user_id)
-    for server_name, server_config in iter_visible_mcp_servers(config, filter_context):
-        registration = await get_session_mcp_registration_from_config(
-            user_id,
-            server_name,
-            server_config,
-            workspace=workspace,
-            skills_loader=skills_loader,
-        )
-        registrations[server_name] = registration
+    registrations = await get_visible_mcp_registrations(config, workspace, skills_loader)
 
     def register_mcp_server_status_tool(_task=None):
         register(build_mcp_server_status_tool(registrations=registrations))
