@@ -1,6 +1,6 @@
 # Lightpanda MCP 补充工具
 
-使用 Docker 固定的 Lightpanda 版本 `1.0.10`。工具注册名由 `mcp__lightpanda__` 加下表中的工具名组成，按当前任务精确激活。
+使用 Docker 固定的 Lightpanda 版本 `1.0.10`。工具注册名由 `mcp__lightpanda__` 加下表中的工具名组成，延迟加载时通过 `tool_call` 调用。
 
 | 任务 | 工具名 | 用法 |
 | --- | --- | --- |
@@ -21,7 +21,7 @@
 | 处理 Cookie 提示 | `acceptCookies` | 需要决策模型时依赖对应的服务端配置。 |
 | 分类页面 | `classify` | 依赖服务端配置的决策模型。 |
 | 查看页面提供的 WebMCP 工具 | `pageTools` | 读取当前页面公开的工具和参数。 |
-| 调用页面提供的 WebMCP 工具 | `callPageTool` | 确定要调用的工具后再激活，按页面提供的参数定义构造调用。 |
+| 调用页面提供的 WebMCP 工具 | `callPageTool` | 按页面提供的参数定义构造调用。 |
 | 保存浏览器脚本 | `save` | 将 `script` 写到相对 `path`。 |
 | 执行浏览器脚本 | `run` | 执行传入的 `script` 或已保存的 `path`。 |
 | 新建浏览器会话 | `session_new` | 仅支持 HTTP 模式。 |

@@ -66,14 +66,14 @@ async def test_context_commands_continue_with_trailing_prompt(
     search_call = {
         "id": "search",
         "type": "function",
-        "function": {"name": "activate_defer_mcp_tools", "arguments": "{}"},
+        "function": {"name": "tool_search", "arguments": '{"query":"crm"}'},
     }
     old_history = [
         old_prompt,
         {"role": "assistant", "content": "", "tool_calls": [search_call]},
         {
             "role": "tool", "tool_call_id": "search",
-            "content": "<active_mcp_tools>\nmcp__crm__export\n</active_mcp_tools>",
+            "content": '{"tools":[{"name":"mcp__crm__export","parameters":{"type":"object"}}]}',
         },
     ]
     load_results = [old_history, []] if consolidates_memory else [[]]

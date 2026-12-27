@@ -4,13 +4,15 @@ import json
 import math
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.settings import normalize_mcp_server_name
-from ...provider.schema import RegisteredTool
+from ...provider.schema import RegisteredTool, ToolCallRequest, ToolRegistry
+from .helper import get_tool_model_cls
+from .postprocess import ExecutionRequest
 
 if TYPE_CHECKING:
     from .mcp_client import MCPServerRegistration
@@ -22,50 +24,26 @@ _K1 = 1.2
 _B = 0.75
 _NAME_WEIGHT = 2
 _MAX_RESULTS = 8
-_ACTIVATION_TOOL = "activate_defer_mcp_tools"
 _MCP_TOOL_NAME = r"mcp__[a-zA-Z0-9_-]+__[a-zA-Z0-9_-]+"
-_RESULT_PREFIX = r"(?:【工具调用】[^\n]*\n\n)?"
-_ACTIVE_TOOLS_RESULT = re.compile(
-    _RESULT_PREFIX + rf"<active_mcp_tools>\n((?:{_MCP_TOOL_NAME}\n)*)</active_mcp_tools>(?=\n|\Z)"
-)
 
 
-def active_defer_mcp_tool_names(messages: Sequence[dict[str, Any]]) -> tuple[str, ...]:
-    """按上下文顺序合并仍保留的搜索命中。"""
-    names: dict[str, None] = {}
-    calls: dict[str, str] = {}
-    for message in messages:
-        role = message.get("role")
-        if role == "tool":
-            call_id = message.get("tool_call_id")
-            name = calls.pop(call_id, None) if isinstance(call_id, str) else None
-            content = message.get("content")
-            if name == _ACTIVATION_TOOL and isinstance(content, str) and (match := _ACTIVE_TOOLS_RESULT.match(content)):
-                names.update(dict.fromkeys(match[1].splitlines()))
-            continue
-
-        calls.clear()
-        tool_calls = message.get("tool_calls")
-        if role != "assistant" or not isinstance(tool_calls, list):
-            continue
-        for call in tool_calls:
-            if not isinstance(call, dict) or not isinstance(call.get("id"), str):
-                continue
-            function = call.get("function")
-            if isinstance(function, dict) and isinstance(name := function.get("name"), str):
-                call_id = call["id"]
-                calls[call_id] = "" if call_id in calls else name
-    return tuple(names)
-
-
-def _format_activation_result(selected: Sequence[str], connecting_servers: Sequence[str]) -> str:
-    activation = "\n".join(("<active_mcp_tools>", *selected, "</active_mcp_tools>"))
-    details = json.dumps(
-        {"connecting_servers": connecting_servers},
-        ensure_ascii=False,
-        indent=2,
-    )
-    return f"{activation}\n\n{details}"
+def _parameter_text(schema: Any) -> Iterator[str]:
+    """索引参数名和说明，包括嵌套对象、数组及联合类型。"""
+    if isinstance(schema, list):
+        for branch in schema:
+            yield from _parameter_text(branch)
+    if not isinstance(schema, dict):
+        return
+    if isinstance(schema.get("description"), str):
+        yield schema["description"]
+    properties = schema.get("properties")
+    if isinstance(properties, dict):
+        for name, child in properties.items():
+            yield name
+            yield from _parameter_text(child)
+    for key in ("items", "prefixItems", "anyOf", "oneOf", "allOf", "additionalProperties"):
+        if key in schema:
+            yield from _parameter_text(schema[key])
 
 
 def _tokens(text: str) -> list[str]:
@@ -76,7 +54,7 @@ def _tokens(text: str) -> list[str]:
 
 
 class ToolSearchIndex:
-    """BM25 over names and descriptions, with deterministic tie-breaking."""
+    """BM25 over names, descriptions and parameters, with deterministic tie-breaking."""
 
     def __init__(self, tools: Mapping[str, RegisteredTool]) -> None:
         self._postings: dict[str, list[tuple[str, int]]] = {}
@@ -85,7 +63,10 @@ class ToolSearchIndex:
             name_tokens = Counter(_tokens(name.removeprefix("mcp__")))
             name_tokens |= Counter(_tokens(getattr(tool.func, "mcp_original_name", name)))
             counts = Counter({term: frequency * _NAME_WEIGHT for term, frequency in name_tokens.items()})
-            counts.update(_tokens(tool.tool_json["function"].get("description") or ""))
+            function = tool.tool_json["function"]
+            counts.update(_tokens(function.get("description") or ""))
+            for field in _parameter_text(function.get("parameters")):
+                counts.update(_tokens(field))
             lengths[name] = counts.total()
             for term, frequency in counts.items():
                 self._postings.setdefault(term, []).append((name, frequency))
@@ -109,65 +90,89 @@ class ToolSearchIndex:
         return sorted(scores, key=lambda name: (-scores[name], name))[:limit]
 
 
-class ActivateDeferMCPToolsArgs(BaseModel):
+class ToolSearchArgs(BaseModel):
     query: str = Field(
         pattern=r"\S",
         description=(
-            "根据已加载的对应技能选择服务和工具。知道完整注册名时直接填写，例如 `mcp__lightpanda__markdown`。"
-            "需要搜索时，填写服务名和关键词，例如 `lightpanda 网页正文`。"
+            "知道完整注册名时直接填写，例如 `mcp__lightpanda__markdown`。"
+            "可按服务名、工具名、用途或参数名搜索，例如 `lightpanda 网页正文`。"
             "只填服务名时，按工具注册名排序取前 `limit` 项。"
         ),
     )
     limit: int | None = Field(
         default=None, strict=True, ge=1, le=_MAX_RESULTS,
         description=(
-            f"限制本次搜索激活的工具数，接受 1 到 {_MAX_RESULTS} 的整数。"
+            f"限制本次返回完整定义的工具数，接受 1 到 {_MAX_RESULTS} 的整数。"
             f"省略或传 `null` 时使用 {_MAX_RESULTS}。只需要一个工具时可传 `1`。"
         ),
     )
 
 
-def build_activate_defer_mcp_tools(
-    provider: Any,
+def build_tool_search(
+    catalog: ToolRegistry,
     *,
     registrations: Sequence[MCPServerRegistration],
-) -> Callable[[ActivateDeferMCPToolsArgs], Awaitable[str]]:
+) -> Callable[[ToolSearchArgs], Awaitable[str]]:
     servers = {
         normalize_mcp_server_name(registration.config.server_name): registration for registration in registrations
     }
 
-    async def activate_defer_mcp_tools(args: ActivateDeferMCPToolsArgs) -> str:
-        """当当前工具列表里没有合适的工具时，搜索并激活延迟加载的 MCP 工具。
+    async def tool_search(args: ToolSearchArgs) -> str:
+        """查找延迟加载的 MCP 工具，返回工具名、说明和完整参数定义。
 
-        激活前，用 `read_skill` 读取当前会话中该服务的技能，再按技能说明搜索或精确激活工具。
-        当前会话缺少对应技能时，向用户说明该服务暂时无法按需激活。
-
-        从下一次模型请求起，可按 `<active_mcp_tools>` 中的完整注册名调用工具。
-        搜索调用及其结果保留在当前上下文期间，激活的工具会继续可用。
-
-        如果没找到所需工具，且目标服务出现在 `connecting_servers` 中，
-        说明服务仍在连接或发现工具，可以稍后重试。
+        根据 tools 中的 name 和 parameters 构造 tool_call 的 name 和 arguments。
+        other_matches 仅列出更多匹配的名称，可按完整名称查询定义。
+        如果目标服务在 connecting_servers 中，等待发现完成后重试。
         """
         connecting_servers = [
             name for name, registration in servers.items() if registration.get_status()["status"] == "connecting"
         ]
         query = args.query.strip()
-        limit = args.limit if args.limit is not None else _MAX_RESULTS
-        searchable_tools = provider.total_defer_mcp_tools
-        parts = query.split(maxsplit=1)
+        limit = args.limit or _MAX_RESULTS
+        service, *keywords = query.split(maxsplit=1)
         if re.fullmatch(_MCP_TOOL_NAME, query):
-            names = [query] if query in searchable_tools else []
-        elif parts and parts[0] in servers:
-            service_name = parts[0]
-            searchable_tools = {
-                name: tool for name, tool in searchable_tools.items() if tool.mcp_server_name == service_name
-            }
-            if len(parts) == 1:
-                names = sorted(searchable_tools)[:limit]
+            names = [query] if query in catalog else []
+        elif service in servers:
+            tools = {name: tool for name, tool in catalog.items() if tool.mcp_server_name == service}
+            if keywords:
+                names = ToolSearchIndex(tools).search(keywords[0], limit=2 * limit)
             else:
-                names = ToolSearchIndex(searchable_tools).search(parts[1], limit=limit)
+                names = sorted(tools)[:2 * limit]
         else:
-            names = ToolSearchIndex(searchable_tools).search(query, limit=limit)
-        return _format_activation_result(names, connecting_servers)
+            names = ToolSearchIndex(catalog).search(query, limit=2 * limit)
 
-    return activate_defer_mcp_tools
+        return json.dumps({
+            "tools": [catalog[name].tool_json["function"] for name in names[:limit]],
+            "other_matches": names[limit:],
+            "connecting_servers": connecting_servers,
+        }, ensure_ascii=False, separators=(",", ":"))
+
+    return tool_search
+
+
+class ToolCallArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"\S", description="延迟加载的 MCP 工具完整注册名，区分大小写。")
+    arguments: dict[str, Any] = Field(description="按目标工具的参数定义传入 JSON 对象。无参数时传空对象。")
+
+
+def build_tool_call(catalog: ToolRegistry) -> Callable[..., Awaitable[str | list | ExecutionRequest]]:
+    async def tool_call(args: ToolCallArgs, *, tool_call: ToolCallRequest) -> str | list | ExecutionRequest:
+        """按完整注册名调用延迟加载的 MCP 工具。已知名称和参数时直接调用，缺少定义时用 tool_search 查询。"""
+        tool = catalog.get(args.name)
+        if tool is None:
+            raise ValueError(f"当前会话没有可通过 tool_call 调用的工具 {args.name}，请用 tool_search 查询。")
+
+        info = get_tool_model_cls(tool.func)
+        if not info.has_pydantic_param:
+            if args.arguments:
+                raise ValueError(f"工具 {args.name} 无需参数，请传入空对象。")
+            return await tool.func()
+        parameters = info.model_cls.model_validate(args.arguments)
+        if info.has_tool_call:
+            target = ToolCallRequest(id=tool_call.id, name=args.name, arguments=args.arguments)
+            return await tool.func(parameters, tool_call=target)
+        return await tool.func(parameters)
+
+    return tool_call

@@ -93,9 +93,9 @@ async def test_register_tool_combines_background_and_confirmation():
     assert isinstance(request, ExecutionRequest)
     assert request.confirmation.arguments == {"yield_time_ms": 1000}
     assert request.confirmation.tool_call_id == call.id
-    execution_model = get_tool_model_cls(wrapped.execution_function).model_cls
+    execution_model = get_tool_model_cls(request.execution_function).model_cls
     assert set(execution_model.model_fields) == {"yield_time_ms"}
-    assert await wrapped.execution_function(execution_model(yield_time_ms=args.yield_time_ms)) == "lookup"
+    assert await request.execution_function(execution_model(yield_time_ms=args.yield_time_ms)) == "lookup"
 
 
 def test_register_tool_defaults_to_direct_execution():
@@ -267,7 +267,8 @@ def test_mcp_rejects_confirmation_parameter_collision(parameter):
     assert parameters == {"type": "object", "properties": {parameter: {"type": "string"}}}
 
 
-def test_register_tool_preserves_mcp_business_wait_parameter():
+@pytest.mark.asyncio
+async def test_register_tool_preserves_mcp_business_wait_parameter():
     provider = FakeProvider()
     tool = named_tool("mcp__demo__lookup")
     tool.mcp_original_name = "lookup"
@@ -278,7 +279,9 @@ def test_register_tool_preserves_mcp_business_wait_parameter():
     )
     [(registered, wrapped)] = provider.mcp_tools
     assert wrapped.mcp_original_name == "lookup"
-    assert wrapped.execution_function is tool
+    call = ToolCallRequest(id="lookup", name=tool.__name__, arguments={"execution_description": "查询"})
+    request = await wrapped(get_tool_model_cls(wrapped).model_cls(**call.arguments), tool_call=call)
+    assert request.execution_function is tool
     fields = registered["function"]["parameters"]["properties"]
     assert fields["yield_time_ms"] == {"type": "string"}
     assert "execution_description" in fields
@@ -641,7 +644,7 @@ async def test_registers_supported_default_and_mcp_tools(
         "ask_user_question",
         "list_sessions",
         "read_session",
-        "query_unloaded_mcp_servers",
+        "list_deferred_or_unready_mcp_servers",
     ]
     if channel == "feishu":
         expected_tools[-1:-1] = [
@@ -997,7 +1000,6 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
                 execution_request_tool_prompts={"e*": prompt},
             )
         [(schema, tool)] = provider.mcp_tools
-        assert tool.execution_function is binding.func
         assert binding.schema == original_schema
         assert prompt in schema["function"]["description"]
         assert "非交互模式下只能执行无需用户确认的操作" in schema["function"]["description"]
@@ -1023,6 +1025,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
                 assert not result.succeeded and "拒绝执行" in result.value
             else:
                 assert result.succeeded and isinstance(result.value, ExecutionRequest)
+                assert result.value.execution_function is binding.func
         else:
             assert result.succeeded and result.value == "echo result"
             session.call_tool.assert_awaited_once_with("echo", arguments={"text": "hello", "extra": 1})
@@ -1131,7 +1134,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         [result] = [result async for result in ToolExecutor(
             workspace=tmp_path, max_result_chars=10_000
         ).execute(
-            [ToolCallRequest(id="status", name="query_unloaded_mcp_servers", arguments={})],
+            [ToolCallRequest(id="status", name="list_deferred_or_unready_mcp_servers", arguments={})],
             tool_call_funcs=providers[0].function_tools,
             channel="web_client",
             not_interactive=False, allow_background=False,
@@ -1146,8 +1149,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         await asyncio.wait_for(asyncio.gather(*(registration.start_tool_discovery() for registration in registrations)), 1)
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__fast__echo", "mcp__slow__echo"]
-            status = await provider.function_tools["query_unloaded_mcp_servers"]()
-            assert status == "当前没有未加载的 MCP 服务。"
+            status = await provider.function_tools["list_deferred_or_unready_mcp_servers"]()
+            assert status == "当前没有延迟加载或未就绪的 MCP 服务。"
 
         cached_provider = FakeProvider()
         await registry.register_tools(
@@ -1167,7 +1170,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             user_id="background-test", provider=reconnecting_provider, workspace=tmp_path, config=config,
         )
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo"]
-        status = await reconnecting_provider.function_tools["query_unloaded_mcp_servers"]()
+        status = await reconnecting_provider.function_tools["list_deferred_or_unready_mcp_servers"]()
         assert status.splitlines() == [connecting_status]
         release_slow.set()
         await asyncio.wait_for(slow.start_tool_discovery(), 1)
@@ -1239,7 +1242,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
 async def test_mcp_status_tool_is_not_registered_without_servers(tmp_path):
     provider = FakeProvider()
     await registry.register_tools(channel="web_client", user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig())
-    assert "query_unloaded_mcp_servers" not in provider.function_tools
+    assert "list_deferred_or_unready_mcp_servers" not in provider.function_tools
     assert provider.mcp_tools == []
 
 
@@ -1282,14 +1285,14 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
     try:
         await registry.register_tools(channel="web_client", user_id="next-model-call", provider=provider, workspace=tmp_path, config=config)
         first = await provider.chat(messages=[])
-        assert "query_unloaded_mcp_servers" in first.tool_call_funcs
+        assert "list_deferred_or_unready_mcp_servers" in first.tool_call_funcs
         status_schema = next(
             tool for tool in completion.call_args.kwargs["tools"]
-            if tool["function"]["name"] == "query_unloaded_mcp_servers"
+            if tool["function"]["name"] == "list_deferred_or_unready_mcp_servers"
         )
         assert "是否需要等待" in status_schema["function"]["description"]
         assert "- demo | 查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
-        status = await first.tool_call_funcs["query_unloaded_mcp_servers"]()
+        status = await first.tool_call_funcs["list_deferred_or_unready_mcp_servers"]()
         assert status == "- demo | 查询模型评测、对比模型能力和成本 | 状态 connecting | 延迟加载 否"
         assert "mcp__demo__echo" not in first.tool_call_funcs
         assert "mcp__demo__echo" not in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}

@@ -41,7 +41,7 @@ async def test_usage_event_uses_display_counts_without_recounting_full_context(m
     counter.assert_awaited_once_with([
         {"role": "user", "content": "hello", "user_message_type": "request", "timestamp": 1.0}, {"role": "assistant", "content": "answer"},
     ])
-    provider.chat_count_tool_tokens.assert_awaited_once_with(messages=messages)
+    provider.chat_count_tool_tokens.assert_awaited_once_with()
     metrics = json.loads(event["context"])
     assert event["event"] == "token_usage"
     details = metrics["上下文明细"]

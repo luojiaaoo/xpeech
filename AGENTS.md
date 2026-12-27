@@ -584,7 +584,7 @@ OAuth2 用户标识配置使用 `user_id_claim`。
 
 会话历史按用户 ID 编码后的子目录隔离，保存在 `session_history_path` 目录中，文件名固定为
 `channel=[channel]&session_id=[session_id].yaml`（各值使用 URL 编码）。YAML 顶层直接保存原始上下文消息列表。
-延迟 MCP 工具的激活名单根据上下文中保留的搜索结果生成。读取时，无法解析或不符合当前格式的 YAML 历史文件会被删除，当前聊天按空会话继续。
+读取时，无法解析或不符合当前格式的 YAML 历史文件会被删除，当前聊天按空会话继续。
 普通会话和后台任务执行历史使用相同格式，
 不保存执行类型。后台任务每次执行时生成 UUIDv7 格式的 `session_id`，保存历史时直接复用此 ID；
 执行时间以文件修改时间为准。
@@ -841,20 +841,22 @@ Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的�
 
 启动会话时，Xpeech 会在后台并发连接这些 Server、发现可用工具。同一用户的并发会话共享连接和工具发现任务。默认加载的工具在 Server 就绪后进入后续模型请求。首次对话可直接开始。
 
-服务设置 `defer_loading = true` 时，接入方需为服务提供当前会话可读取的 `SKILL.md`，说明 MCP 服务名、适用场景和工具选择。模型先通过 `read_skill` 读取对应技能，再用 `activate_defer_mcp_tools` 按需激活。Lightpanda 的技能由 Xpeech 内置。
+服务设置 `defer_loading = true` 时，模型通过 `tool_search` 查询工具定义，通过 `tool_call` 统一调用。已知完整注册名和参数时可直接调用，例如 `{"name":"mcp__lightpanda__markdown","arguments":{"url":"https://example.com"}}`。无参数时传 `"arguments":{}`。Lightpanda 的内置技能提供工具选择和用法说明。
 
-已知完整注册名时可精确激活单个工具，也可用服务名加工具名称或关键词在该服务内进行 BM25 搜索。只填服务名时，按注册名排序返回前 `limit` 个工具。`limit` 接受 1 到 8 的整数，省略或传 `null` 时默认为 8。返回的工具全部激活，`<active_mcp_tools>` 标签逐行列出其完整注册名，零命中时标签内容为空。标签后的 JSON 中，`connecting_servers` 列出正在连接或发现工具的延迟 MCP 服务名。连接断开时，已注册的工具仍可搜索，调用时会尝试重连，并将失败结果交给模型。
-每次模型请求合并上下文中与搜索调用匹配的工具结果，从标签提取工具名并去重，将其中当前已注册的工具加入请求的 `tools`，模型可直接调用。一次模型响应中的多次搜索和后续搜索的命中均可合并，零命中仅贡献空名单。上下文压缩按普通历史处理搜索记录，某工具的所有命中结果都被压缩掉后，需要重新搜索才能调用该工具。默认加载的工具持续可用。
+`tool_search` 的 `query` 支持完整注册名精确查询，也可按工具名称、用途和参数进行 BM25 搜索。服务名加关键词可限定搜索范围。只填服务名时按注册名排序。`limit` 接受 1 到 8 的整数，省略或传 `null` 时默认为 8。
+结果为 JSON，`tools` 包含前 `limit` 个匹配工具的完整函数定义，包括 `name`、`description` 和 `parameters`。接下来的最多 `limit` 个匹配名称列在 `other_matches` 中。`connecting_servers` 列出正在连接或发现工具的延迟 MCP 服务名。
 
-Agent 可调用无参数的 `query_unloaded_mcp_servers` 工具，立即查看当前通道未加载或配置为延迟加载的 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名。
+搜索结果随对话消息计入上下文。模型请求的 `tools` 只包含两个通用入口和直接注册的工具。`tool_call` 按当前会话已注册的延迟工具查找目标并执行参数校验和确认规则。历史回放和上下文压缩均不影响调用。连接断开时，已注册的工具仍可搜索，调用时会尝试重连，并将失败结果交给模型。
+
+Agent 可调用无参数的 `list_deferred_or_unready_mcp_servers` 工具，查看当前通道的所有延迟加载服务和未就绪的普通 MCP 服务。查询结果为纯文本，每行列出服务名、描述、状态和是否延迟加载。这里的服务名是工具注册名 `mcp__<server>__<tool>` 的 `<server>` 字段。将该名称放在搜索词开头，可以将搜索限定在该服务。`connecting_servers` 使用同一个服务名。
 
 查询只读取本地状态，不等待连接或探测远端。普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
-`idle` 时无需等待，已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
+`idle` 时无需等待，已注册的工具可照常搜索和调用，调用时自动重连。
 OAuth2 MCP 在连接前向令牌服务查询当前用户的访问令牌。缺少有效授权时，状态为 `authorization_required`，用户发送 `/mcp-auth` 获取授权链接。后台工具发现只查询令牌，设备授权由命令发起。授权完成后重新发送消息，backend 会在连接时自动携带 Bearer 令牌。
 MCP 令牌服务的 `POST /v1/token/resolve` 要求传入 `mcp_name` 和布尔字段 `start_authorization`。后台发现传 `false`，`/mcp-auth` 传 `true`。
 其他状态包括正在连接或发现工具（`connecting`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间。并发会话共享正在进行的连接和工具发现任务。
 
-每个 MCP 可配置 `description` 说明用途。所有服务在握手后按 `instructions`、`serverInfo.description`、配置里的 `description` 的顺序选用第一项非空说明。查询尚未就绪的普通服务时展示配置里的说明，查询延迟加载的服务时展示连接记录中的说明。查询结果即时读取这些信息，后台发现完成时同名覆盖注册查询工具，供后续模型请求使用更新后的描述。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `query_unloaded_mcp_servers`。
+每个 MCP 可配置 `description` 说明用途。所有服务在握手后按 `instructions`、`serverInfo.description`、配置里的 `description` 的顺序选用第一项非空说明。查询尚未就绪的普通服务时展示配置里的说明，查询延迟加载的服务时展示连接记录中的说明。查询结果即时读取这些信息，后台发现完成时同名覆盖注册查询工具，供后续模型请求使用更新后的描述。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `list_deferred_or_unready_mcp_servers`。
 
 stdio Server 示例：
 
@@ -920,7 +922,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 - `headers`：远程 MCP Server 的请求头，支持按用户替换占位符。
 - `verify_tls`：是否校验远程 HTTPS 证书，默认 `true`。仅在自签名证书且无法安装内部 CA 时设为 `false`。
 - `enabled_tools`：允许注册的 MCP 原始工具名或通配模式，默认 `["*"]` 表示全部注册；`[]` 表示全部禁用。
-- `defer_loading`：默认为 `false`。设为 `true` 时，模型按接入方提供的对应技能激活并加载工具定义。
+- `defer_loading`：默认为 `false`。设为 `true` 时，模型用 `tool_search` 查询定义，用 `tool_call` 调用。
 - `execution_request_tools`：需要用户确认的 MCP 原始工具名或通配模式，默认 `[]`；`["*"]` 表示所有已启用工具都需要确认。例如 `["write_*", "delete_*"]`。
 - `execution_request_tool_prompts`：工具名或通配模式到判断提示词的字典，默认 `{}`。仅对 `execution_request_tools` 命中的工具生效；匹配提示词后由模型填写 `request_user_confirmation` 决定是否询问，未匹配时每次都询问。多个 key 匹配时，使用配置顺序中的第一个。
 - `filter`：资源过滤表达式，省略表示公共 MCP；表达式求值为真才连接并注册，语法和内置短名函数见上文「过滤表达式」。
@@ -1011,10 +1013,10 @@ Web、飞书等通道可通过 `extra_data` 表单字段附带 JSON 对象字符
 
 内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
 `register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
-包装函数根据执行器注入的 `tool_call` 构建本次调用的 `ExecutionConfirmation`，通过 `ExecutionRequest.confirmation` 返回。
+包装函数根据执行器注入的 `tool_call` 构建确认表单，连同确认后要调用的函数一起返回。两者分别是 `ExecutionRequest` 的必填字段 `confirmation` 和 `execution_function`。
 `tool_batch.py` 中的 `ToolCallBatch` 在请求携带的表单中加入本次交互 ID，生成交互事件，交由 `AgentLoop.tool_call` 转发。
 执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
-用户确认后才使用表单中的 `arguments` 调用原函数。
+用户确认后，`ToolCallBatch` 使用表单中的 `arguments` 调用请求携带的 `execution_function`。
 执行确认通过同一 `/answer` 接口提交决策。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。
 
@@ -1108,7 +1110,7 @@ register_tool(
 直接执行时会移除 `execution_description`、`execution_title` 和 `request_user_confirmation`，仅把原工具参数传给原函数。
 MCP 工具通过 `conf.toml` 的 `execution_request_tools` 选择需要确认的工具，
 并通过 `execution_request_tool_prompts` 配置模型判断提示词；未匹配提示词时每次都询问。
-非交互模式下，这些工具仍可注册和激活，实际需要确认的调用会被拒绝。
+非交互模式下，这些工具仍可注册和搜索，实际需要确认的调用会被拒绝。
 
 工具文本结果超过 `[tool].max_result_chars`（默认 10,000）时不会丢弃尾部内容：完整结果会以
 文本文件保存到当前用户 workspace 的 `tool-results/`，工具消息返回原始内容前缀、总字符数和

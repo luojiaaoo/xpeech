@@ -109,7 +109,7 @@ class TestConversationCompressor:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("target_tokens", [20, 200])
-    async def test_compression_treats_mcp_activation_as_normal_history(self, target_tokens):
+    async def test_compression_treats_mcp_search_as_normal_history(self, target_tokens):
         async def count_tokens(*, messages):
             return sum(len(message["content"]) for message in messages)
 
@@ -122,11 +122,11 @@ class TestConversationCompressor:
         messages = [
             old,
             {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "search", "function": {"name": "activate_defer_mcp_tools"}},
+                {"id": "search", "function": {"name": "tool_search"}},
             ]},
             {
                 "role": "tool", "tool_call_id": "search",
-                "content": '{"activated_tools": ["mcp__crm__export"], "other_matches": [], "connecting_servers": []}',
+                "content": '{"tools":[{"name":"mcp__crm__export","parameters":{"type":"object"}}]}',
             },
             recent,
         ]

@@ -1292,8 +1292,8 @@ async def collect_mcp_tool(
         yield binding.schema, binding.func, binding.func.__name__
 
 
-def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegistration]):
-    def unloaded_services():
+def build_mcp_server_status_tool(*, registrations: Mapping[str, MCPServerRegistration]):
+    def deferred_or_unready_services():
         for name, registration in registrations.items():
             status = registration.get_status()
             if status["status"] in {"ready", "connected", "idle"} and not registration.defer_loading:
@@ -1304,31 +1304,31 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
             description = " ".join(purpose.splitlines()).strip() or "未配置用途说明"
             yield normalize_mcp_server_name(name), description, status["status"], registration.defer_loading
 
-    async def query_unloaded_mcp_servers() -> str:
-        """查询当前通道尚未就绪或配置为延迟加载的 MCP 服务，返回模型可见的服务名、用途、状态和是否延迟加载。
+    async def list_deferred_or_unready_mcp_servers() -> str:
+        """列出当前通道的所有延迟加载服务和未就绪的普通 MCP 服务，返回服务名、用途、状态和是否延迟加载。
 
-        已加载的普通服务会省略，查询不探测远端可用性。
-        idle 表示连接因空闲已回收，无需等待。已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
+        延迟加载的服务即使就绪也会列出。普通服务在 ready、connected 或 idle 时省略。查询只读取本地状态。
+        idle 表示连接因空闲已回收，无需等待。延迟工具可用 tool_search 查询定义，用 tool_call 调用，调用时自动重连。
         connecting 表示正在连接或发现工具，请根据服务用途判断是否需要等待。
         connected 表示已连接但尚未重新发现工具，ready 表示已就绪。
         authorization_required 表示当前用户尚未完成 OAuth2 授权，请提示用户发送 /mcp-auth，授权后重新发起请求。
         unavailable 表示上次连接或发现失败，disconnected 表示未连接。
         """
         lines = []
-        for name, purpose, status, defer in unloaded_services():
+        for name, purpose, status, defer in deferred_or_unready_services():
             lines.append(f"- {name} | {purpose} | 状态 {status} | 延迟加载 {'是' if defer else '否'}")
-        return "\n".join(lines) or "当前没有未加载的 MCP 服务。"
+        return "\n".join(lines) or "当前没有延迟加载或未就绪的 MCP 服务。"
 
     services = "\n".join(
         f"- {name} | {purpose}" + (" | 延迟加载" if defer else "")
-        for name, purpose, _, defer in unloaded_services()
+        for name, purpose, _, defer in deferred_or_unready_services()
     )
     if services:
-        query_unloaded_mcp_servers.__doc__ = (
-            f"{inspect.cleandoc(query_unloaded_mcp_servers.__doc__)}\n\n"
-            f"尚未就绪或延迟加载的 MCP 服务及用途\n{services}"
+        list_deferred_or_unready_mcp_servers.__doc__ = (
+            f"{inspect.cleandoc(list_deferred_or_unready_mcp_servers.__doc__)}\n\n"
+            f"延迟加载或未就绪的 MCP 服务及用途\n{services}"
         )
-    return query_unloaded_mcp_servers
+    return list_deferred_or_unready_mcp_servers
 
 
 def register_mcp_bindings(

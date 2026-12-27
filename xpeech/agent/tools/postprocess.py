@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from ...provider.schema import ToolCallRequest
+from ...provider.schema import ToolCallRequest, ToolFunc
 from ...utils.answer import ExecutionConfirmation, QuestionForm
 
 if TYPE_CHECKING:
@@ -48,6 +48,7 @@ class ExecutionRequest(PostProcessRequest):
     """展示本次调用的确认表单，用户同意后按表单中的参数执行。"""
 
     confirmation: ExecutionConfirmation
+    execution_function: ToolFunc
 
 
 @dataclass(frozen=True)

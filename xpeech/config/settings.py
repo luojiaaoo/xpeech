@@ -169,7 +169,7 @@ class MCPServerSettings(BaseModel):
     headers: dict[str, str] | None = None
     verify_tls: bool = True
     enabled_tools: list[str] = Field(default_factory=lambda: ["*"])
-    defer_loading: bool = Field(default=False, description="通过 activate_defer_mcp_tools 按需向模型披露工具定义")
+    defer_loading: bool = Field(default=False, description="通过 tool_search 查询工具定义，通过 tool_call 调用")
     execution_request_tools: list[str] = Field(default_factory=list)
     execution_request_tool_prompts: dict[str, str] = Field(
         default_factory=dict, description="需要执行确认的工具名或通配模式到模型判断提示词的映射",

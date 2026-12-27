@@ -898,9 +898,12 @@ CHOICE_QUESTION = {
 @pytest.mark.parametrize("request_value", [
     PostProcessRequest(),
     WaitRequest(WaitToolArgs(task_id="a" * 32)),
-    ExecutionRequest(build_execution_confirmation(
-        ToolCallRequest(id="nested", name="run", arguments={"execution_description": "嵌套确认"})
-    )),
+    ExecutionRequest(
+        confirmation=build_execution_confirmation(
+            ToolCallRequest(id="nested", name="run", arguments={"execution_description": "嵌套确认"})
+        ),
+        execution_function=AsyncMock(),
+    ),
     SendFileRequest(source="report.pdf"),
     ask_user_question(QuestionForm(questions=[CHOICE_QUESTION])),
 ])

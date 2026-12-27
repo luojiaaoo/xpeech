@@ -182,7 +182,7 @@ class ToolCallBatch:
 
         result = await self.executor.execute_function(
             call,
-            self.tool_call_funcs[call.name].execution_function,
+            request.execution_function,
             request.confirmation.arguments,
             loop_count=self.loop_count,
             session_metadata=self.session_metadata,

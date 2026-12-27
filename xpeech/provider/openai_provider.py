@@ -1,5 +1,5 @@
 import functools
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from typing import Any
 
@@ -8,7 +8,6 @@ from openai import AsyncOpenAI
 
 from ..agent.server.context import get_model_affinity_id
 from ..agent.tools.helper import as_tool
-from ..agent.tools.mcp_search import active_defer_mcp_tool_names
 from ..agent.tools.postprocess import PostProcessRequest
 from ..utils._model_messages import messages_for_model
 from ..utils.helper import ensure_async, token_counter
@@ -117,7 +116,7 @@ class OpenAIProvider:
         tool_json: dict[str, Any],
         defer_loading: bool = False,
     ) -> None:
-        """注册 MCP 函数。启用延迟加载时，工具在激活之前仅进入 MCP 目录。"""
+        """注册 MCP 函数。延迟工具由 tool_search 和 tool_call 共用本次注册的目录。"""
 
         tool = self._build_function_tool(func_, tool_json=tool_json)
         registered = RegisteredTool(func=tool.func, tool_json=tool.tool_json, source="mcp_tools")
@@ -139,7 +138,6 @@ class OpenAIProvider:
         self,
         tools: list[Callable[..., Any]] | None = None,
         *,
-        messages: Sequence[dict[str, Any]] = (),
         remove_all_tools: bool = False,
         remove_default_tools: bool = False,
     ) -> ToolRegistry:
@@ -149,13 +147,7 @@ class OpenAIProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        active_names = active_defer_mcp_tool_names(messages) if self.total_defer_mcp_tools else ()
-        active_defer_mcp_tools = {
-            name: self.total_defer_mcp_tools[name]
-            for name in active_names
-            if name in self.total_defer_mcp_tools
-        }
-        return self.default_tools | active_defer_mcp_tools | parsed_tools
+        return self.default_tools | parsed_tools
 
     async def chat_count_tokens(
         self,
@@ -163,13 +155,13 @@ class OpenAIProvider:
         tools: list[Callable[..., Any]] | None = None,
     ) -> int:
         """整包通过 vLLM 精确计算消息及启用的工具定义，供上下文压缩判断使用。"""
-        registered_tools = await self._resolve_tools(tools, messages=messages)
+        registered_tools = await self._resolve_tools(tools)
         return await token_counter(messages, tools=[tool.tool_json for tool in registered_tools.values()] or None)
 
-    async def chat_count_tool_tokens(self, *, messages: Sequence[dict[str, Any]] = ()) -> dict[str, int]:
-        """分别通过 vLLM 计算系统工具和 MCP 工具定义（含已激活的延迟工具）。"""
+    async def chat_count_tool_tokens(self) -> dict[str, int]:
+        """分别通过 vLLM 计算系统工具和 MCP 工具定义。"""
         counts = {}
-        registered_tools = (await self._resolve_tools(messages=messages)).values()
+        registered_tools = self.default_tools.values()
         for source in ("system_tools", "mcp_tools"):
             schemas = [tool.tool_json for tool in registered_tools if tool.source == source]
             counts[source] = await token_counter(tools=schemas) if schemas else 0
@@ -193,7 +185,7 @@ class OpenAIProvider:
         parameters = self.parameters if parameters is None else self.parameters.copy_with(parameters)
 
         registered_tools = await self._resolve_tools(
-            tools, messages=messages, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
+            tools, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
         )
         tool_jsons = [tool.tool_json for tool in registered_tools.values()]
         tool_call_funcs = {name: tool.func for name, tool in registered_tools.items()}

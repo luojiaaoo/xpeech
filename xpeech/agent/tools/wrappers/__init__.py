@@ -74,12 +74,14 @@ def wrap_tool(
 
     async def wrapped(args: request_model, *, tool_call: ToolCallRequest) -> Any:
         if await requires_confirmation.should_confirm(args):
-            return ExecutionRequest(confirmation=build_execution_confirmation(tool_call))
+            return ExecutionRequest(
+                confirmation=build_execution_confirmation(tool_call),
+                execution_function=run if background else execute,
+            )
         return await run(args)
 
     wrapped.__name__ = function.__name__
     wrapped.__doc__ = execution_request_description(function.__doc__ or function.__name__, requires_confirmation)
-    wrapped.execution_function = run if background else execute
     return wrapped
 
 

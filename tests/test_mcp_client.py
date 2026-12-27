@@ -888,7 +888,7 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
     registration = await mcp_client.get_session_mcp_registration_from_config(
         "alice", "crm", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="alice"),
     )
-    query = mcp_client.build_unloaded_mcp_servers_tool(registrations={"crm": registration})
+    query = mcp_client.build_mcp_server_status_tool(registrations={"crm": registration})
     try:
         assert await registration.start_tool_discovery() == []
         assert registration.get_status()["status"] == "authorization_required"
@@ -1195,7 +1195,7 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
 
     registration = await acquire()
     scope = registration.connection_scope
-    unloaded = mcp_client.build_unloaded_mcp_servers_tool(registrations={"demo": registration})
+    status_tool = mcp_client.build_mcp_server_status_tool(registrations={"demo": registration})
 
     async def expire():
         handle = mcp_client._SESSION_EXPIRY_HANDLES[scope]
@@ -1216,10 +1216,10 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
         assert scope not in mcp_client.MCP_CONNECTIONS
         assert registration.get_status()["status"] == "idle"
         if defer_loading:
-            assert "状态 idle | 延迟加载 是" in await unloaded()
-            assert "无需等待" in unloaded.__doc__ and "调用时自动重连" in unloaded.__doc__
+            assert "状态 idle | 延迟加载 是" in await status_tool()
+            assert "无需等待" in status_tool.__doc__ and "调用时自动重连" in status_tool.__doc__
         else:
-            assert await unloaded() == "当前没有未加载的 MCP 服务。"
+            assert await status_tool() == "当前没有延迟加载或未就绪的 MCP 服务。"
         assert attempts == 1
         current, first, second = await asyncio.gather(acquire(), binding.func(args), binding.func(args))
         assert current is registration
@@ -1227,9 +1227,9 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
         assert attempts == 2
         assert registration.get_status()["status"] == "connected"
         if defer_loading:
-            assert "状态 connected | 延迟加载 是" in await unloaded()
+            assert "状态 connected | 延迟加载 是" in await status_tool()
         else:
-            assert await unloaded() == "当前没有未加载的 MCP 服务。"
+            assert await status_tool() == "当前没有延迟加载或未就绪的 MCP 服务。"
         await current.start_tool_discovery()
         assert current.get_status()["status"] == "ready"
         await expire()

@@ -21,9 +21,9 @@ from .tools.wrappers.background import cancel_tool_calls, start_tool_call
 TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
 # read_skill 直接返回完整技能正文。
-# activate_defer_mcp_tools 的结果包含后续请求使用的激活标签。
+# tool_search 的完整参数定义需要直接交给模型。
 # wait_tool 取回的结果已由原工具处理。
-TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "activate_defer_mcp_tools", "wait_tool"})
+TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "tool_search", "wait_tool"})
 
 
 class ToolExecutor:

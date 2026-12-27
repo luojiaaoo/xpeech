@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
@@ -302,9 +303,12 @@ async def test_failed_write_preserves_marker_and_reports_missing_result(monkeypa
 @pytest.mark.parametrize("action", [
     PostProcessRequest(),
     WaitRequest(WaitToolArgs(task_id="a" * 32)),
-    ExecutionRequest(build_execution_confirmation(
-        ToolCallRequest(id="nested", name="run", arguments={"execution_description": "嵌套确认"})
-    )),
+    ExecutionRequest(
+        confirmation=build_execution_confirmation(
+            ToolCallRequest(id="nested", name="run", arguments={"execution_description": "嵌套确认"})
+        ),
+        execution_function=AsyncMock(),
+    ),
     SendFileRequest(source="report.pdf"),
     QuestionRequest(QuestionForm(questions=[{
         "question": "继续吗？", "header": "确认",
