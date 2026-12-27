@@ -29,7 +29,7 @@ from yarl import URL
 from .....config.settings import settings
 from .....utils.answer import InteractionType
 from .....utils.command_template import CommandTemplateError
-from .....utils.ids import generate_session_id, validate_session_id
+from .....utils.ids import validate_session_id
 from .....utils.jwt_auth import InternalToken, JWTAuth, create_token
 from ...helper import (
     BackendAuthParams,
@@ -226,14 +226,13 @@ def create_proxy_router(
                     ),
                 )
             )
-        # 同步执行使用独立会话，避免覆盖当前页面的对话历史。
         upstream = await open_chat_sync(
             backend_auth,
             sender_name,
             content,
             json.dumps(metadata, ensure_ascii=False),
             str(URL(backend_url) / "chat_sync"),
-            session_id=generate_session_id(),
+            session_id=session_id,
             files=upload_data,
         )
         return Response(

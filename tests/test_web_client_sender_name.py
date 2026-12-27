@@ -71,6 +71,7 @@ def test_embedded_sender_name_in_http_and_websocket(tmp_path, monkeypatch, provi
 
     if expected is not None:
         assert sync.await_args.args[:2] == stream.call_args.args[:2] == (BackendJWTParams(token), expected)
+        assert sync.await_args.kwargs["session_id"] == SESSION_ID
     else:
         sync.assert_not_awaited()
         stream.assert_not_called()

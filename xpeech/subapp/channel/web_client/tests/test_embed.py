@@ -19,7 +19,6 @@ from xpeech.config.settings import JWTChannelConfig, settings
 from xpeech.subapp.channel.helper import BackendJWTParams
 from xpeech.subapp.channel.web_client.dao import AuthenticationSession, User, WebClientDAO
 from xpeech.utils.database import get_async_database_engine, get_database_engine
-from xpeech.utils.ids import validate_session_id
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
@@ -195,7 +194,7 @@ def test_business_jwt_is_forwarded_unchanged_for_chat_answers_and_files(client, 
         if request.url.path == "/chat_sync":
             assert request.headers["accept"] == "application/json"
             assert unquote(request.headers["x-sender-name"]) == "张三"
-            assert validate_session_id(request.headers["x-session-id"]) != SESSION_ID
+            assert request.headers["x-session-id"] == SESSION_ID
             return httpx.Response(200, json=[{"event": "assistant", "context": "hello"}])
         return httpx.Response(200, content=b'data: {"event":"assistant_end","context":""}\n\n')
 
@@ -332,10 +331,7 @@ def test_local_cookie_login_signs_backend_jwt_with_explicit_session(client, monk
         token = request.headers["authorization"].removeprefix("Bearer ")
         assert jwt.get_unverified_header(token)["kid"] == "web_client"
         assert jwt.decode(token, secret, algorithms=[settings.jwt.algorithm])["sub"] == "admin"
-        if request.url.path == "/chat_sync":
-            assert validate_session_id(request.headers["x-session-id"]) != session_id
-        else:
-            assert request.headers["x-session-id"] == session_id
+        assert request.headers["x-session-id"] == session_id
         return httpx.Response(200, content=b'data: {"event":"assistant_end","context":""}\n\n')
 
     async_client = httpx.AsyncClient
@@ -344,7 +340,6 @@ def test_local_cookie_login_signs_backend_jwt_with_explicit_session(client, monk
     for path in ("/api/chat_sync", "/api/chat_sync", "/api/answer"):
         assert send(client, path, headers).status_code == 200
     assert len(calls) == 3
-    assert calls[0].headers["x-session-id"] != calls[1].headers["x-session-id"]
     assert client.post("/api/auth/logout").status_code == 204
     assert client.get("/api/auth/me").status_code == 401
 

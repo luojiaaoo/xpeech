@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { uuidv7 } from '../src/uuidv7.ts';
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
 
@@ -83,6 +84,7 @@ async function chatPage(
         });
       },
     },
+    './uuidv7': { uuidv7 },
     './embedBridge': {
       connectEmbedBridge() {}, postChatEvent() {}, postFinalReply() {},
     },

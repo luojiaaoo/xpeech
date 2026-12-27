@@ -4,6 +4,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { uuidv7 } from '../src/uuidv7.ts';
 
 test('the embedded page notifies the completed reply, fragments and dialog files', async () => {
   const sent: any[] = [];
@@ -30,6 +31,7 @@ test('the embedded page notifies the completed reply, fragments and dialog files
   let historyLoading = true;
   let stateIndex = 0;
   const streamCalls: { text: string; files: File[]; options: any }[] = [];
+  const syncSessionIds: string[] = [];
   const exports: Record<string, Record<string, any>> = {
     react: {
       lazy: () => 'Lazy', Suspense: 'Suspense',
@@ -60,7 +62,8 @@ test('the embedded page notifies the completed reply, fragments and dialog files
         receive({ event: 'send_file', context: 'reports/对话框.pdf', turn_id });
         await new Promise<void>(resolve => { finishStream = resolve; });
       },
-      async chatSync() {
+      async chatSync(_text: string, _files: File[], options: { sessionId: string }) {
+        syncSessionIds.push(options.sessionId);
         return [
           { event: 'tool_call', context: JSON.stringify([{ name: 'fragment', arguments: { text: '结果片段' } }]) },
           { event: 'assistant', context: '完成' },
@@ -68,6 +71,7 @@ test('the embedded page notifies the completed reply, fragments and dialog files
         ];
       },
     },
+    './uuidv7': { uuidv7 },
     './chatState': { appendChatEvent() {}, chatDisplayItems: () => [], chatMessagesFromEvents: () => [], finishChatTurn() {} },
     './ToolCallCard': { default: 'ToolCallCard' },
     './FragmentCard': { default: 'FragmentCard' },
@@ -149,6 +153,12 @@ test('the embedded page notifies the completed reply, fragments and dialog files
     { type: 'xpeech:fragment-call', session_id: 'first', text: '结果片段' },
   ]);
   assert.ok(files.every(item => item.data.session_id === 'first' && item.origin === 'https://portal.test'));
+  await command('chatSync', { text: '第二次同步调用' });
+  assert.equal(syncSessionIds.length, 2);
+  assert.notEqual(syncSessionIds[0], syncSessionIds[1]);
+  for (const id of syncSessionIds) {
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  }
   const finalReplies = () => sent.filter(item => item.data.type === 'xpeech:reply');
   receiveStream({ event: 'assistant', context: '  报告', turn_id: 'turn-1' });
   receiveStream({ event: 'assistant', context: '已生成\n', turn_id: 'turn-1' });
@@ -180,7 +190,7 @@ test('the embedded page notifies the completed reply, fragments and dialog files
   receiveStream({ event: 'send_file', context: 'stale.pdf' });
   receiveStream({ event: 'tool_call', context: JSON.stringify([{ name: 'fragment', arguments: { text: 'stale' } }]) });
   assert.equal(sent.filter(item => item.data.type === 'xpeech:file').length, 3);
-  assert.equal(sent.filter(item => item.data.type === 'xpeech:fragment-call').length, 4);
+  assert.equal(sent.filter(item => item.data.type === 'xpeech:fragment-call').length, 5);
   finishStream();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(finalReplies().length, 1);

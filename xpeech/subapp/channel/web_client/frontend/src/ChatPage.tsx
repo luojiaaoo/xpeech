@@ -30,6 +30,7 @@ import {
   takePendingUserPrefix,
 } from './pendingUserPrefix';
 import type { ChatEvent, ChatMessage } from './types';
+import { uuidv7 } from './uuidv7';
 
 const MarkdownContent = lazy(() => import('./MarkdownContent'));
 const InteractionCard = lazy(() => import('./InteractionCard'));
@@ -380,7 +381,6 @@ export default function ChatPage({
   }
 
   async function send(text: string, sync?: SyncOptions): Promise<ChatEvent[]> {
-    // 同步调用可与对话框手动聊天、其他同步调用并发；后端每次同步执行使用独立生成的会话。
     if (!sync && (!active || stoppingRef.current)) return [];
     const sentFiles = sync ? sync.files ?? [] : composerRef.current.files;
     if (!text.trim() && sentFiles.length === 0) return [];
@@ -403,7 +403,8 @@ export default function ChatPage({
       }
     }
     try {
-      if (sync) return await chatSync(text, sentFiles, { sessionId, signal: controller.signal });
+      // 每次同步执行使用独立会话，避免覆盖当前对话或其他同步请求的历史。
+      if (sync) return await chatSync(text, sentFiles, { sessionId: uuidv7(), signal: controller.signal });
 
       let replyText = '';
       let replyEnded = false;

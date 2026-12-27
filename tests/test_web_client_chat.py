@@ -7,8 +7,6 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.utils.ids import validate_session_id
-
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
 web_client_app = import_module("xpeech.subapp.channel.web_client.app")
@@ -43,6 +41,7 @@ def test_web_client_forwards_chat_metadata_without_channel_injection(
     form_fields = schema["components"]["schemas"][form["$ref"].rsplit("/", 1)[1]]["properties"]
     assert "json_output" not in form_fields
 
+    session_id = "018f0000-0000-7000-8000-000000000001"
     with TestClient(app) as client:
         assert client.post(
             "/api/auth/login",
@@ -50,7 +49,7 @@ def test_web_client_forwards_chat_metadata_without_channel_injection(
         ).status_code == 200
         proxied = client.post(
             "/api/chat_sync",
-            headers={"x-session-id": "018f0000-0000-7000-8000-000000000001"},
+            headers={"x-session-id": session_id},
             data={
                 "content": json.dumps([{"text": text}], ensure_ascii=False),
                 "session_metadata": json.dumps(
@@ -69,4 +68,4 @@ def test_web_client_forwards_chat_metadata_without_channel_injection(
         "channel": "spoofed",
         "source": "browser",
     }
-    assert validate_session_id(opener.await_args.kwargs["session_id"]) != "018f0000-0000-7000-8000-000000000001"
+    assert opener.await_args.kwargs["session_id"] == session_id
