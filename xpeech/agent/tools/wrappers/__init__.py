@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import create_model
+from pydantic import BaseModel, create_model
 
 from ....provider.schema import ToolCallRequest
 from ....utils.answer import EXECUTION_PARAMETERS, build_execution_confirmation
@@ -52,14 +52,16 @@ def wrap_tool(
     if background:
         excluded.add("yield_time_ms")
 
-    async def run(args: execution_model) -> Any:
+    async def run(args: BaseModel) -> Any:
         values = args.model_dump(exclude=excluded, exclude_unset=True)
         original = (info.model_cls(**values),) if info.has_pydantic_param else ()
         if background:
             # 参数校验和确认通过后才开始计时，原工具继续在当前任务中执行。
-            yield_after(args.yield_time_ms)
+            yield_after(getattr(args, "yield_time_ms"))
         return await execute(*original)
 
+    # 工具注册通过 get_type_hints 读取动态生成的参数模型。
+    run.__annotations__["args"] = execution_model
     run.__name__ = function.__name__
     run.__doc__ = function.__doc__
     if requires_confirmation is None:
@@ -72,7 +74,7 @@ def wrap_tool(
         **execution_request_fields(requires_confirmation),
     )
 
-    async def wrapped(args: request_model, *, tool_call: ToolCallRequest) -> Any:
+    async def wrapped(args: BaseModel, *, tool_call: ToolCallRequest) -> Any:
         if await requires_confirmation.should_confirm(args):
             return ExecutionRequest(
                 confirmation=build_execution_confirmation(tool_call),
@@ -80,6 +82,7 @@ def wrap_tool(
             )
         return await run(args)
 
+    wrapped.__annotations__["args"] = request_model
     wrapped.__name__ = function.__name__
     wrapped.__doc__ = execution_request_description(function.__doc__ or function.__name__, requires_confirmation)
     return wrapped
@@ -109,7 +112,7 @@ def register_tool(
 
     if requires_confirmation is not None:
         mcp_schema = execution_request_schema(mcp_schema, requires_confirmation=requires_confirmation)
-        original_name = function.mcp_original_name
+        original_name = getattr(function, "mcp_original_name")
         function = wrap_tool(function, requires_confirmation=requires_confirmation)
-        function.mcp_original_name = original_name
+        setattr(function, "mcp_original_name", original_name)
     provider.register_mcp_tool(function, tool_json=mcp_schema, defer_loading=defer_loading)
