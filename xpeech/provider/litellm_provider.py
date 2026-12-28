@@ -1,5 +1,5 @@
 import functools
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from typing import Any
 
@@ -123,7 +123,7 @@ class LiteLLMProvider:
         tool_json: dict[str, Any],
         defer_loading: bool = False,
     ) -> None:
-        """注册 MCP 函数。启用延迟加载时，工具在激活之前仅进入 MCP 目录。"""
+        """注册 MCP 函数。延迟工具由 tool_search 和 tool_call 共用本次注册的目录。"""
 
         tool = self._build_function_tool(func_, tool_json=tool_json)
         registered = RegisteredTool(func=tool.func, tool_json=tool.tool_json, source="mcp_tools")
@@ -146,7 +146,6 @@ class LiteLLMProvider:
         self,
         tools: list[str | Callable[[type[BaseModel] | None], str | list]] | None = None,
         *,
-        messages: Sequence[dict[str, Any]] = (),
         remove_all_tools: bool = False,
         remove_default_tools: bool = False,
     ) -> ToolRegistry:
@@ -165,7 +164,7 @@ class LiteLLMProvider:
         tools: list[str | Callable[[type[BaseModel] | None], str | list]] | None = None,
     ) -> int:
         """估算消息和当前启用的工具定义占用的上下文。"""
-        registered_tools = await self._resolve_tools(tools, messages=messages)
+        registered_tools = await self._resolve_tools(tools)
         return await token_counter(messages, tools=[tool.tool_json for tool in registered_tools.values()] or None)
 
     async def chat(
@@ -186,7 +185,7 @@ class LiteLLMProvider:
         parameters = self.parameters if parameters is None else self.parameters.copy_with(parameters)
 
         registered_tools = await self._resolve_tools(
-            tools, messages=messages, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
+            tools, remove_all_tools=remove_all_tools, remove_default_tools=remove_default_tools
         )
         tool_jsons = [tool.tool_json for tool in registered_tools.values()]
         tool_call_funcs = {name: tool.func for name, tool in registered_tools.items()}
