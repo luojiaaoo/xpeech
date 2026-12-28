@@ -50,8 +50,8 @@ def build_execution_request_tool(
     execution_function = ensure_async(function)
     check_confirmation = ensure_async(requires_confirmation) if requires_confirmation is not None else None
 
-    # 执行器注入 tool_call，用于在确认时向用户展示工具名、请求参数和执行说明。
-    async def execution_request(args, *, tool_call: ToolCallRequest) -> Any:
+    # 执行器注入 tool_call_request，用于在确认时向用户展示工具名、请求参数和执行说明。
+    async def execution_request(args, *, tool_call_request: ToolCallRequest) -> Any:
         decision = ExecutionDecision.CONFIRM
         if check_confirmation is not None:
             decision = await check_confirmation(args.model_dump_json(exclude_unset=True))
@@ -61,8 +61,8 @@ def build_execution_request_tool(
             raise PermissionError("发现高危命令，直接拒绝执行。")
         if decision is ExecutionDecision.CONFIRM:
             return ExecutionRequest(
-                tool_name=tool_call.name,
-                arguments=tool_call.arguments,
+                tool_name=tool_call_request.name,
+                arguments=tool_call_request.arguments,
                 execution_function=execution_function,
             )
         arguments = args.model_dump(exclude={EXECUTION_DESCRIPTION}, exclude_unset=True)
