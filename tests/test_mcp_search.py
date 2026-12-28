@@ -4,6 +4,7 @@ from contextlib import aclosing, asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from pydantic import ValidationError
 from uuid6 import uuid7
@@ -11,6 +12,7 @@ from uuid6 import uuid7
 from xpeech.agent import loop as loop_module
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.runner import AgentRunner
+from xpeech.agent.server.api import app
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry
@@ -19,6 +21,7 @@ from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
 from xpeech.utils._model_messages import get_system_messages
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 
 
 @pytest.fixture(autouse=True)
@@ -597,24 +600,59 @@ async def test_search_uses_mcp_original_name_with_execution_confirmation(tmp_pat
         assert not denied.succeeded and "拒绝执行" in denied.value
         remote_call.assert_not_awaited()
 
-        agent = loop_module.AgentLoop.__new__(loop_module.AgentLoop)
-        agent.tool_executor = executor
-        response = SimpleNamespace(tool_calls=[call], content="", tool_call_funcs=functions)
-        history = []
-        async with aclosing(agent.tool_call(
-            response, history, 0, "alice", "session", "Alice", channel="crm", not_interactive=False,
-        )) as events:
-            assert (await anext(events))["event"] == "tool_call"
-            confirmation = await anext(events)
-            assert confirmation["event"] == "question"
-            assert name in confirmation["context"]
-            assert "42" in confirmation["context"]
-            remote_call.assert_not_awaited()
-            pending = agent.SESSION_QUESTION_EVENT["alice", "session"]
-            pending.answer = "confirm"
-            pending.event.set()
-            result = json.loads((await anext(events))["context"])
-            assert result["id"] == call.id
+        monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
+        monkeypatch.setattr(settings.path, "session_history_path", tmp_path / "history")
+        monkeypatch.setattr("xpeech.provider.litellm_provider.token_counter", AsyncMock(return_value=10))
+        runner = AgentRunner("alice", config=settings, channel="web_client")
+        agent = loop_module.AgentLoop(
+            provider=provider, workspace=runner.workspace, tools=[], summary_tokens=10,
+            max_iterations=3, channel="web_client",
+        )
+        agent.records = SimpleNamespace(append=AsyncMock())
+        runner._agent_loop = agent
+        monkeypatch.setattr(AgentRunner, "create", AsyncMock(return_value=runner))
+        monkeypatch.setattr(provider._retry_client, "acompletion", Mock(side_effect=[
+            completion(deferred_call(call.id, name, arguments)), completion(),
+        ]))
+        session_id = str(uuid7())
+        token = create_token(ChannelToken("web_client", user_id="alice"))
+        headers = {"Authorization": f"Bearer {token}", "x-session-id": session_id, "x-sender-name": "Alice"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            task = asyncio.create_task(client.post("/chat", headers=headers, data={"content": '[{"text":"export"}]'}))
+            try:
+                async with asyncio.timeout(5):
+                    while ("alice", session_id) not in agent.SESSION_QUESTION_EVENT:
+                        if task.done():
+                            pytest.fail(f"Chat ended before confirmation: {task.result().text}")
+                        await asyncio.sleep(0)
+                    remote_call.assert_not_awaited()
+                    answer = await client.post("/answer_question", headers=headers, data={"answer": "confirm"})
+                    assert answer.status_code == 200
+                    response = await task
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        assert all(set(event) == {"event", "context"} and isinstance(event["context"], str) for event in events)
+        assert [event["event"] for event in events] == [
+            "tool_call", "question", "tool_call_result", "assistant", "assistant_end", "token_usage",
+        ]
+        assert json.loads(events[0]["context"]) == [[call.id, "tool_call", call.arguments]]
+        question = json.loads(events[1]["context"])
+        assert question["type"] == "confirm" and name in question["title"] and "42" in question["description"]
+        result = json.loads(events[2]["context"])
+        assert set(result) == {"id", "name", "result", "duration_seconds"}
+        assert result["id"] == call.id and result["name"] == "tool_call"
+        assert events[3:5] == [{"event": "assistant", "context": "Done"}, {"event": "assistant_end", "context": ""}]
+        assert set(json.loads(events[5]["context"])) == {
+            "上下文使用率", "输入 Token", "输出 Token", "总 Token", "会话时长", "大模型请求次数",
+        }
+        history = await agent.history.load("alice", session_id, channel="web_client")
+        history = [item for item in history if item["role"] in {"assistant", "tool"}]
         remote_call.assert_awaited_once_with("导出客户", arguments={"customer_id": "42"})
         assert history[0]["tool_calls"][0]["function"]["name"] == "tool_call"
         assert history[1]["tool_call_id"] == call.id

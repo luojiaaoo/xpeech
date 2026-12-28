@@ -30,6 +30,7 @@ def bridge_with_channel():
     card_ids = count()
     channel = SimpleNamespace(
         on=MagicMock(),
+        on_raw_event=MagicMock(),
         send=AsyncMock(return_value=SendResult(success=True, message_id="message")),
         create_card_instance=AsyncMock(side_effect=lambda _card: f"card-{next(card_ids)}"),
         send_card_by_reference=AsyncMock(return_value=SendResult(success=True, message_id="message")),
