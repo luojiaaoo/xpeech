@@ -54,7 +54,7 @@ class TokenResponse(BaseModel):
 
 
 class TokenClient(BaseModel):
-    """兑换和刷新令牌所需的客户端凭据。预注册密钥从配置读取。"""
+    """兑换和刷新令牌所需的客户端凭据。手动配置的密钥优先于动态密钥。"""
 
     resource: str
     token_url: str
@@ -160,8 +160,8 @@ async def oauth_client(
     registration: TokenClient, configured_secret: SecretStr | None,
     *, redirect_uri: str | None = None,
 ) -> AsyncIterator[AsyncOAuth2Client]:
-    """动态注册使用服务商签发的密钥，预注册使用配置密钥。统一转换 Authlib 异常。"""
-    secret = registration.client_secret if registration.dynamic else configured_secret
+    """优先使用配置中的密钥，统一转换 Authlib 异常。"""
+    secret = configured_secret if configured_secret is not None else registration.client_secret
     if registration.token_auth_method != "none" and (
         not secret or registration.client_secret_expires_at and registration.client_secret_expires_at <= time.time()
     ):

@@ -106,16 +106,18 @@ class TokenManager:
         return token
 
     def _matches_service(self, key: Key, token: Token) -> bool:
-        """核对资源地址和预注册客户端 ID，避免把旧令牌发送给变更后的服务。"""
+        """核对资源地址、客户端和显式权限，避免继续使用配置变更前的令牌。"""
         server = self.servers[key[0]]
         assert server.oauth2 is not None and server.url is not None
         try:
             resource = str(https_url(server.url))
         except ValueError:
             return False
-        return token.resource == resource and (
-            token.configured_client_id is None or token.configured_client_id == server.oauth2.client_id
-        )
+        if token.resource != resource or token.configured_client_id != server.oauth2.client_id:
+            return False
+        scopes = server.oauth2.scopes
+        # 省略 scope 参数时，服务商可能在令牌中返回默认权限。
+        return not scopes or set(token.scope.split()) == set(scopes)
 
     def _discard_pending(self, key: Key) -> None:
         """清除旧授权，包括设备轮询或浏览器回调的一次性 state 索引。"""
@@ -161,17 +163,17 @@ class TokenManager:
         if attempt and attempt.expires_at - now > MIN_LINK_VALIDITY_SECONDS:
             return attempt
         # 新授权准备好后再替换，避免临时故障使仍有效的链接和轮询失效。
-        additional_scopes = self.additional_scopes.get(key, [])
+        overrides = [field for field in ("client_id", "client_secret", "scopes") if getattr(config, field) is not None]
+        if overrides:
+            logger.warning("MCP server '{}' OAuth2 overrides: {}", name, ", ".join(overrides))
         try:
             async with asyncio.timeout(25):
-                provider = await discovery.discover(
-                    server.url, scopes=[*config.scopes, *additional_scopes],
-                )
+                provider = await discovery.discover(server.url, scopes=self.additional_scopes.get(key))
                 registration = await discovery.register(
                     provider, config, None if provider.device_url else redirect_uri,
                 )
-                if config.client_secret and not registration.dynamic:
-                    # 本次运行中，预注册密钥只发给首次发现的颁发者和令牌端点。
+                if config.client_secret:
+                    # 本次运行中，配置密钥只发给首次发现的颁发者和令牌端点。
                     endpoint = (registration.issuer, registration.token_url)
                     if self.confidential_endpoints.setdefault(name, endpoint) != endpoint:
                         raise OAuthError("client_issuer_changed")
@@ -292,7 +294,8 @@ class TokenManager:
             token = row[0]
             if scope:
                 self.store.remove_token(key)
-                self.additional_scopes[key] = list(dict.fromkeys([*token.scope.split(), *scope.split()]))
+                if self.servers[key[0]].oauth2.scopes is None:
+                    self.additional_scopes[key] = list(dict.fromkeys([*token.scope.split(), *scope.split()]))
                 return
             now = int(time.time())
             self._schedule_token(key, token.model_copy(update={"expires_at": now}), now)

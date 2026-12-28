@@ -2,7 +2,7 @@ import asyncio
 import json
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -48,7 +48,7 @@ async def service(monkeypatch, public_url, crm_transport):
         "crm": config, "orders": config,
         "auto_crm": {
             "transport": crm_transport, "url": "https://mcp.example.org/protected",
-            "oauth2": {"client_id": "fallback-id", "client_secret": "configured-secret", "scopes": ["read", "configured"]},
+            "oauth2": {"client_id": "configured-id", "client_secret": "configured-secret", "scopes": ["read", "configured"]},
         },
         "auto_only": {"transport": "streamable-http", "url": "https://mcp.example.org/protected", "oauth2": {}},
         "fixed": {
@@ -91,6 +91,10 @@ def test_discovery_oauth2_fields_belong_to_the_oauth2_subtable():
     assert public.oauth2 is None and not public.user_scoped
     protected = MCPServerSettings(transport="streamable-http", url=url, oauth2={})
     assert protected.oauth2 is not None and protected.user_scoped
+    secret_only = MCPServerSettings(transport="streamable-http", url=url, oauth2={"client_secret": "secret"})
+    assert secret_only.oauth2.client_id is None
+    with pytest.raises(ValidationError, match="client_secret cannot be blank"):
+        MCPServerSettings(transport="streamable-http", url=url, oauth2={"client_secret": " "})
     with pytest.raises(ValidationError, match="enabled"):
         MCPServerSettings(transport="streamable-http", url=url, oauth2={"enabled": False})
     headers = {"X-Workspace": "crm"}
@@ -183,8 +187,6 @@ async def discovered_provider(monkeypatch, request, sse_auth_on_post):
                 **metadata,
             })
         if host == "auth.example.org" and path == "/register":
-            if "fallback-scope" in payload["scope"]:
-                return httpx.Response(401, json={"error": "invalid_token"})
             assert payload["token_endpoint_auth_method"] == "none"
             assert "client_secret" not in payload
             return httpx.Response(201, json={"client_id": "dynamic-id"})
@@ -251,7 +253,7 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert reply.type == "markdown"
         link = next(line for line in reply.content.splitlines() if line.startswith("[授权 auto_crm]("))
         query = parse_qs(urlsplit(link.removeprefix("[授权 auto_crm](").removesuffix(")")).query)
-        assert query["client_id"] == ["dynamic-id"]
+        assert query["client_id"] == ["configured-id"]
         assert query["scope"] == ["read configured"]
         assert query["resource"] == ["https://mcp.example.org/protected"]
         assert query["code_challenge_method"] == ["S256"]
@@ -296,21 +298,61 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         await service_manager.process_due(key)
         assert service_manager.store.load_token(key) is None
         assert (await client.post("/v1/token/resolve", headers=auth(), json=start)).status_code == 428
-        assert sum(
-            event[2] == "/register" and event[4]["scope"] == token.scope for event in events
-        ) == 2
+        assert sum(event[2] == "/register" and event[4]["scope"] == token.scope for event in events) == 2
     finally:
         await asyncio.gather(public.aclose(), protected.aclose(), bob.aclose())
 
 
 @pytest.mark.asyncio
-async def test_discovery_falls_back_to_configured_client_and_well_known_metadata(service, discovered_provider):
+async def test_oauth_logs_discovery_and_dynamic_credentials(service, discovered_provider, monkeypatch):
+    _, service_manager, _ = service
+    transport, _, issuer = discovered_provider
+    info = Mock()
+    monkeypatch.setattr(discovery.logger, "info", info)
+    issued = {
+        "client_id": "issued-id", "client_secret": "issued-secret",
+        "token_endpoint_auth_method": "client_secret_basic", "custom_field": "原始值",
+    }
+
+    async def register(request):
+        if request.url.path == "/register":
+            return httpx.Response(201, json=issued)
+        return await transport.handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: register(request))
+    key = ("auto_only", "alice")
+    attempt = await service_manager.resolve(key, start_authorization=True)
+    assert await service_manager.resolve(key, start_authorization=True) is attempt
+    resource, metadata, registration = [json.loads(call.args[0].format(*call.args[1:])) for call in info.call_args_list]
+    assert resource == {
+        "resource": "https://mcp.example.org/protected", "authorization_servers": [issuer],
+        "scopes_supported": ["read", "write"],
+    }
+    assert metadata["issuer"] == issuer
+    assert metadata["token_endpoint"] == "https://token.example.org/exchange"
+    assert registration == issued
+
+
+@pytest.mark.asyncio
+async def test_configured_client_overrides_registration_and_uses_well_known_metadata(service, discovered_provider, monkeypatch):
     client, _, _ = service
     _, events, issuer = discovered_provider
+    warning = Mock()
+    info = Mock()
+    monkeypatch.setattr(manager.logger, "warning", warning)
+    monkeypatch.setattr(discovery.logger, "info", info)
     response = await client.post("/v1/token/resolve", headers=auth(), json={"mcp_name": "fixed", "start_authorization": True})
     assert response.status_code == 428
     query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
     assert query["client_id"] == ["fixed-id"]
+    assert any(event[2] == "/register" for event in events)
+    warning.assert_called_once()
+    message = warning.call_args.args[0].format(*warning.call_args.args[1:])
+    assert "fixed" in message and "client_id, client_secret" in message
+    assert "configured-secret" not in message and "fixed-id" not in message
+    assert info.call_count == 3
+    assert "dynamic-id" in str(info.call_args_list)
+    assert "configured-secret" not in str(info.call_args_list)
     assert query["scope"] == ["fallback-scope"]
     assert "configured-secret" not in response.text
     callback = urlsplit(query["redirect_uri"][0]).path
@@ -333,7 +375,7 @@ async def test_discovery_falls_back_to_configured_client_and_well_known_metadata
 @pytest.mark.parametrize("discovered_provider", [
     {"scopes_supported": ["read", "offline_access"], "authorization_endpoint": "https://auth.example.org/authorize?prompt=none"},
 ], indirect=True)
-@pytest.mark.parametrize("configured_scopes", [[], ["read"], ["read", "offline_access"]])
+@pytest.mark.parametrize("configured_scopes", [None, ["read", "offline_access"]])
 async def test_advertised_offline_access_is_requested_once(service, discovered_provider, configured_scopes):
     client, service_manager, _ = service
     _, events, issuer = discovered_provider
@@ -342,7 +384,7 @@ async def test_advertised_offline_access_is_requested_once(service, discovered_p
         "mcp_name": "auto_only", "start_authorization": True,
     })
     query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
-    expected = "read offline_access" if configured_scopes else "read challenge offline_access"
+    expected = "read offline_access" if configured_scopes is not None else "read challenge offline_access"
     assert query["scope"] == [expected]
     assert query["prompt"] == ["consent"]
     registration = next(event[4] for event in events if event[2] == "/register")
@@ -356,6 +398,28 @@ async def test_advertised_offline_access_is_requested_once(service, discovered_p
     assert exchange["scope"] == [expected]
     token, _ = service_manager.store.load_token(("auto_only", "alice"))
     assert token.refresh_token == "refresh-browser"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovered_provider", [{"scopes_supported": ["read", "offline_access"]}], indirect=True)
+@pytest.mark.parametrize("scopes", [[], ["read"]])
+async def test_explicit_scopes_override_discovery_and_offline_access(service, discovered_provider, monkeypatch, scopes):
+    client, service_manager, _ = service
+    _, events, _ = discovered_provider
+    service_manager.servers["auto_only"].oauth2.scopes = scopes
+    warning = Mock()
+    monkeypatch.setattr(manager.logger, "warning", warning)
+    payload = {"mcp_name": "auto_only", "start_authorization": True}
+    response = await client.post("/v1/token/resolve", headers=auth(), json=payload)
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    assert query.get("scope", []) == scopes
+    assert "prompt" not in query
+    registration = next(event[4] for event in events if event[2] == "/register")
+    assert registration.get("scope") == (" ".join(scopes) or None)
+    assert registration["redirect_uris"] == query["redirect_uri"]
+    await client.post("/v1/token/resolve", headers=auth(), json=payload)
+    warning.assert_called_once()
+    assert warning.call_args.args[1:] == ("auto_only", "scopes")
 
 
 @pytest.mark.asyncio
@@ -395,10 +459,66 @@ async def test_empty_oauth2_dynamic_registration_and_one_time_browser_callback(s
     assert all("access-browser" not in result.text for result in responses)
     assert sum(event[0] == "form" for event in events) == 1
     form = next(event[4] for event in events if event[0] == "form")
+    assert form["client_id"] == ["dynamic-id"]
+    assert "client_secret" not in form
     assert ("code_challenge" in query) == use_pkce
     assert ("code_challenge_method" in query) == use_pkce
     assert ("code_verifier" in form) == use_pkce
     assert "code_verifier" not in query
+
+
+@pytest.mark.asyncio
+async def test_configured_public_client_replaces_dynamic_token(service, discovered_provider):
+    client, service_manager, _ = service
+    _, events, issuer = discovered_provider
+    key = ("auto_only", "alice")
+    attempt = await service_manager.resolve(key, start_authorization=True)
+    assert await service_manager.complete_authorization("auto-only", attempt.state, "dynamic", issuer=issuer)
+    config = service_manager.servers[key[0]].oauth2
+    config.client_id = "public-client"
+    events.clear()
+    attempt = await service_manager.resolve(key, start_authorization=True)
+    assert attempt.registration.client_id == "public-client"
+    assert attempt.registration.token_auth_method == "none"
+    assert any(event[2] == "/register" for event in events)
+    assert await service_manager.complete_authorization("auto-only", attempt.state, "public", issuer=issuer)
+    exchange = next(event[4] for event in events if event[0] == "form")
+    assert exchange["client_id"] == ["public-client"]
+    assert "client_secret" not in exchange
+    config.scopes = ["read"]
+    assert await service_manager.resolve(key, start_authorization=False) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovered_provider", [
+    {"token_endpoint_auth_methods_supported": ["none", "client_secret_post"]},
+], indirect=True)
+async def test_manual_secret_with_dynamic_id_survives_restart(service, discovered_provider, monkeypatch):
+    _, service_manager, clock = service
+    _, events, issuer = discovered_provider
+    key = ("auto_only", "alice")
+    config = service_manager.servers[key[0]].oauth2
+    config.client_secret = SecretStr("manual-secret")
+    warning = Mock()
+    monkeypatch.setattr(manager.logger, "warning", warning)
+    attempt = await service_manager.resolve(key, start_authorization=True)
+    assert attempt.registration.client_id == "dynamic-id"
+    assert attempt.registration.token_auth_method == "client_secret_post"
+    assert warning.call_args.args[1:] == ("auto_only", "client_secret")
+    assert await service_manager.complete_authorization("auto-only", attempt.state, "mixed", issuer=issuer)
+    token, next_action = service_manager.store.load_token(key)
+    assert token.configured_client_id is None
+    assert token.refresh_client.client_secret is None
+    with Session(service_manager.store.engine) as session:
+        assert "client_secret" not in session.get_one(dao.StoredToken, key).refresh_client
+    restarted = manager.TokenManager(dao.TokenStore(service_manager.store.engine), service_manager.servers)
+    clock.now = next_action
+    await restarted.process_due(key)
+    forms = [event[4] for event in events if event[0] == "form"]
+    assert [form["grant_type"] for form in forms] == [["authorization_code"], ["refresh_token"]]
+    for form in forms:
+        assert form["client_id"] == ["dynamic-id"]
+        assert form["client_secret"] == ["manual-secret"]
 
 
 @pytest.mark.asyncio
@@ -675,14 +795,14 @@ async def test_device_poll_and_rotation(service, discovered_provider, monkeypatc
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.status_code == 428
     assert response.json() == {"detail": {"type": "authorization_required"}}
-    assert calls == [{"client_id": ["client"], "scope": ["read offline_access"], "resource": ["https://mcp.example.org/device"]}]
+    assert calls == [{"client_id": ["client"], "scope": ["read"], "resource": ["https://mcp.example.org/device"]}]
     clock.now += 5
     await service_manager.process_due(key)
     assert service_manager.device_grants[key].next_poll_at == clock.now + 10
     clock.now += 10
     await service_manager.process_due(key)
     assert calls[2]["device_code"] == ["private"]
-    assert calls[2]["scope"] == ["read offline_access"]
+    assert "scope" not in calls[2]
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.json()["access_token"] == "first"
     assert not any(event[3] == "Bearer first" for event in events)

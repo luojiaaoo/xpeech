@@ -431,20 +431,22 @@ class OAuth2DeviceCodeConfig(BaseModel):
 
 
 class MCPOAuth2Config(BaseModel):
-    """自动发现时的可选配置。客户端凭据用于预注册回退，scopes 用于追加权限。"""
+    """显式配置的客户端凭据和权限范围优先于动态注册和自动发现。"""
 
     model_config = ConfigDict(extra="forbid")
 
     client_id: str | None = Field(default=None, min_length=1)
     client_secret: SecretStr | None = None
-    scopes: list[str] = Field(default_factory=list)
+    scopes: list[str] | None = None
 
     @model_validator(mode="after")
     def validate_client_settings(self) -> "MCPOAuth2Config":
-        """校验客户端 ID 和独立的 scope 值，便于与服务端的权限列表合并。"""
+        """客户端 ID、密钥和权限可独立覆盖自动发现的值。"""
         if self.client_id is not None and not self.client_id.strip():
             raise ValueError("MCP OAuth2 client_id cannot be blank")
-        if any(not scope or any(char.isspace() for char in scope) for scope in self.scopes):
+        if self.client_secret is not None and not self.client_secret.get_secret_value().strip():
+            raise ValueError("MCP OAuth2 client_secret cannot be blank")
+        if any(not scope or any(char.isspace() for char in scope) for scope in self.scopes or []):
             raise ValueError("MCP OAuth2 scopes must be nonempty individual values")
         return self
 

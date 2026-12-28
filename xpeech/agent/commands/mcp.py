@@ -26,8 +26,10 @@ async def _resolve(client: httpx.AsyncClient, name: str) -> str | None:
         link = authorization_link(f"授权 {name}", result)
         if link:
             return link
-        if result.get("reason") in {"client_registration_required", "client_auth_unsupported"}:
-            return f"{name} 需要预注册的 `client_id`。机密客户端还需要 `client_secret`。"
+        if result.get("reason") == "client_registration_required":
+            return f"{name} 未取得动态客户端 ID，请配置 `client_id`。"
+        if result.get("reason") == "client_auth_unsupported":
+            return f"{name} 的客户端认证方式与授权服务不匹配，请核对 `client_secret` 和服务支持的认证方式。"
         if result.get("reason") == "client_issuer_changed":
             return f"{name} 的授权服务已变更，请联系管理员核对服务配置。"
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

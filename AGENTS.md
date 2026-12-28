@@ -871,18 +871,20 @@ transport = "streamable-http"
 url = "https://mcp.example.com/mcp"
 
 [tool.mcp_servers.crm.oauth2]
-# client_id = "预注册客户端 ID"
-# client_secret = "预注册机密客户端密钥"
+# client_id = "指定的客户端 ID"
+# client_secret = "指定的客户端密钥"
 # scopes = ["crm:read"]
 ```
 
-需要 OAuth2 时，在服务配置中写 `oauth2 = {}` 或声明上面的空子表。支持动态注册时空表即可，预注册凭据和额外 scope 填在子表内。服务须使用 `streamable-http` 或 `sse`，通过 HTTPS 连接并校验 TLS 证书，且不能同时配置 `command_authorization_token_template` 或 `headers`。SSE 使用 GET 建立事件流，向服务端公布的同源地址 POST 消息。两类请求均携带授权后的 Bearer 令牌。
+需要 OAuth2 时，在服务配置中写 `oauth2 = {}` 或声明上面的空子表。支持动态注册时空表即可，可在子表内分别指定客户端 ID、密钥和权限范围。服务须使用 `streamable-http` 或 `sse`，通过 HTTPS 连接并校验 TLS 证书，且不能同时配置 `command_authorization_token_template` 或 `headers`。SSE 使用 GET 建立事件流，向服务端公布的同源地址 POST 消息。两类请求均携带授权后的 Bearer 令牌。
 
 令牌服务对 MCP 地址发出一次 GET 请求，只读取响应头。收到 `401` 时优先使用 `WWW-Authenticate` 中的同源 `resource_metadata` 地址。没有可用地址时依次查找服务路径和根路径下的 well-known 资源元数据。未发布资源元数据时，直接查询该地址的授权服务元数据。明确配置的 `scopes` 优先，其次使用挑战头的 `scope`，最后使用资源元数据中的 `scopes_supported`。
 
-每次发起新授权时优先向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+授权服务提供动态注册端点时，Xpeech 先尝试注册，再分别用配置中的 `client_id` 和 `client_secret` 覆盖对应值。动态注册只返回 ID 时，可单独填写 `client_secret`，使用该 ID 和配置密钥换取及刷新令牌。服务商须支持相应的客户端认证方式。动态注册不可用时，使用配置中的 `client_id`。配置 `scopes` 后只请求列出的权限，`scopes = []` 省略请求中的 `scope` 参数，由服务商决定默认权限。每次新授权使用覆盖配置时，令牌服务记录一条 WARNING 日志，列出服务名和字段名。
 
-授权服务在 `scopes_supported` 中声明 `offline_access`，且 `grant_types_supported` 包含 `refresh_token` 或省略该字段时，Xpeech 自动将 `offline_access` 加入本次授权范围。动态注册、授权码和设备码流程共用这个范围。授权码链接同时携带 `prompt=consent`，请用户确认离线访问权限。服务商签发刷新令牌后，令牌服务会在访问令牌到期前自动续期。
+授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+
+省略 `scopes` 时，如果授权服务在 `scopes_supported` 中声明 `offline_access`，且 `grant_types_supported` 包含 `refresh_token` 或省略该字段，Xpeech 自动追加 `offline_access`。显式指定权限时，需将 `offline_access` 写入列表才能请求离线访问。动态注册、授权码和设备码流程共用同一范围。申请离线访问时，授权码链接携带 `prompt=consent`。服务商签发刷新令牌后，令牌服务会在访问令牌到期前自动续期。
 
 重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「MCP 授权成功」后重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
@@ -896,9 +898,9 @@ url = "https://mcp.example.com/mcp"
 
 #### MCP OAuth 数据表
 
-令牌服务启动时在 PostgreSQL 中创建 `mcp_oauth_tokens` 表，主键为 `(mcp_name, user_id)`。成功取得令牌后，保存资源地址、已授予权限、令牌、有效期和下次维护时间。时间字段使用 Unix 秒。预注册客户端 ID 用于核对服务配置，密钥从配置读取。只有存在刷新令牌时，才会在 `refresh_client` JSON 列保存刷新所需的令牌端点、客户端身份、认证方式及动态密钥。访问令牌、刷新令牌和动态密钥均以明文保存，请限制数据库和备份的访问权限。刷新时原子更新令牌和刷新凭据。服务启动时清理已移除或关闭 OAuth2 的服务记录，令牌过期且无法刷新时删除对应记录。
+令牌服务启动时在 PostgreSQL 中创建 `mcp_oauth_tokens` 表，主键为 `(mcp_name, user_id)`。成功取得令牌后，保存资源地址、已授予权限、令牌、有效期和下次维护时间。时间字段使用 Unix 秒。手动指定的客户端 ID 用于核对服务配置，手动密钥从配置读取。只有存在刷新令牌时，才会在 `refresh_client` JSON 列保存刷新所需的令牌端点、客户端身份、认证方式及动态密钥。访问令牌、刷新令牌和动态密钥均以明文保存，请限制数据库和备份的访问权限。刷新时原子更新令牌和刷新凭据。服务启动时清理已移除或关闭 OAuth2 的服务记录，令牌过期且无法刷新时删除对应记录。
 
-待确认的授权链接、一次性 `state`、PKCE 验证值、设备码、轮询计划和追加权限请求保存在令牌服务内存中。重新获取链接失败时，原链接和设备码轮询在有效期内继续可用。重启后已签发的令牌仍可使用，未完成的授权需要重新发送 `/mcp-auth`。预注册机密客户端的颁发者和令牌端点仅在本次运行中绑定，重启后发起新授权时重新发现。
+待确认的授权链接、一次性 `state`、PKCE 验证值、设备码、轮询计划和追加权限请求保存在令牌服务内存中。重新获取链接失败时，原链接和设备码轮询在有效期内继续可用。重启后已签发的令牌仍可使用，未完成的授权需要重新发送 `/mcp-auth`。使用配置密钥时，颁发者和令牌端点仅在本次运行中绑定，重启后发起新授权时重新发现。
 
 stdio Server 示例：
 

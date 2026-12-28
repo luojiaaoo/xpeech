@@ -88,7 +88,7 @@ class TokenStore:
                 include={"token_url", "client_id", "dynamic", "token_auth_method", "client_secret_expires_at"},
                 exclude_none=True,
             )
-            if client.dynamic and client.client_secret:
+            if client.client_secret:
                 credentials["client_secret"] = client.client_secret.get_secret_value()
         with Session(self.engine) as session:
             session.merge(StoredToken(
