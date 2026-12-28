@@ -34,14 +34,14 @@ def make_response(
     async def chunks():
         if content is not None:
             yield "content", content
-        for index, tool_call in enumerate(tool_calls or []):
+        for index, tool_call_request in enumerate(tool_calls or []):
             yield (
                 "tool_calls",
                 ToolCallChunk(
                     index=index,
-                    id=tool_call.id,
-                    name=tool_call.name,
-                    arguments=json.dumps(tool_call.arguments, ensure_ascii=False),
+                    id=tool_call_request.id,
+                    name=tool_call_request.name,
+                    arguments=json.dumps(tool_call_request.arguments, ensure_ascii=False),
                 ),
             )
 
@@ -203,12 +203,12 @@ async def test_agent_loop_records_final_response_and_aggregated_usage(tmp_path: 
     async def fake_tool():
         return "tool result"
 
-    tool_call = ToolCallRequest(id="call-1", name="fake_tool", arguments={})
+    tool_call_request = ToolCallRequest(id="call-1", name="fake_tool", arguments={})
     responses = iter(
         [
             make_response(
                 content="working",
-                tool_calls=[tool_call],
+                tool_calls=[tool_call_request],
                 tool_call_funcs={"fake_tool": fake_tool},
                 usage=usages[0],
             ),

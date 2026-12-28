@@ -171,12 +171,12 @@ class AgentLoop:
             session_id=session_id,
         )) as executions:
             async for execution in executions:
-                tool_call = execution.call
+                tool_call_request = execution.call
                 result = execution.value
                 success = execution.succeeded
                 duration_seconds = execution.duration_seconds
 
-                def append_tool_result_messages_yaml(tool_call: ToolCallRequest, result_: Any):
+                def append_tool_result_messages_yaml(tool_call_request: ToolCallRequest, result_: Any):
                     """将一次工具调用结果转换为对话历史消息。"""
                     # 创建工具调用结果消息
                     if isinstance(result_, str):
@@ -184,7 +184,7 @@ class AgentLoop:
                             messages_yaml, turn_messages,
                             {
                                 "role": "tool",
-                                "tool_call_id": tool_call.id,
+                                "tool_call_id": tool_call_request.id,
                                 "content": result_,
                             }
                         )
@@ -202,7 +202,7 @@ class AgentLoop:
                             messages_yaml, turn_messages,
                             {
                                 "role": "tool",
-                                "tool_call_id": tool_call.id,
+                                "tool_call_id": tool_call_request.id,
                                 "content": others,
                             }
                         )
@@ -234,7 +234,7 @@ class AgentLoop:
                         decision = question_event.answer
                         if not timed_out and "confirm" in decision and "cancel" not in decision:
                             execution_result = await self.tool_executor.execute_function(
-                                tool_call,
+                                tool_call_request,
                                 request.execution_function,
                                 arguments,
                                 loop_count=loop_count,
@@ -257,13 +257,13 @@ class AgentLoop:
                             success = False
                             result = "执行确认回复格式异常，工具未执行。"
 
-                        append_tool_result_messages_yaml(tool_call, result)
+                        append_tool_result_messages_yaml(tool_call_request, result)
                         tool_result_content = result
                     elif isinstance(execution.value, SendFileRequest):
                         # 发送文件
                         logger.info("Sending file {}", execution.value.source)
                         tool_result_content = f"文件已发送：{execution.value.source}"
-                        append_tool_result_messages_yaml(tool_call, tool_result_content)
+                        append_tool_result_messages_yaml(tool_call_request, tool_result_content)
                         yield {"event": "send_file", "context": execution.value.source}
                     elif isinstance(execution.value, QuestionRequest):
                         # 等待用户输入
@@ -283,19 +283,19 @@ class AgentLoop:
                         # 覆盖方法调用的时间，遵守实际用户回答耗时
                         duration_seconds = time.perf_counter() - question_start_time
                         answer = question_event.answer
-                        append_tool_result_messages_yaml(tool_call, answer)
+                        append_tool_result_messages_yaml(tool_call_request, answer)
                         tool_result_content = answer
                     else:
                         raise TypeError(
-                            f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call.name})"
+                            f"未处理的交互请求类型: {type(execution.value).__name__} (tool={tool_call_request.name})"
                         )
                 else:
-                    append_tool_result_messages_yaml(tool_call, result)
+                    append_tool_result_messages_yaml(tool_call_request, result)
                     tool_result_content = result
 
                 tool_call_result = {
-                    "id": tool_call.id,
-                    "name": tool_call.name,
+                    "id": tool_call_request.id,
+                    "name": tool_call_request.name,
                     "result": tool_result_content,
                     "duration_seconds": duration_seconds,
                 }

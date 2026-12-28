@@ -231,9 +231,9 @@ class MemoryConsolidator:
 
         execution_results = []
         # 同一模型响应中的多个保存调用也必须按顺序执行。
-        for tool_call in response.tool_calls:
+        for tool_call_request in response.tool_calls:
             async for execution in self._execute_tools(
-                [tool_call], tool_call_funcs=response.tool_call_funcs, not_interactive=True,
+                [tool_call_request], tool_call_funcs=response.tool_call_funcs, not_interactive=True,
             ):
                 execution_results.append(execution)
         saved = any(execution.call.name == "save_memory" and execution.succeeded for execution in execution_results)

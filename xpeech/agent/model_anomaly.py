@@ -23,13 +23,13 @@ class ModelAnomalyGuard:
 
     def observe_tool_calls(self, tool_calls: list[ToolCallRequest]) -> list[dict[str, str]]:
         reminders = []
-        for tool_call in tool_calls:
-            if tool_call.name in {"sleep", "wait_tool"}:
+        for tool_call_request in tool_calls:
+            if tool_call_request.name in {"sleep", "wait_tool"}:
                 self._previous_tool_call = None
                 self._repeated_tool_call_count = 0
                 continue
 
-            signature = (tool_call.name, json.dumps(tool_call.arguments, sort_keys=True, ensure_ascii=False))
+            signature = (tool_call_request.name, json.dumps(tool_call_request.arguments, sort_keys=True, ensure_ascii=False))
             if signature == self._previous_tool_call:
                 self._repeated_tool_call_count += 1
             else:
@@ -39,7 +39,7 @@ class ModelAnomalyGuard:
             if self._repeated_tool_call_count == self.REPEATED_TOOL_CALL_THRESHOLD:
                 reminders.append(build_system_reminder(
                     self.REPEATED_TOOL_CALL_PROMPT.format(
-                        tool_name=tool_call.name,
+                        tool_name=tool_call_request.name,
                         observed_count=self._repeated_tool_call_count,
                     ),
                     message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER,
