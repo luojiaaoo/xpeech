@@ -27,16 +27,14 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from loguru import logger
 from yarl import URL
 
-from .....exceptions import PathProtectionError
-from .....utils.channel_jwt import UserJWTAuth
+from .....utils.jwt_auth import InternalToken, JWTAuth, create_token
 from .....utils.ids import generate_session_id, validate_session_id
-from .....utils.internal_jwt import create_internal_access_token
 from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat
 from ..backend import chat_status, open_chat, open_chat_sync, submit_question
 from ..dao import User
 from ..history import JsonlEventHistoryRepository
 
-UserDependency = Callable[..., Awaitable[User | UserJWTAuth] | User | UserJWTAuth]
+UserDependency = Callable[..., Awaitable[User | JWTAuth] | User | JWTAuth]
 
 
 class _SSEEventCollector:
@@ -76,21 +74,19 @@ class _SSEEventCollector:
         self._buffer = ""
 
 
-def _history_identity(user: User | UserJWTAuth) -> tuple[str, str]:
-    if isinstance(user, UserJWTAuth):
-        return user.user_id, user.channel
+def _history_identity(user: User | JWTAuth) -> tuple[str, str]:
     return user.user_id, user.channel
 
 
 def _validated_chat_session_id(session_id: str) -> str:
     try:
         return validate_session_id(session_id)
-    except PathProtectionError:
+    except ValueError:
         raise HTTPException(422, "x-session-id 必须是规范的小写 UUIDv7") from None
 
 
-def _validated_sender_name(user: User | UserJWTAuth, sender_name: str | None) -> str:
-    if sender_name is None and isinstance(user, UserJWTAuth):
+def _validated_sender_name(user: User | JWTAuth, sender_name: str | None) -> str:
+    if sender_name is None and isinstance(user, JWTAuth):
         raise HTTPException(422, "嵌入聊天必须提供 x-sender-name")
     try:
         resolved = user.username if sender_name is None else unquote(sender_name, errors="strict").strip()
@@ -101,8 +97,8 @@ def _validated_sender_name(user: User | UserJWTAuth, sender_name: str | None) ->
     return resolved
 
 
-def _backend_auth(user: User | UserJWTAuth) -> BackendAuthParams:
-    if isinstance(user, UserJWTAuth):
+def _backend_auth(user: User | JWTAuth) -> BackendAuthParams:
+    if isinstance(user, JWTAuth):
         return BackendJWTParams(jwt_token=user.token)
     return BackendUserParams(user_id=user.user_id, channel=user.channel)
 
@@ -143,7 +139,7 @@ def create_proxy_router(
     cookie_name: str,
 ) -> APIRouter:
     router = APIRouter(prefix="/api")
-    CurrentUser = Annotated[User | UserJWTAuth, Depends(current_user_dependency)]
+    CurrentUser = Annotated[User | JWTAuth, Depends(current_user_dependency)]
     AdminUser = Annotated[User, Depends(admin_user_dependency)]
 
     def chat_session_id(
@@ -168,7 +164,7 @@ def create_proxy_router(
     async def load_history_session(session_id: str, user: CurrentUser):
         try:
             session_id = validate_session_id(session_id)
-        except PathProtectionError:
+        except ValueError:
             raise HTTPException(422, "session_id 必须是规范的小写 UUIDv7") from None
         user_id, channel = _history_identity(user)
         events = await history.load(user_id, session_id, channel=channel)
@@ -545,7 +541,7 @@ def create_proxy_router(
             upstream = await client.get(
                 upstream_url,
                 headers={
-                    "authorization": f"Bearer {create_internal_access_token()}",
+                    "authorization": f"Bearer {create_token(InternalToken())}",
                 },
                 params=request.query_params.multi_items(),
             )

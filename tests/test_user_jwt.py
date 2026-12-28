@@ -10,23 +10,21 @@ from fastapi.testclient import TestClient
 from xpeech.agent.loop import AgentLoop, QuestionEvent
 from xpeech.agent.server.api import app
 from xpeech.config.settings import settings
-from xpeech.exceptions import PathProtectionError
-from xpeech.utils import channel_jwt
-from xpeech.utils.channel_jwt import ChannelJWTAuth, ChannelTokenParams, UserJWTAuth, UserTokenParams, create_token
-from xpeech.utils.internal_jwt import create_internal_access_token
+from xpeech.utils.jwt_auth import (
+    ChannelToken, InternalToken, VerifyChannelToken, create_token, verify_token,
+)
 
 
 def user_headers(user_id="alice"):
-    token = create_token(UserTokenParams("web_client", user_id=user_id))
+    token = create_token(ChannelToken("web_client", user_id=user_id))
     return {"Authorization": f"Bearer {token}", "x-session-id": "00000000-0000-7000-8000-000000000000"}
 
 
 def test_user_identity_is_validated_once_and_read_only(monkeypatch):
-    token = create_token(UserTokenParams("web_client", user_id="alice"))
+    token = create_token(ChannelToken("web_client", user_id="alice"))
     decode = Mock(wraps=jwt.decode)
-    monkeypatch.setattr(channel_jwt.jwt, "decode", decode)
-    auth = UserJWTAuth(token)
-    assert isinstance(auth, ChannelJWTAuth)
+    monkeypatch.setattr(jwt, "decode", decode)
+    auth = verify_token(VerifyChannelToken(token))
     assert auth.user_id == "alice"
     assert auth.claims["sub"] == "alice"
     with pytest.raises(AttributeError):
@@ -44,8 +42,11 @@ def test_user_auth_rejects_missing_or_invalid_subject(subject):
         claims, settings.jwt.channels["web_client"].secret_key,
         algorithm=settings.jwt.algorithm, headers={"kid": "web_client"},
     )
-    with pytest.raises(jwt.InvalidTokenError):
-        UserJWTAuth(token)
+    if subject is None:
+        assert verify_token(VerifyChannelToken(token)).user_id is None
+    else:
+        with pytest.raises(jwt.InvalidTokenError):
+            verify_token(VerifyChannelToken(token))
     response = TestClient(app).post(
         "/answer_question", data={"answer": "yes"},
         headers={"Authorization": f"Bearer {token}", "x-user-id": "alice", "x-session-id": "00000000-0000-7000-8000-000000000000"},
@@ -55,8 +56,8 @@ def test_user_auth_rejects_missing_or_invalid_subject(subject):
 
 @pytest.mark.parametrize("user_id", ["", "../bob", "x" * 129])
 def test_signer_rejects_invalid_user_id(user_id):
-    with pytest.raises(PathProtectionError):
-        create_token(UserTokenParams("web_client", user_id=user_id))
+    with pytest.raises(ValueError):
+        create_token(ChannelToken("web_client", user_id=user_id))
 
 
 @pytest.mark.parametrize("method, path", [
@@ -65,7 +66,7 @@ def test_signer_rejects_invalid_user_id(user_id):
 ])
 @pytest.mark.parametrize("user_id", [None, "alice"])
 def test_user_endpoints_reject_channel_only_tokens(method, path, user_id):
-    token = create_token(ChannelTokenParams("web_client"))
+    token = create_token(ChannelToken("web_client"))
     headers = {"Authorization": f"Bearer {token}"}
     if user_id is not None:
         headers["x-user-id"] = user_id
@@ -131,7 +132,7 @@ def test_internal_user_parameters_are_used_directly(user_id, monkeypatch):
         return []
 
     monkeypatch.setattr(feishu_service, "list_scheduled_tasks", list_tasks)
-    token = create_internal_access_token()
+    token = create_token(InternalToken())
     response = TestClient(feishu_service.app).get(
         "/schedules", headers={"Authorization": f"Bearer {token}", "x-user-id": user_id},
     )

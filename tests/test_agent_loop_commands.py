@@ -17,7 +17,7 @@ from xpeech.agent.server.routes.chat import router
 from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.provider.schema import LLMResponse
-from xpeech.utils.security.sandbox.shell_command_env import decode_shell_user_token
+from xpeech.utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
 
 
 @pytest.fixture(autouse=True)
@@ -200,7 +200,7 @@ async def test_feishu_auth_uses_standard_assistant_sse(
         assert kwargs["json"] == {"scopes": FEISHU_AUTH_SCOPES}
         scheme, token = kwargs["headers"]["Authorization"].split()
         assert scheme == "Bearer"
-        assert decode_shell_user_token(token) == "alice"
+        assert verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id == "alice"
     agent_loop.chat.assert_not_awaited()
     agent_loop.history.load.assert_not_awaited()
     agent_loop.history.save.assert_not_awaited()

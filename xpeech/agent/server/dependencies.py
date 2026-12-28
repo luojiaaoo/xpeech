@@ -6,9 +6,8 @@ from urllib.parse import unquote
 from fastapi import Depends, Form, Header, HTTPException, status
 
 from ...config.settings import settings
-from ...exceptions import PathProtectionError
 from ...utils.ids import validate_session_id
-from ...utils.channel_jwt import UserJWTAuth
+from ...utils.jwt_auth import JWTAuth
 from .auth import require_user_jwt
 from .context import lark_user_access_token_var
 from .schema import InputContent
@@ -26,7 +25,7 @@ def internal_user_id(
 
 
 def authenticated_user_id(
-    auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
 ) -> str:
     """Use only the verified JWT subject as the external user identity."""
     return auth.user_id
@@ -44,7 +43,7 @@ def session_id_header(
     """Validate the session ID from the request header."""
     try:
         return validate_session_id(session_id)
-    except PathProtectionError:
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid session_id",

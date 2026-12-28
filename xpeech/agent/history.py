@@ -41,9 +41,9 @@ class YamlHistoryRepository:
     @classmethod
     def _history_filename(cls, session_id: str, *, channel: str) -> str:
         """根据会话元数据生成规范的历史文件名。"""
-        if not session_id or not channel:
-            raise PathProtectionError("History session_id and channel must be non-empty")
         session_id = validate_session_id(session_id)
+        if not channel:
+            raise ValueError("History channel must be non-empty")
         fields = (
             ("channel", channel),
             ("session_id", session_id),
@@ -53,7 +53,7 @@ class YamlHistoryRepository:
     async def _user_history_dir(self, user_id: str) -> Path:
         """将用户 ID 编码为单层目录名，隔离各用户的历史文件。"""
         if not user_id:
-            raise PathProtectionError("History user_id must be non-empty")
+            raise ValueError("History user_id must be non-empty")
         directory = self._base_dir / quote(user_id, safe="").replace(".", "%2E")
         try:
             stat_result = await anyio.Path(directory).stat(follow_symlinks=False)
@@ -102,7 +102,7 @@ class YamlHistoryRepository:
                 session_id = validate_session_id(values["session_id"])
                 if path.name != self._history_filename(session_id, channel=values["channel"]):
                     raise ValueError("Non-canonical history filename")
-            except (ValueError, PathProtectionError):
+            except ValueError:
                 try:
                     await entry.unlink()
                 except FileNotFoundError:

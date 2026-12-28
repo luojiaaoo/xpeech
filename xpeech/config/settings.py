@@ -221,12 +221,15 @@ class LLMConfig(BaseModel):
 
         return self._api_key_selector.next(self._api_keys)
 
+JWT_CHANNEL_NAME_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+
+
 class WebExtraChannelConfig(BaseModel):
     """A custom channel available through the web login page."""
 
     model_config = ConfigDict(extra="forbid")
 
-    channel: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+    channel: str = Field(pattern=JWT_CHANNEL_NAME_PATTERN)
     system_name: str = Field(min_length=1, pattern=r"\S")
     recommended_questions: list[str] = Field(default_factory=list)
     organization_filter: list[Annotated[str, Field(min_length=1, pattern=r"\S")]] = Field(default_factory=list)
@@ -257,7 +260,7 @@ class JWTConfig(BaseModel):
         reserved_names = {"internal"}
         invalid_names: list[str] = []
         for name in names:
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}", name) or name in reserved_names:
+            if not re.fullmatch(JWT_CHANNEL_NAME_PATTERN, name) or name in reserved_names:
                 invalid_names.append(name)
         if invalid_names:
             raise ValueError(

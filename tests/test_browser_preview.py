@@ -12,7 +12,7 @@ from xpeech.agent.server.routes.public_file import preview_file
 from xpeech.agent.tools.browser_preview import BrowserPreviewArgs, build_browser_preview_tool
 from xpeech.agent.tools.helper import as_tool
 from xpeech.config.settings import settings
-from xpeech.utils.channel_jwt import UserTokenParams, create_token
+from xpeech.utils.jwt_auth import ChannelToken, create_token
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ def test_download_session_file_requires_valid_jwt(file_roots: tuple[Path, Path])
         params=params,
         headers={"Authorization": "Bearer invalid-token"},
     )
-    token = create_token(UserTokenParams("web_client", user_id=user_id))
+    token = create_token(ChannelToken("web_client", user_id=user_id))
     valid_token = client.get(
         url,
         params=params,
@@ -64,7 +64,7 @@ def test_download_api_resolves_tilde_against_user_home(file_roots, tmp_path, mon
     home = workspace_root / "home-api-user" / "home"
     home.mkdir(parents=True)
     (home / "result.txt").write_text("user data")
-    token = create_token(UserTokenParams("web_client", user_id="home-api-user"))
+    token = create_token(ChannelToken("web_client", user_id="home-api-user"))
 
     response = TestClient(app).get(
         "/files", params={"path": "~/result.txt"}, headers={"Authorization": f"Bearer {token}"}

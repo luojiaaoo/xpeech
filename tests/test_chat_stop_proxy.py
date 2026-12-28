@@ -9,7 +9,7 @@ from xpeech.subapp.channel.web_client import backend
 from xpeech.subapp.channel.web_client.dao import User
 from xpeech.subapp.channel.web_client.history import JsonlEventHistoryRepository
 from xpeech.subapp.channel.web_client.routes.proxy import create_proxy_router
-from xpeech.utils.channel_jwt import UserJWTAuth, UserTokenParams, create_token
+from xpeech.utils.jwt_auth import ChannelToken, VerifyChannelToken, create_token, verify_token
 
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 
@@ -20,9 +20,9 @@ SESSION_ID = "018f0000-0000-7000-8000-000000000001"
 def test_chat_control_proxy_forwards_verified_identity_session_and_response(
     tmp_path, monkeypatch, identity, upstream_status, action,
 ):
-    token = create_token(UserTokenParams("web_client", user_id="alice"))
+    token = create_token(ChannelToken("web_client", user_id="alice"))
     user = (
-        UserJWTAuth(token) if identity == "jwt"
+        verify_token(VerifyChannelToken(token)) if identity == "jwt"
         else User(user_id="alice", username="Alice", password_hash="unused")
     )
 
@@ -46,7 +46,7 @@ def test_chat_control_proxy_forwards_verified_identity_session_and_response(
         assert "x-user-id" not in request.headers
         assert "x-sender-name" not in request.headers
         forwarded_token = request.headers["authorization"].removeprefix("Bearer ")
-        assert UserJWTAuth(forwarded_token).user_id == "alice"
+        assert verify_token(VerifyChannelToken(forwarded_token)).user_id == "alice"
         if identity == "jwt":
             assert forwarded_token == token
         return httpx.Response(upstream_status, json=payload)

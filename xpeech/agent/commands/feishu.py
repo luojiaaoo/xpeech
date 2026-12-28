@@ -1,13 +1,11 @@
 """Start the backend chat command's Feishu device authorization."""
 
 import os
-from datetime import timedelta
 
 import httpx
 from loguru import logger
 
-from ...config.settings import settings
-from ...utils.security.sandbox.shell_command_env import create_shell_user_token
+from ...utils.jwt_auth import SHELL_USER_AUDIENCE, InternalUserToken, create_token
 
 
 async def authorize_feishu(user_id: str) -> str:
@@ -16,9 +14,7 @@ async def authorize_feishu(user_id: str) -> str:
         return "飞书授权服务未配置，请联系管理员。"
 
     try:
-        token = create_shell_user_token(
-            user_id, lifetime=timedelta(seconds=settings.jwt.access_token_expire_seconds),
-        )
+        token = create_token(InternalUserToken(user_id, SHELL_USER_AUDIENCE))
         async with httpx.AsyncClient(timeout=35) as client:
             response = await client.post(
                 f"{endpoint}/v1/authorization/start",

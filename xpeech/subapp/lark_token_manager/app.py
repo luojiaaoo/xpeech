@@ -25,7 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from ...config.settings import settings
 from ...utils.database import get_database_engine
 from ...utils.device_authorization import device_authorization_link
-from ...utils.security.sandbox.shell_command_env import decode_shell_user_token
+from ...utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
 from .dao import DeviceAuthorization, TokenSession, TokenStore
 
 DEVICE_AUTH_URL = "https://accounts.feishu.cn/oauth/v1/device_authorization"
@@ -398,7 +398,7 @@ async def manager_user(
     credentials: Annotated[HTTPAuthorizationCredentials, Depends(HTTPBearer())],
 ) -> str:
     try:
-        return decode_shell_user_token(credentials.credentials)
+        return verify_token(VerifyInternalUserToken(credentials.credentials, SHELL_USER_AUDIENCE)).user_id
     except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=401, detail="Invalid or expired token manager credential",

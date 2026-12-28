@@ -50,7 +50,7 @@ from xpeech.subapp.channel.feishu.config import DEFAULT_SESSION_ID
 from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
 from xpeech.subapp.channel.feishu.inbound import FeishuInbound
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType, FileData, Message, TextData
-from xpeech.utils.channel_jwt import UserJWTAuth
+from xpeech.utils.jwt_auth import VerifyChannelToken, verify_token
 from xpeech.utils.question import build_execution_question
 
 
@@ -227,7 +227,7 @@ async def test_sdk_stop_reaches_backend_while_feishu_chat_is_busy(monkeypatch):
         assert request.method == "POST"
         assert request.url == "http://backend.test/chat/stop"
         assert request.headers["x-session-id"] == DEFAULT_SESSION_ID
-        auth = UserJWTAuth(request.headers["authorization"].removeprefix("Bearer "))
+        auth = verify_token(VerifyChannelToken(request.headers["authorization"].removeprefix("Bearer ")))
         assert (auth.channel, auth.user_id) == ("feishu", "E1001")
         assert not request.content
         assert batches == [["om_0"]]

@@ -19,11 +19,11 @@ from xpeech.agent.tools.shell import ShellArgs
 from xpeech.config.settings import Settings, ShellConfig, ToolConfig, settings
 from xpeech.utils.security.sandbox import executor as executor_module
 from xpeech.utils.security.sandbox import session as session_module
-from xpeech.utils.security.sandbox import shell_command_env
+from xpeech.utils import jwt_auth
 from xpeech.utils.security.sandbox.isolation import NETWORK_SANDBOX_EXECUTABLES
 from xpeech.utils.security.sandbox.schema import CommandResult
 from xpeech.utils.security.sandbox.session import SandboxConnectionError, SandboxManager, SandboxSession
-from xpeech.utils.security.sandbox.shell_command_env import decode_shell_user_token
+from xpeech.utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
 
 
 @pytest.fixture(autouse=True)
@@ -142,7 +142,7 @@ async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, 
     session, spawn, _ = stubbed_sandbox
     loader = SkillsLoader(session.workspace, channel="web_client")
     issued_at = datetime.now(UTC).replace(microsecond=0)
-    monkeypatch.setattr(shell_command_env, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    monkeypatch.setattr(jwt_auth, "datetime", SimpleNamespace(now=lambda tz: issued_at))
     tokens = []
 
     async def capture(request):
@@ -153,7 +153,7 @@ async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, 
     for timeout_ms in (1_000, 120_000, 240_000, 120_000):
         await session.execute("true", timeout_ms, skills_loader=loader)
         token = tokens[-1]
-        assert decode_shell_user_token(token) == "test-user"
+        assert verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id == "test-user"
         claims = jwt.decode(
             token, settings.jwt.secret_key, algorithms=[settings.jwt.algorithm], audience="xpeech:shell-user",
         )
@@ -352,7 +352,7 @@ async def test_request_credentials_are_refreshed_without_replaying_commands(tmp_
         ]
         shell_tokens = [request["env"]["SHELL_USER_JWT"] for request in requests]
         assert len(set(shell_tokens)) == len(requests)
-        assert [decode_shell_user_token(token) for token in shell_tokens] == ["alice"] * len(requests)
+        assert [verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id for token in shell_tokens] == ["alice"] * len(requests)
         assert all("SHELL_USER_ID" not in r["env"] for r in requests)
     finally:
         user_id_var.reset(user_context)
@@ -467,7 +467,7 @@ async def test_reused_sandbox_gets_a_fresh_user_token_for_each_command(tmp_path,
     assert first_network == second_network
     assert session.config_id == config_id
     assert first_token != second_token
-    assert decode_shell_user_token(first_token) == decode_shell_user_token(second_token) == "test-user"
+    assert verify_token(VerifyInternalUserToken(first_token, SHELL_USER_AUDIENCE)).user_id == verify_token(VerifyInternalUserToken(second_token, SHELL_USER_AUDIENCE)).user_id == "test-user"
 
 
 @linux_sandbox

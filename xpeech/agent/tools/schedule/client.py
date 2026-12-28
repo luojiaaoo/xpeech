@@ -4,7 +4,7 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from ....utils.internal_jwt import create_internal_access_token
+from ....utils.jwt_auth import InternalToken, create_token
 
 
 async def feishu_request(
@@ -17,7 +17,7 @@ async def feishu_request(
     from ...server.server import app
 
     feishu_url = app.state.feishu_url
-    headers = {"Authorization": f"Bearer {create_internal_access_token()}"}
+    headers = {"Authorization": f"Bearer {create_token(InternalToken())}"}
     if user_id is not None:
         headers["x-user-id"] = user_id
     async with AsyncClient(timeout=60) as client:

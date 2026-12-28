@@ -12,7 +12,7 @@ from asyncer import asyncify
 from httpx_sse import EventSource
 from yarl import URL
 
-from ...utils.channel_jwt import UserTokenParams, create_token
+from ...utils.jwt_auth import ChannelToken, create_token
 from ...utils.helper import stack_ensure_aclosing
 from .schema import ChatEvent, ChatEventType, FileData, Message, TextData
 
@@ -74,7 +74,7 @@ def _backend_headers(
     """Sign for a user identity or pass through the supplied JWT."""
     if isinstance(auth, BackendJWTParams):
         return _passthrough_headers(auth.jwt_token, sender_name)
-    token = create_token(UserTokenParams(auth.channel, user_id=auth.user_id))
+    token = create_token(ChannelToken(auth.channel, user_id=auth.user_id))
     return _passthrough_headers(token, sender_name)
 
 

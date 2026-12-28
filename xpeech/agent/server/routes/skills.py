@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 
 from ....config.settings import settings
 from ....exceptions import PathProtectionError
-from ....utils.channel_jwt import UserJWTAuth
+from ....utils.jwt_auth import JWTAuth
 from ....utils.file_io import ensure_path, is_relative_path
 from ....utils.helper import resolve_path_without_symlinks
 from ....utils.ids import validate_user_id
@@ -22,7 +22,7 @@ def _user_workspace(user_id: str) -> Path:
     """Resolve a user workspace without allowing path traversal."""
     try:
         validated_user_id = validate_user_id(user_id)
-    except PathProtectionError:
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid user_id",
@@ -71,7 +71,7 @@ def _import_skill_file(data: bytes, workspace: Path) -> SkillInfo:
 
 @router.get("", response_model=list[SkillInfo])
 async def list_skills(
-    auth: Annotated[UserJWTAuth, Depends(require_user_jwt)],
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
     user_id: Annotated[str, Depends(authenticated_user_id)],
     has_lark_user_access_token: Annotated[
         bool,

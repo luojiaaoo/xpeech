@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response
 
-from .....utils.channel_jwt import UserJWTAuth
+from .....utils.jwt_auth import JWTAuth
 from ..session import require_embedded_jwt
 
 
@@ -12,7 +12,7 @@ def create_embed_router() -> APIRouter:
 
     @router.get("")
     def verify_identity(
-        auth: Annotated[UserJWTAuth, Depends(require_embedded_jwt)], response: Response,
+        auth: Annotated[JWTAuth, Depends(require_embedded_jwt)], response: Response,
     ):
         """Validate the supplied JWT without exchanging or persisting credentials."""
         response.headers["Cache-Control"] = "no-store"

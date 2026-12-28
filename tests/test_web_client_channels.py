@@ -14,7 +14,7 @@ from xpeech.config.settings import (
 from xpeech.subapp.channel.helper import ChatStream, _backend_headers
 from xpeech.subapp.channel.web_client.dao import User
 from xpeech.subapp.channel.web_client.session import authorize_web_channel
-from xpeech.utils.channel_jwt import UserJWTAuth
+from xpeech.utils.jwt_auth import VerifyChannelToken, verify_token
 
 web = import_module("xpeech.subapp.channel.web_client.app")
 proxy = import_module("xpeech.subapp.channel.web_client.routes.proxy")
@@ -292,7 +292,7 @@ def test_custom_channel_is_used_for_http_websocket_jwt_and_isolated_history(chan
         assert socket.receive_json()["type"] == "done"
     for call in [*opener.await_args_list, file_fetch.await_args, answer.await_args]:
         headers = _backend_headers(call.args[0])
-        auth = UserJWTAuth(headers["authorization"].removeprefix("Bearer "))
+        auth = verify_token(VerifyChannelToken(headers["authorization"].removeprefix("Bearer ")))
         assert (auth.channel, auth.user_id) == ("crm", "admin")
     login(client, "web_client")
     assert client.get("/api/history/sessions").json() == []

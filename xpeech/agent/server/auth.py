@@ -1,14 +1,17 @@
-from typing import Annotated, Any
+"""HTTP token issuance and FastAPI access requirements."""
+
+from typing import Annotated
 
 import jwt
-from fastapi import APIRouter, Depends, Form, HTTPException, Response, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
 from fastapi.security import HTTPBasic, HTTPBasicCredentials, OAuth2PasswordBearer
 from pydantic import BaseModel
+from starlette.types import Scope
 
 from ...config.settings import settings
-from ...exceptions import PathProtectionError
-from ...utils.channel_jwt import ChannelJWTAuth, ChannelTokenParams, UserJWTAuth, UserTokenParams, create_token
-from ...utils.internal_jwt import decode_internal_access_token
+from ...utils.jwt_auth import (
+    ChannelToken, JWTAuth, VerifyChannelToken, VerifyInternalToken, create_token, verify_token,
+)
 
 router = APIRouter(tags=["auth"])
 oauth2_scheme = OAuth2PasswordBearer(
@@ -36,14 +39,10 @@ async def issue_access_token(
     """Validate a channel key and optionally bind the issued token to a user."""
 
     try:
-        token = create_token(
-            (
-                UserTokenParams(channel=credentials.username, user_id=username)
-                if username else ChannelTokenParams(channel=credentials.username)
-            ),
-            secret_key4verify=credentials.password,
-        )
-    except (jwt.InvalidTokenError, ValueError, PathProtectionError):
+        token = create_token(ChannelToken(
+            channel=credentials.username, user_id=username or None, verify_secret=credentials.password,
+        ))
+    except (jwt.InvalidTokenError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect JWT secret",
@@ -58,52 +57,50 @@ async def issue_access_token(
     )
 
 
-def _authenticate_channel_token[Auth: ChannelJWTAuth](
-    token: str | None, auth_type: type[Auth],
-) -> Auth:
-    if not token:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+BearerToken = Annotated[str, Depends(oauth2_scheme)]
+
+
+def request_bearer(scope: Scope, token: str) -> JWTAuth | None:
+    """Share verification within this request, including failed attempts."""
+    cached = scope.get("xpeech.bearer")
+    if cached is not None and cached[0] == token:
+        return cached[1]
     try:
-        auth = auth_type(token)
+        params = VerifyChannelToken(token) if "kid" in jwt.get_unverified_header(token) else VerifyInternalToken(token)
+        identity = verify_token(params)
     except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return auth
+        identity = None
+    scope["xpeech.bearer"] = (token, identity)
+    return identity
 
 
-async def require_channel_jwt(
-    token: Annotated[str, Depends(oauth2_scheme)],
-) -> ChannelJWTAuth:
+def _unauthorized(token: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired bearer token" if token else "Missing bearer token",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def require_channel_jwt(request: Request, token: BearerToken) -> JWTAuth:
     """Authenticate business API callers using a channel JWT with kid."""
+    identity = request_bearer(request.scope, token)
+    if identity is None or identity.channel is None:
+        raise _unauthorized(token)
+    return identity
 
-    return _authenticate_channel_token(token, ChannelJWTAuth)
 
-
-async def require_user_jwt(
-    token: Annotated[str, Depends(oauth2_scheme)],
-) -> UserJWTAuth:
+async def require_user_jwt(request: Request, token: BearerToken) -> JWTAuth:
     """Authenticate an external user exclusively through the signed subject."""
-    return _authenticate_channel_token(token, UserJWTAuth)
+    identity = await require_channel_jwt(request, token)
+    if identity.user_id is None:
+        raise _unauthorized(token)
+    return identity
 
 
-async def require_internal_jwt(
-    token: Annotated[str, Depends(oauth2_scheme)],
-) -> dict[str, Any]:
+async def require_internal_jwt(request: Request, token: BearerToken) -> JWTAuth:
     """Authenticate calls made by trusted Xpeech services only."""
-
-    try:
-        claims = decode_internal_access_token(token)
-    except jwt.InvalidTokenError:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return claims
+    identity = request_bearer(request.scope, token)
+    if identity is None or identity.channel is not None:
+        raise _unauthorized(token)
+    return identity

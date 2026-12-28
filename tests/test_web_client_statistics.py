@@ -7,7 +7,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from xpeech.utils.internal_jwt import decode_internal_access_token
+from xpeech.utils.jwt_auth import VerifyInternalToken, verify_token
 
 pytestmark = pytest.mark.usefixtures("postgres_database")
 
@@ -152,6 +152,6 @@ def test_web_client_proxies_authenticated_statistics_requests(tmp_path: Path, mo
     for request in FakeAsyncClient.requests:
         assert "x-user-id" not in request["headers"]
         token = request["headers"]["authorization"].removeprefix("Bearer ")
-        claims = decode_internal_access_token(token)
+        claims = verify_token(VerifyInternalToken(token)).claims
         assert set(claims) == {"exp"}
         assert "kid" not in jwt.get_unverified_header(token)

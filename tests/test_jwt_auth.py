@@ -14,14 +14,20 @@ from xpeech.agent.server.api import app
 from xpeech.agent.server.context import get_lark_user_access_token
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.config.settings import JWTChannelConfig, JWTConfig, settings
-from xpeech.utils import internal_jwt
-from xpeech.utils.channel_jwt import ChannelJWTAuth, ChannelTokenParams, UserTokenParams, create_token
-from xpeech.utils.internal_jwt import (
-    create_internal_access_token,
-    decode_internal_access_token,
+from xpeech.utils import jwt_auth
+from xpeech.utils.jwt_auth import (
+    MCP_TOKEN_MANAGER_AUDIENCE,
+    SHELL_USER_AUDIENCE,
+    ChannelToken,
+    InternalToken,
+    InternalUserToken,
+    VerifyChannelToken,
+    VerifyInternalToken,
+    VerifyInternalUserToken,
+    create_token,
+    verify_token,
 )
 from xpeech.utils.security import sandbox
-from xpeech.utils.security.sandbox import shell_command_env
 
 TEST_SECRET_KEY = "test-secret-key-that-is-at-least-32-bytes"
 TEST_CHANNEL = "test"
@@ -38,25 +44,43 @@ def test_shell_tokens_honor_lifetime_and_cannot_access_backend(monkeypatch):
     now = datetime.now(UTC)
     lifetime = timedelta(seconds=150)
     issued_at = now - timedelta(seconds=120)
-    monkeypatch.setattr(shell_command_env, "datetime", SimpleNamespace(now=lambda tz: issued_at))
-    token = shell_command_env.create_shell_user_token("alice", lifetime=lifetime)
+    monkeypatch.setattr(jwt_auth, "datetime", SimpleNamespace(now=lambda tz: issued_at))
+    token = create_token(InternalUserToken("alice", SHELL_USER_AUDIENCE, lifetime=lifetime))
     headers = {"Authorization": f"Bearer {token}", "x-user-id": "bob"}
-    assert shell_command_env.decode_shell_user_token(token) == "alice"
+    assert verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id == "alice"
+    with pytest.raises(jwt.InvalidAudienceError):
+        verify_token(VerifyInternalUserToken(token, MCP_TOKEN_MANAGER_AUDIENCE))
     assert client.get("/internal/shell/user", headers=headers).status_code == 404
     assert client.get("/statistics", headers=headers).status_code == 401
 
     header, _, signature = token.split(".")
-    _, altered_payload, _ = shell_command_env.create_shell_user_token("bob", lifetime=lifetime).split(".")
+    _, altered_payload, _ = create_token(InternalUserToken("bob", SHELL_USER_AUDIENCE, lifetime=lifetime)).split(".")
     altered_token = f"{header}.{altered_payload}.{signature}"
     issued_at = now - lifetime - timedelta(seconds=1)
     for invalid_token in (
-        create_internal_access_token(),
-        create_token(UserTokenParams(channel=TEST_CHANNEL, user_id="alice")),
+        create_token(InternalToken()),
+        create_token(InternalUserToken("alice", MCP_TOKEN_MANAGER_AUDIENCE)),
+        create_token(ChannelToken(channel=TEST_CHANNEL, user_id="alice")),
         altered_token,
-        shell_command_env.create_shell_user_token("alice", lifetime=lifetime),
+        create_token(InternalUserToken("alice", SHELL_USER_AUDIENCE, lifetime=lifetime)),
     ):
         with pytest.raises(jwt.InvalidTokenError):
-            shell_command_env.decode_shell_user_token(invalid_token)
+            verify_token(VerifyInternalUserToken(invalid_token, SHELL_USER_AUDIENCE))
+
+
+def test_mcp_tokens_have_unique_jti_for_each_issuance(monkeypatch):
+    now = datetime.now(UTC)
+    monkeypatch.setattr(jwt_auth, "datetime", SimpleNamespace(now=lambda tz: now))
+    tokens = [create_token(InternalUserToken("alice", MCP_TOKEN_MANAGER_AUDIENCE)) for _ in range(2)]
+    claims = [
+        jwt.decode(
+            token, settings.jwt.secret_key, algorithms=[settings.jwt.algorithm], audience="xpeech:mcp-token-manager",
+        )
+        for token in tokens
+    ]
+    assert claims[0]["jti"] != claims[1]["jti"]
+    for token in tokens:
+        assert verify_token(VerifyInternalUserToken(token, MCP_TOKEN_MANAGER_AUDIENCE)).user_id == "alice"
 
 
 def test_example_jwt_config_defines_web_and_feishu_as_channels():
@@ -103,9 +127,9 @@ def test_jwt_config_rejects_reused_signing_keys(first, second):
 
 def test_access_token_is_valid_for_exactly_one_minute(monkeypatch):
     now = datetime.now(UTC)
-    monkeypatch.setattr(internal_jwt, "datetime", SimpleNamespace(now=lambda tz: now))
+    monkeypatch.setattr(jwt_auth, "datetime", SimpleNamespace(now=lambda tz: now))
     monkeypatch.setattr(settings.jwt, "secret_key", TEST_SECRET_KEY)
-    token = create_internal_access_token()
+    token = create_token(InternalToken())
     claims = jwt.decode(
         token,
         TEST_SECRET_KEY,
@@ -125,11 +149,11 @@ def test_internal_and_channel_tokens_use_shared_jwt_settings(monkeypatch, algori
     monkeypatch.setattr(settings.jwt, "secret_key", internal_secret)
     monkeypatch.setitem(settings.jwt.channels, "test", JWTChannelConfig(secret_key="c" * 64))
 
-    internal_token = create_internal_access_token()
-    channel_token = create_token(ChannelTokenParams("test"))
+    internal_token = create_token(InternalToken())
+    channel_token = create_token(ChannelToken("test"))
     after = datetime.now(UTC)
-    internal_claims = decode_internal_access_token(internal_token)
-    channel_claims = ChannelJWTAuth(channel_token).claims
+    internal_claims = verify_token(VerifyInternalToken(internal_token)).claims
+    channel_claims = verify_token(VerifyChannelToken(channel_token)).claims
 
     assert jwt.get_unverified_header(internal_token)["alg"] == algorithm
     assert jwt.get_unverified_header(channel_token)["alg"] == algorithm
@@ -139,9 +163,9 @@ def test_internal_and_channel_tokens_use_shared_jwt_settings(monkeypatch, algori
 
 
 def test_access_token_does_not_carry_lark_user_access_token():
-    token = create_token(UserTokenParams(TEST_CHANNEL, user_id="test"))
+    token = create_token(ChannelToken(TEST_CHANNEL, user_id="test"))
 
-    assert "lark_user_access_token" not in ChannelJWTAuth(token).claims
+    assert "lark_user_access_token" not in verify_token(VerifyChannelToken(token)).claims
 
 
 @pytest.mark.asyncio
@@ -174,7 +198,7 @@ async def test_chat_injects_isolated_shell_tokens_without_saving_them(tmp_path, 
     monkeypatch.setattr(execute_module.AgentRunner, "create", create)
 
     async def send(client, user_id, lark_user_access_token):
-        token = create_token(UserTokenParams("feishu", user_id=user_id))
+        token = create_token(ChannelToken("feishu", user_id=user_id))
         data = {"content": '[{"text":"hello"}]'}
         if lark_user_access_token is not None:
             data["lark_user_access_token"] = lark_user_access_token
@@ -210,7 +234,7 @@ def test_expired_access_token_is_rejected():
     )
 
     try:
-        decode_internal_access_token(token)
+        verify_token(VerifyInternalToken(token))
     except jwt.ExpiredSignatureError:
         pass
     else:
@@ -219,10 +243,10 @@ def test_expired_access_token_is_rejected():
 
 def test_channel_access_token_only_requires_expiration():
     now = datetime.now(UTC)
-    token = create_token(ChannelTokenParams(TEST_CHANNEL))
+    token = create_token(ChannelToken(TEST_CHANNEL))
     after = datetime.now(UTC)
 
-    claims = ChannelJWTAuth(token).claims
+    claims = verify_token(VerifyChannelToken(token)).claims
 
     assert int((now + timedelta(seconds=60)).timestamp()) <= claims["exp"] <= int((after + timedelta(seconds=60)).timestamp())
     assert jwt.get_unverified_header(token)["alg"] == "HS256"
@@ -231,10 +255,10 @@ def test_channel_access_token_only_requires_expiration():
 
 
 def test_channel_token_cannot_be_decoded_as_internal_token():
-    token = create_token(ChannelTokenParams("feishu"))
+    token = create_token(ChannelToken("feishu"))
 
     with pytest.raises(jwt.InvalidTokenError):
-        decode_internal_access_token(token)
+        verify_token(VerifyInternalToken(token))
 
 
 def test_one_channel_key_cannot_impersonate_another_channel():
@@ -244,7 +268,7 @@ def test_one_channel_key_cannot_impersonate_another_channel():
     )
 
     with pytest.raises(jwt.InvalidTokenError):
-        ChannelJWTAuth(token)
+        verify_token(VerifyChannelToken(token))
 
 
 @pytest.mark.parametrize(
@@ -327,7 +351,7 @@ def test_api_rejects_channel_token_without_kid(secret_key):
 )
 @pytest.mark.parametrize("session_id", ["00000000-0000-7000-8000-000000000000", "018f0000-0000-7000-8000-000000000001"])
 def test_api_accepts_each_configured_channel_jwt(channel, secret_key, session_id):
-    token = create_token(UserTokenParams(channel, user_id="test"))
+    token = create_token(ChannelToken(channel, user_id="test"))
 
     response = TestClient(app).post(
         "/answer_question",
@@ -441,7 +465,7 @@ def test_token_endpoint_issues_channel_jwt_for_docs(channel):
     assert token_response.headers["cache-control"] == "no-store"
     assert token_response.json()["token_type"] == "bearer"
     token = token_response.json()["access_token"]
-    claims = ChannelJWTAuth(token).claims
+    claims = verify_token(VerifyChannelToken(token)).claims
     assert jwt.get_unverified_header(token)["kid"] == channel
     assert set(claims) == {"exp", "sub"}
     assert claims["sub"] == "test"
@@ -469,7 +493,7 @@ def test_token_endpoint_issues_channel_jwt_for_docs(channel):
     ],
 )
 def test_business_endpoints_reject_internal_jwt(method, path):
-    token = create_internal_access_token()
+    token = create_token(InternalToken())
 
     response = TestClient(app).request(
         method,
@@ -494,7 +518,7 @@ def test_business_endpoints_reject_internal_jwt(method, path):
 )
 @pytest.mark.parametrize("channel", ["feishu", "web_client", TEST_CHANNEL])
 def test_statistics_endpoints_reject_channel_jwt(path, channel):
-    token = create_token(ChannelTokenParams(channel))
+    token = create_token(ChannelToken(channel))
 
     response = TestClient(app).get(path, headers={"Authorization": f"Bearer {token}"})
 
