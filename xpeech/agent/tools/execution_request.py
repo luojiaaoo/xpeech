@@ -50,6 +50,7 @@ def build_execution_request_tool(
     execution_function = ensure_async(function)
     check_confirmation = ensure_async(requires_confirmation) if requires_confirmation is not None else None
 
+    # 执行器注入 tool_call，用于在确认时向用户展示工具名、请求参数和执行说明。
     async def execution_request(args, *, tool_call: ToolCallRequest) -> Any:
         decision = ExecutionDecision.CONFIRM
         if check_confirmation is not None:
