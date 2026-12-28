@@ -16,6 +16,7 @@ from .ids import validate_user_id
 
 SHELL_USER_AUDIENCE = "xpeech:shell-user"
 MCP_TOKEN_MANAGER_AUDIENCE = "xpeech:mcp-token-manager"
+FEISHU_SCHEDULE_AUDIENCE = "xpeech:feishu-schedule"
 
 
 @dataclass(frozen=True)

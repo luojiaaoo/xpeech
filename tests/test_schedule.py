@@ -34,12 +34,22 @@ from xpeech.config.settings import ToolConfig
 from xpeech.provider.schema import ToolCallRequest
 from xpeech.subapp.channel.feishu import app as service
 from xpeech.subapp.channel.feishu import schedule
-from xpeech.utils.jwt_auth import ChannelToken, InternalToken, VerifyChannelToken, create_token, verify_token
 from xpeech.utils.ids import validate_session_id
+from xpeech.utils.jwt_auth import (
+    FEISHU_SCHEDULE_AUDIENCE,
+    SHELL_USER_AUDIENCE,
+    ChannelToken,
+    InternalToken,
+    InternalUserToken,
+    VerifyChannelToken,
+    create_token,
+    verify_token,
+)
 
 
 def headers(user="alice"):
-    return {"Authorization": f"Bearer {create_token(InternalToken())}", "x-user-id": user}
+    token = create_token(InternalUserToken(user, FEISHU_SCHEDULE_AUDIENCE))
+    return {"Authorization": f"Bearer {token}"}
 
 
 def payload(**updates):
@@ -117,7 +127,7 @@ async def test_management_json_and_ownership(api, running):
     assert (await api.get("/schedules", headers=headers())).json() == {"tasks": [task]}
     assert (await api.get("/schedules", headers=headers("bob"))).json() == {"tasks": []}
     url = f"/schedules/{task['job_id']}"
-    assert (await api.delete(url, headers=headers("bob"))).status_code == 404
+    assert (await api.delete(url, headers={**headers("bob"), "x-user-id": "alice"})).status_code == 404
     cancelled = await api.delete(url, headers=headers())
     assert cancelled.json() == {"job_id": task["job_id"], "cancelled": True}
     assert stored_task(running.engine, task["job_id"]) is None
@@ -132,9 +142,11 @@ async def test_management_json_and_ownership(api, running):
         {},
         {"Authorization": "Bearer invalid"},
         {"Authorization": "Bearer " + create_token(ChannelToken("feishu", user_id="alice"))},
+        {"Authorization": "Bearer " + create_token(InternalToken()), "x-user-id": "alice"},
+        {"Authorization": "Bearer " + create_token(InternalUserToken("alice", SHELL_USER_AUDIENCE))},
     ],
 )
-async def test_management_requires_internal_jwt(api, auth):
+async def test_management_requires_schedule_user_jwt(api, auth):
     for method, path in [("GET", "/schedules"), ("POST", "/schedules"), ("DELETE", "/schedules/missing")]:
         assert (await api.request(method, path, headers=auth, json=payload())).status_code == 401
 

@@ -23,9 +23,7 @@ def _request_identity(scope: Scope, headers: Headers) -> tuple[str | None, str |
     identity = request_bearer(scope, token)
     if identity is None:
         return None, None
-    if identity.channel is not None:
-        return identity.user_id, identity.channel
-    return headers.get("x-user-id"), None
+    return identity.user_id, identity.channel
 
 
 class ContextASGIMiddleware:

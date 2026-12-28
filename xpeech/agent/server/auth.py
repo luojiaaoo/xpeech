@@ -10,7 +10,14 @@ from starlette.types import Scope
 
 from ...config.settings import settings
 from ...utils.jwt_auth import (
-    ChannelToken, JWTAuth, VerifyChannelToken, VerifyInternalToken, create_token, verify_token,
+    FEISHU_SCHEDULE_AUDIENCE,
+    ChannelToken,
+    JWTAuth,
+    VerifyChannelToken,
+    VerifyInternalToken,
+    VerifyInternalUserToken,
+    create_token,
+    verify_token,
 )
 
 router = APIRouter(tags=["auth"])
@@ -104,3 +111,11 @@ async def require_internal_jwt(request: Request, token: BearerToken) -> JWTAuth:
     if identity is None or identity.channel is not None:
         raise _unauthorized(token)
     return identity
+
+
+async def require_feishu_schedule_user(token: BearerToken) -> str:
+    """Use the signed subject of a token issued for Feishu task management."""
+    try:
+        return verify_token(VerifyInternalUserToken(token, FEISHU_SCHEDULE_AUDIENCE)).user_id
+    except jwt.InvalidTokenError:
+        raise _unauthorized(token) from None

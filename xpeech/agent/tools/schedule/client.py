@@ -4,22 +4,21 @@ from typing import Any
 
 from httpx import AsyncClient
 
-from ....utils.jwt_auth import InternalToken, create_token
+from ....utils.jwt_auth import FEISHU_SCHEDULE_AUDIENCE, InternalUserToken, create_token
 
 
 async def feishu_request(
     method: str,
     path: str,
     *,
-    user_id: str | None = None,
+    user_id: str,
     payload: dict[str, Any] | None = None,
 ) -> Any:
     from ...server.server import app
 
     feishu_url = app.state.feishu_url
-    headers = {"Authorization": f"Bearer {create_token(InternalToken())}"}
-    if user_id is not None:
-        headers["x-user-id"] = user_id
+    token = create_token(InternalUserToken(user_id, FEISHU_SCHEDULE_AUDIENCE))
+    headers = {"Authorization": f"Bearer {token}"}
     async with AsyncClient(timeout=60) as client:
         response = await client.request(
             method,

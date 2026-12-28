@@ -19,13 +19,6 @@ CHAT_GUARD = SessionChatGuard()
 JSON_OUTPUT_TRIGGER = "::请严格以JSON格式回复::"
 
 
-def internal_user_id(
-    user_id: Annotated[str, Header(alias="x-user-id")],
-) -> str:
-    """Use the trusted internal caller's user parameter directly."""
-    return user_id
-
-
 def authenticated_user_id(
     auth: Annotated[JWTAuth, Depends(require_user_jwt)],
 ) -> str:

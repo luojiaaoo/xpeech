@@ -30,7 +30,6 @@ async def test_request_context_is_available_and_restored(credential, raise_error
         token = create_token(ChannelToken("feishu"))
     elif credential == "internal":
         token = create_token(InternalToken())
-        expected_user = "trusted/internal-user"
     else:
         token = "invalid-token"
 
