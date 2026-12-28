@@ -13,9 +13,11 @@ import asyncio
 import hashlib
 import inspect
 import json
+import os
 import platform
 import re
 import shutil
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
@@ -33,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from ...config.settings import MCPServerSettings, ToolConfig, normalize_mcp_server_name, settings
 from ...utils.command_template import execute_command_template
 from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filter
+from ...utils.jwt_auth import InternalUserToken, MCP_TOKEN_MANAGER_AUDIENCE, create_token
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
 from ..skills.skill import SkillsLoader
@@ -77,6 +80,43 @@ _AUTHORIZATION_TOKEN_PLACEHOLDER_RE = re.compile(
 
 class _MCPRegistrationRetiredError(RuntimeError):
     pass
+
+
+class MCPToolError(RuntimeError):
+    """MCP 调用失败，供统一执行器记录失败状态。"""
+
+
+class MCPAuthorizationRequired(MCPToolError):
+    """The user needs to authorize this server before it can connect."""
+
+
+def mcp_token_client(user_id: str) -> httpx.AsyncClient | None:
+    endpoint = os.environ.get("XPEECH_MCP_TOKEN_MANAGER_URL", "").strip().rstrip("/")
+    if not endpoint:
+        return None
+    token = create_token(InternalUserToken(user_id, MCP_TOKEN_MANAGER_AUDIENCE))
+    return httpx.AsyncClient(base_url=endpoint, timeout=35, headers={"Authorization": f"Bearer {token}"})
+
+
+async def resolve_mcp_token(
+    client: httpx.AsyncClient, name: str, *, start_authorization: bool,
+) -> dict[str, Any]:
+    response = await client.post(
+        "/v1/token/resolve", json={"mcp_name": name, "start_authorization": start_authorization},
+    )
+    if response.status_code not in (200, 428):
+        raise ValueError(f"Unexpected MCP token response ({response.status_code})")
+    body = response.json()
+    if not isinstance(body, dict):
+        raise ValueError("Invalid MCP token response")
+    if response.status_code == 428:
+        detail = body.get("detail")
+        if isinstance(detail, dict) and detail.get("type") == "authorization_required":
+            return detail
+        raise ValueError("Invalid MCP authorization response")
+    if not isinstance(body.get("access_token"), str) or not body["access_token"]:
+        raise ValueError("Invalid MCP access token")
+    return body
 
 
 def _mcp_tool_name(server_name: str, tool_name: str) -> str:
@@ -381,6 +421,7 @@ class MCPServerConfig:
     url: str | None = None
     transport: MCPTransport = "stdio"
     command_authorization_token_template: str | None = None
+    oauth2: bool = False
     user_scoped: bool = False
     headers: Mapping[str, str] | None = None
     verify_tls: bool = True
@@ -406,6 +447,8 @@ class MCPServerConfig:
             raise ValueError("MCP command_authorization_token_template requires a remote URL")
         if self.command_authorization_token_template is not None and not self.command_authorization_token_template.strip():
             raise ValueError("MCP command_authorization_token_template cannot be empty")
+        if self.oauth2 and (not self.url or self.command_authorization_token_template):
+            raise ValueError("MCP OAuth2 requires a remote server without a token command")
         if self.filter is not None:
             parse_filter(self.filter)
 
@@ -431,6 +474,8 @@ class MCPServerRegistration:
         default=None, init=False, repr=False
     )
     _last_error: str | None = dataclass_field(default=None, init=False, repr=False)
+    _authorization_required: bool = dataclass_field(default=False, init=False, repr=False)
+    _token_expires_at: int | None = dataclass_field(default=None, init=False, repr=False)
     _retired: bool = dataclass_field(default=False, init=False, repr=False)
     _has_bound_tools: bool = dataclass_field(default=False, init=False, repr=False)
     _wrapped_command: list[str] | None = dataclass_field(default=None, init=False, repr=False)
@@ -449,6 +494,10 @@ class MCPServerRegistration:
         return not self._retired and self._session is not None and self._bindings is not None
 
     @property
+    def _token_expired(self) -> bool:
+        return self._token_expires_at is not None and self._token_expires_at <= time.time()
+
+    @property
     def _idle(self) -> bool:
         return self._has_bound_tools and _IDLE_REGISTRATIONS.get(
             (self.connection_scope, _persistent_registration_key(self))
@@ -465,7 +514,7 @@ class MCPServerRegistration:
         if not self._retired and task is not None and not task.cancelled():
             if not task.done():
                 return task
-            if self._bindings is not None and self._session is not None and not self.config.command:
+            if self.tools_ready and not self.config.command and not self._token_expired:
                 return task
         if self._session is None:
             self._bindings = None
@@ -494,6 +543,8 @@ class MCPServerRegistration:
             status = "ready"
         elif self._session is not None:
             status = "connected"
+        elif self._authorization_required:
+            status = "authorization_required"
         elif self._last_error is not None:
             status = "unavailable"
         elif self._idle:
@@ -513,7 +564,8 @@ class MCPServerRegistration:
     def _mark_unavailable(self, exc: BaseException) -> None:
         self._bindings = None
         # Exception messages can contain credentials or authorization headers.
-        self._last_error = type(exc).__name__
+        self._authorization_required = isinstance(exc, MCPAuthorizationRequired)
+        self._last_error = None if self._authorization_required else type(exc).__name__
 
     async def _get_tool_bindings(self) -> list[MCPToolBinding]:
         async with self._lock:
@@ -554,15 +606,17 @@ class MCPServerRegistration:
                 # Reserve this session under the lifecycle lock so a rebuild
                 # cannot close it between validation and the actual tool call.
                 self._active_calls += 1
+        except MCPAuthorizationRequired:
+            raise
         except _MCPRegistrationRetiredError:
             return "(MCP server is temporarily unavailable)"
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.exception(
-                "MCP server '{}' failed to reconnect: {}",
+            logger.warning(
+                "MCP server '{}' failed to reconnect ({})",
                 self.config.server_name,
-                exc,
+                type(exc).__name__,
             )
             return "(MCP server is temporarily unavailable)"
 
@@ -627,6 +681,7 @@ class MCPServerRegistration:
     def _request_close(self) -> None:
         """Detach the session immediately, retaining the owner until cleanup finishes."""
         self._session = None
+        self._token_expires_at = None
         self._wrapped_command = None
         if self._close_event is not None:
             self._close_event.set()
@@ -670,6 +725,10 @@ class MCPServerRegistration:
                 raise _MCPRegistrationRetiredError("MCP registration has been retired")
             if self._wrapped_command is not None and self._wrapped_command != command:
                 await self._close_connection()
+        if self._token_expired:
+            await self._drained.wait_for(lambda: not self._active_calls or not self._token_expired)
+            if self._token_expired:
+                await self._close_connection()
         if self._session is None:
             try:
                 await self._connect()
@@ -700,6 +759,7 @@ class MCPServerRegistration:
             await asyncio.wait_for(ready, timeout=self.config.connect_timeout)
             if self._retired:
                 raise _MCPRegistrationRetiredError("MCP registration has been retired")
+            self._authorization_required = False
             self._last_error = None
             await _refresh_session_expiry(self)
         except BaseException:
@@ -753,6 +813,21 @@ class MCPServerRegistration:
                         cfg.command_authorization_token_template,
                         self.user_id,
                     )
+                    if cfg.oauth2:
+                        if not self.user_id:
+                            raise ValueError("MCP OAuth2 requires a user-scoped registration")
+                        client = mcp_token_client(self.user_id)
+                        if client is None:
+                            raise RuntimeError("MCP token manager is not configured")
+                        async with client:
+                            result = await resolve_mcp_token(client, cfg.server_name, start_authorization=False)
+                        if "access_token" not in result:
+                            raise MCPAuthorizationRequired("请先发送 /mcp-auth 完成 MCP 授权。")
+                        expires_at = result.get("expires_at")
+                        if not isinstance(expires_at, int) or expires_at <= time.time():
+                            raise ValueError("Invalid or expired MCP access token")
+                        self._token_expires_at = expires_at
+                        headers["Authorization"] = f"Bearer {result['access_token']}"
                     if cfg.transport == "sse":
                         read, write = await stack.enter_async_context(
                             sse_client(
@@ -924,6 +999,7 @@ def create_mcp_registration(
     url: str | None = None,
     transport: str | None = None,
     command_authorization_token_template: str | None = None,
+    oauth2: bool = False,
     user_scoped: bool = False,
     headers: Mapping[str, str] | None = None,
     verify_tls: bool = True,
@@ -947,7 +1023,8 @@ def create_mcp_registration(
             url=url,
             transport=normalized_transport,
             command_authorization_token_template=command_authorization_token_template,
-            user_scoped=user_scoped,
+            oauth2=oauth2,
+            user_scoped=user_scoped or oauth2,
             headers=dict(headers) if headers is not None else None,
             verify_tls=verify_tls,
             enabled_tools=("*",) if enabled_tools is None else tuple(enabled_tools),
@@ -979,6 +1056,7 @@ def create_mcp_registration_from_config(
         url=config.url,
         transport=config.transport,
         command_authorization_token_template=config.command_authorization_token_template,
+        oauth2=config.oauth2 is not None,
         user_scoped=config.user_scoped,
         headers=config.headers,
         verify_tls=config.verify_tls,
@@ -1010,6 +1088,7 @@ def _persistent_registration_key(registration: MCPServerRegistration) -> tuple[A
         config.url,
         config.transport,
         config.command_authorization_token_template,
+        config.oauth2,
         config.user_scoped,
         _hashable_mapping(config.headers),
         config.verify_tls,
@@ -1194,13 +1273,15 @@ async def collect_mcp_tool(
 ) -> AsyncIterator[tuple[dict[str, Any], Callable[[BaseModel], Any], str]]:
     try:
         bindings = await registration._get_tool_bindings()
+    except MCPAuthorizationRequired:
+        return
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        logger.exception(
-            "MCP server '{}' failed to connect/discover tools: {}",
+        logger.warning(
+            "MCP server '{}' failed to connect/discover tools ({})",
             registration.config.server_name,
-            exc,
+            type(exc).__name__,
         )
         return
 
@@ -1227,6 +1308,7 @@ def build_unloaded_mcp_servers_tool(*, registrations: Mapping[str, MCPServerRegi
         idle 表示连接因空闲已回收，无需等待。已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
         connecting 表示正在连接或发现工具，请根据服务用途判断是否需要等待。
         connected 表示已连接但尚未重新发现工具，ready 表示已就绪。
+        authorization_required 表示当前用户尚未完成 OAuth2 授权，请提示用户发送 /mcp-auth，授权后重新发起请求。
         unavailable 表示上次连接或发现失败，disconnected 表示未连接。
         """
         lines = []

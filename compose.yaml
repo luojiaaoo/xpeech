@@ -75,10 +75,13 @@ services:
     environment:
       <<: *common-environment
       XPEECH_TOKEN_MANAGER_URL: http://lark-token-manager:7883
+      XPEECH_MCP_TOKEN_MANAGER_URL: http://mcp-token-manager:7884
     deploy:
       replicas: ${BACKEND_REPLICAS:-8}
     depends_on:
       lark-token-manager:
+        condition: service_healthy
+      mcp-token-manager:
         condition: service_healthy
     expose:
       - "8080"

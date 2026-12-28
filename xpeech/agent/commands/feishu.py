@@ -6,6 +6,7 @@ import httpx
 from loguru import logger
 
 from ...utils.jwt_auth import SHELL_USER_AUDIENCE, InternalUserToken, create_token
+from .authorization import authorization_link
 
 
 async def authorize_feishu(user_id: str) -> str:
@@ -27,14 +28,9 @@ async def authorize_feishu(user_id: str) -> str:
         if isinstance(result, dict):
             if result.get("status") == "authorized":
                 return "已授权全部预设飞书权限。"
-            if result.get("status") == "pending" and isinstance(result.get("authorization_url"), str):
-                url = httpx.URL(result["authorization_url"])
-                if url.scheme == "https" and url.host and not url.userinfo:
-                    link_url = str(url).replace("(", "%28").replace(")", "%29")
-                    link = f"[打开飞书授权页面]({link_url})"
-                    user_code = result.get("user_code")
-                    if isinstance(user_code, str) and user_code:
-                        link += f" 请在授权页面输入用户码 {user_code}。"
+            if result.get("status") == "pending":
+                link = authorization_link("打开飞书授权页面", result)
+                if link:
                     return link
         logger.warning("Unexpected Feishu device authorization response")
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

@@ -19,7 +19,9 @@ from ..provider.schema import LLMResponse, ToolCallRequest
 from ..utils._model_messages import ReminderScope, remove_all_system_messages
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
+from ..utils.filter_expr import FilterContext
 from .commands.feishu import authorize_feishu
+from .commands.mcp import authorize_mcp
 from .compression import ConversationCompressor
 from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
@@ -336,9 +338,15 @@ class AgentLoop:
                     "context": (
                         "/new -> 开始一个新会话\n"
                         "/clear -> 清空上下文（不进行记忆总结）\n"
-                        "/feishu-auth -> 一键申请全部预设飞书权限"
+                        "/feishu-auth -> 一键申请全部预设飞书权限\n"
+                        "/mcp-auth -> 获取待授权的 MCP 服务链接"
                     ),
                 }
+                return
+            elif command_name == "/mcp-auth":
+                filters = FilterContext(channel=message.channel, org=self.user_organization, profile=self.profile)
+                yield {"event": "assistant", "context": await authorize_mcp(message.user_id, filters)}
+                yield {"event": "assistant_end", "context": ""}
                 return
             elif command_name == "/feishu-auth":
                 yield {"event": "assistant", "context": await authorize_feishu(message.user_id)}

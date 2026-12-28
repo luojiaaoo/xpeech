@@ -16,6 +16,7 @@ from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.routes.chat import router
 from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
+from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.schema import LLMResponse
 from xpeech.utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
 
@@ -204,3 +205,57 @@ async def test_feishu_auth_uses_standard_assistant_sse(
     agent_loop.chat.assert_not_awaited()
     agent_loop.history.load.assert_not_awaited()
     agent_loop.history.save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_mcp_auth_preserves_chat_sse_and_filters_services(tmp_path, monkeypatch):
+    server = {
+        "url": "https://mcp.example.org/mcp",
+        "oauth2": {
+            "client_id": "client", "token_auth_method": "none",
+            "token_url": "https://auth.example.org/token",
+            "device_code": {"device_authorization_url": "https://auth.example.org/device"},
+        },
+    }
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcpServers={
+        "crm": {**server, "filter": 'profile("sales")'},
+        "hidden": {**server, "filter": 'profile("other")'},
+        "ready": server,
+    }))
+    monkeypatch.setenv("XPEECH_MCP_TOKEN_MANAGER_URL", "http://manager")
+
+    async def resolve(url, *, json):
+        assert url == "/v1/token/resolve"
+        assert json["start_authorization"] is True
+        if json["mcp_name"] == "ready":
+            return httpx.Response(200, json={"access_token": "private"})
+        assert json["mcp_name"] == "crm"
+        return httpx.Response(428, json={"detail": {
+            "type": "authorization_required", "authorization_url": "https://auth.example.org/verify",
+        }})
+
+    post = AsyncMock(side_effect=resolve)
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    loop = AgentLoop.__new__(AgentLoop)
+    loop.workspace = tmp_path
+    loop.user_organization = None
+    loop.profile = "sales"
+    runner = AgentRunner("alice", config=settings, channel="test")
+    runner._agent_loop = loop
+    monkeypatch.setattr(AgentRunner, "create", AsyncMock(return_value=runner))
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_user_jwt] = lambda: SimpleNamespace(user_id="alice", channel="test")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        async with aconnect_sse(
+            client, "POST", "/chat",
+            headers={"x-session-id": "00000000-0000-7000-8000-000000000000", "x-sender-name": "Alice"},
+            data={"content": json.dumps([{"text": "/mcp-auth"}]), "profile": "sales"},
+        ) as source:
+            assert source.response.status_code == 200
+            frames = [event async for event in source.aiter_sse()]
+    assert post.await_count == 2
+    assert [frame.json() for frame in frames] == [
+        {"event": "assistant", "context": "[授权 crm](https://auth.example.org/verify)"},
+        {"event": "assistant_end", "context": ""},
+    ]

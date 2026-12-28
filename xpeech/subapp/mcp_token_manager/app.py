@@ -65,6 +65,7 @@ ManagerUser = Annotated[str, Depends(manager_user)]
 class ResolveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     mcp_name: str = Field(min_length=1)
+    start_authorization: bool
 
 
 class SaveRequest(TokenResponse):
@@ -88,13 +89,16 @@ async def token_resolve(payload: ResolveRequest, user_id: ManagerUser, request: 
     manager: TokenManager = request.app.state.manager
     key = _key(manager, payload.mcp_name, user_id)
     try:
-        state = await manager.resolve(key)
+        state = await manager.resolve(key, start_authorization=payload.start_authorization)
     except OAuthError:
         raise HTTPException(502, "MCP OAuth2 provider request failed") from None
     response.headers["Cache-Control"] = "no-store"
-    if isinstance(state, Pending):
+    if state is None or isinstance(state, Pending):
+        detail = {"type": "authorization_required"}
+        if isinstance(state, Pending):
+            detail.update(state.link, expires_at=state.expires_at)
         raise HTTPException(
-            428, detail={"type": "authorization_required", **state.link, "expires_at": state.expires_at},
+            428, detail=detail,
             headers={"Cache-Control": "no-store"},
         )
     return {"access_token": state.access_token, "expires_at": state.expires_at, "scope": state.scope}

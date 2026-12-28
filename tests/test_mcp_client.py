@@ -6,10 +6,12 @@ import platform
 import shlex
 import shutil
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from xpeech.agent.server.context import lark_user_access_token_var, user_id_var
@@ -17,6 +19,8 @@ from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tools import mcp_client
 from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
+
+from xpeech.utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
 
 pytestmark = pytest.mark.usefixtures("sandbox_test_user")
 
@@ -1611,3 +1615,86 @@ async def test_discovery_after_tool_reconnect_uses_new_session_schemas(tmp_path,
         assert attempts == 2
     finally:
         await registration.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
+async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(tmp_path, monkeypatch, transport):
+    import mcp
+    from mcp.client import sse, streamable_http
+
+    clock = SimpleNamespace(now=1000)
+    monkeypatch.setattr(mcp_client, "time", SimpleNamespace(time=lambda: clock.now))
+    monkeypatch.setenv("XPEECH_MCP_TOKEN_MANAGER_URL", "http://manager:7884")
+    requests = []
+    connections = []
+
+    def resolve(request):
+        assert request.url == "http://manager:7884/v1/token/resolve"
+        bearer = request.headers["authorization"].removeprefix("Bearer ")
+        assert verify_token(VerifyInternalUserToken(bearer, MCP_TOKEN_MANAGER_AUDIENCE)).user_id == "alice"
+        assert json.loads(request.content) == {"mcp_name": "crm", "start_authorization": False}
+        requests.append(clock.now)
+        if len(requests) == 1:
+            return httpx.Response(428, json={"detail": {"type": "authorization_required"}})
+        if len(requests) == 2:
+            return httpx.Response(502, json={"detail": "provider failed"})
+        return httpx.Response(200, json={"access_token": f"secret-{clock.now}", "expires_at": clock.now + 60})
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(resolve)))
+
+    @asynccontextmanager
+    async def connect(url, *, headers=None, http_client=None, **kwargs):
+        assert url == "https://example.test/mcp"
+        connections.append(headers or http_client.headers)
+        streams = (object(), object())
+        yield streams if transport == "sse" else (*streams, None)
+
+    class Session:
+        async def initialize(self):
+            return None
+
+        async def list_tools(self):
+            return SimpleNamespace(tools=[])
+
+    @asynccontextmanager
+    async def session(*args, **kwargs):
+        yield Session()
+
+    monkeypatch.setattr(sse, "sse_client", connect)
+    monkeypatch.setattr(streamable_http, "streamable_http_client", connect)
+    monkeypatch.setattr(mcp, "ClientSession", session)
+    config = MCPServerSettings(
+        url="https://example.test/mcp", transport=transport, headers={"X-User": "$user_id"},
+        oauth2={
+            "client_id": "app", "token_auth_method": "none", "token_url": "https://auth.example.test/token",
+            "device_code": {"device_authorization_url": "https://auth.example.test/device"},
+        },
+    )
+    registration = await mcp_client.get_session_mcp_registration_from_config(
+        "alice", "crm", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"),
+    )
+    query = mcp_client.build_unloaded_mcp_servers_tool(registrations={"crm": registration})
+    try:
+        assert await registration.start_tool_discovery() == []
+        assert registration.get_status()["status"] == "authorization_required"
+        assert registration.get_status()["error"] is None
+        assert "状态 authorization_required" in await query()
+        assert "/mcp-auth" in query.__doc__
+        assert not connections
+        assert await registration.start_tool_discovery() == []
+        assert registration.get_status()["status"] == "unavailable"
+        assert not connections
+
+        await registration.start_tool_discovery()
+        assert registration.get_status()["status"] == "ready"
+        assert connections[0]["Authorization"] == "Bearer secret-1000"
+        assert connections[0]["X-User"] == "alice"
+        assert "secret" not in str(registration.get_status())
+        await registration.start_tool_discovery()
+        assert len(requests) == 3
+        clock.now += 60
+        await registration.start_tool_discovery()
+        assert connections[1]["Authorization"] == "Bearer secret-1060"
+    finally:
+        await mcp_client.close_all_mcp_connections()
