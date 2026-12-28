@@ -74,6 +74,7 @@ def wrap_tool(
         **execution_request_fields(requires_confirmation),
     )
 
+    # 执行器注入 tool_call，用于在确认卡片上展示工具名、请求参数和执行说明，并通过调用 ID 关联执行结果。
     async def wrapped(args: BaseModel, *, tool_call: ToolCallRequest) -> Any:
         if await requires_confirmation.should_confirm(args):
             return ExecutionRequest(
