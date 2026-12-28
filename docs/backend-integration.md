@@ -224,9 +224,10 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 | `/new` | 总结并保存记忆，然后清空当前会话历史；可拼接正文，如 `/new 帮我规划下一季度工作` |
 | `/clear` | 直接清空当前会话历史，不做记忆总结；同样支持拼接正文 |
 | `/feishu-auth` | 为当前用户发起飞书设备授权，忽略命令后的文字 |
+| `/mcp-auth` | 获取当前用户可见的 OAuth2 MCP 服务的待授权链接 |
 | 其他 `/xxx` | 返回未识别提示 |
 
-`/feishu-auth` 通过 `assistant` 事件返回回复，`context` 为文本，待授权时包含 Markdown 链接和可选的验证码。随后发送 `assistant_end`。其他命令和压缩上下文等系统提示通过 `command` 事件返回，`context` 为原有文本。没有后续正文的纯命令会直接结束流，**不保证发送 `token_usage`**。
+`/feishu-auth` 和 `/mcp-auth` 通过 `assistant` 事件返回回复，`context` 为文本，待授权时包含 Markdown 链接和可选的验证码。随后发送 `assistant_end`。其他命令和压缩上下文等系统提示通过 `command` 事件返回，`context` 为原有文本。没有后续正文的纯命令会直接结束流，**不保证发送 `token_usage`**。
 
 ### 3.4 同步接口 `POST /chat_sync`
 
