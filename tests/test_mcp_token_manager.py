@@ -392,11 +392,14 @@ async def test_restart_restores_only_issued_tokens_and_refresh_credentials(servi
     store.save_token(key, token, 1200)
     with Session(store.engine) as session:
         row = session.get_one(dao.StoredToken, key)
-        assert "private-secret" not in row.refresh_client_ciphertext
+        assert row.refresh_client["client_secret"] == "private-secret"
         assert "private-secret" not in repr(row)
     restarted = dao.TokenStore(store.engine)
     assert restarted.load_token(key) == (token, 1200)
     assert restarted.due(1100) == ([], 1200)
+    access_only = token.model_copy(update={"refresh_token": None, "refresh_client": None, "refresh_expires_at": None})
+    restarted.save_token(key, access_only, 1300)
+    assert restarted.load_token(key) == (access_only, 1300)
 
 
 @pytest.mark.asyncio
@@ -519,13 +522,14 @@ async def test_resolve_isolates_users_and_services(service, discovered_provider)
         rows = session.exec(select(dao.StoredToken)).all()
         assert len(rows) == 3
         for row in rows:
-            assert row.access_token_ciphertext != f"access-{row.mcp_name}-{row.user_id}"
-            assert row.refresh_token_ciphertext != f"refresh-{row.mcp_name}-{row.user_id}"
-            credentials = json.loads(store._unseal(row.refresh_client_ciphertext))
-            assert set(credentials) == {"token_url", "client_id", "dynamic", "token_auth_method"}
+            assert row.access_token == f"access-{row.mcp_name}-{row.user_id}"
+            assert row.refresh_token == f"refresh-{row.mcp_name}-{row.user_id}"
+            assert row.access_token not in repr(row)
+            assert row.refresh_token not in repr(row)
+            assert set(row.refresh_client) == {"token_url", "client_id", "dynamic", "token_auth_method"}
             token, _ = store.load_token((row.mcp_name, row.user_id))
-            assert token.access_token == f"access-{row.mcp_name}-{row.user_id}"
-            assert token.refresh_token == f"refresh-{row.mcp_name}-{row.user_id}"
+            assert token.access_token == row.access_token
+            assert token.refresh_token == row.refresh_token
     due, next_action = store.due(clock.now + 3600)
     assert set(due) == {("auto_crm", "alice"), ("auto_crm", "bob"), ("auto_only", "alice")}
     assert all(isinstance(key, tuple) and store.load_token(key) is not None for key in due)
