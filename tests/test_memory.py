@@ -70,7 +70,7 @@ async def test_runtime_reminder_includes_recent_history(tmp_path, monkeypatch, n
     assert "<memory_context>\n## Long-term Memory\n用户偏好简洁回答" in context.system_message["content"]
     assert "## Recent History" not in context.system_message["content"]
     reminder = context.dynamic_system_message
-    assert reminder["context_scope"] == "turn"
+    assert reminder["user_message_type"] == "runtime_context_reminder"
     assert ("<execution_mode>" in reminder["content"]) is not_interactive
     history = reminder["content"].split("<history>\n", 1)[1].split("\n</history>", 1)[0]
     assert history.startswith("## Recent History from memory/HISTORY.md\n")

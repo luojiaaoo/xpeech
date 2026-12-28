@@ -1,11 +1,11 @@
 import pytest
 
 from xpeech.agent.compression import ConversationCompressor
-from xpeech.agent.helper import is_timestamped_user_message
 from xpeech.agent.prompt.helper import build_system_reminder
 from xpeech.provider.schema import LLMResponse
 from xpeech.utils._model_messages import (
-    ReminderScope,
+    UserMessageType,
+    get_turn_start_timestamp,
     is_dynamic_system_message,
     is_fix_system_message,
     messages_for_model,
@@ -20,21 +20,31 @@ def make_response(content: str) -> LLMResponse:
 
 
 class TestMessageUtils:
+    def test_guidance_does_not_split_a_turn(self):
+        messages = [
+            {"role": "user", "user_message_type": "request", "timestamp": 0.0, "content": "first"},
+            {"role": "user", "user_message_type": "guidance", "timestamp": 10 * 86400, "content": "more"},
+            {"role": "user", "user_message_type": "request", "timestamp": 11 * 86400, "content": "next"},
+        ]
+        assert ConversationCompressor._turn_start_indexes(messages) == [0, 2]
+        assert ConversationCompressor._keep_messages_for_days(7, messages) == (messages[:2], messages[2:])
+        assert all("user_message_type" not in item for item in messages_for_model(messages))
+
     def test_strip_internal_metadata_does_not_mutate_history(self):
         messages = [
             {"role": "system", "content": "system"},
             {"role": "user", "timestamp": 123.0, "content": "hello"},
             {"role": "user", "content": "generated"},
-            build_system_reminder("turn note", scope=ReminderScope.TURN),
-            build_system_reminder("conversation note", scope=ReminderScope.CONVERSATION),
+            build_system_reminder("turn note", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER),
+            build_system_reminder("conversation note", message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER),
         ]
 
         cleaned = messages_for_model(messages)
 
         assert "timestamp" not in cleaned[1]
         assert messages[1]["timestamp"] == 123.0
-        assert is_timestamped_user_message(messages[1])
-        assert not is_timestamped_user_message(messages[2])
+        assert get_turn_start_timestamp(messages[1]) == 123.0
+        assert get_turn_start_timestamp(messages[2]) is None
         assert [message for message in messages if is_fix_system_message(message)] == messages[:1]
         assert [message for message in messages if is_dynamic_system_message(message)] == messages[3:4]
 
@@ -229,8 +239,8 @@ class TestConversationCompressor:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("latest_content", ["short", "too-large"])
     async def test_compression_keeps_the_turn_reminder(self, latest_content):
-        reminder = build_system_reminder("current context", scope=ReminderScope.TURN)
-        notice = build_system_reminder("a repeated tool call", scope=ReminderScope.CONVERSATION)
+        reminder = build_system_reminder("current context", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)
+        notice = build_system_reminder("a repeated tool call", message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER)
 
         async def count_tokens(*, messages):
             return sum(

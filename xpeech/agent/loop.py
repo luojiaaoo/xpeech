@@ -16,7 +16,7 @@ from ..agent.server.schema import InputText
 from ..config.settings import settings
 from ..provider.litellm_provider import LiteLLMProvider
 from ..provider.schema import LLMResponse, ToolCallRequest
-from ..utils._model_messages import ReminderScope, remove_all_system_messages
+from ..utils._model_messages import UserMessageType, build_user_message, remove_all_system_messages
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
 from ..utils.filter_expr import FilterContext
@@ -306,10 +306,7 @@ class AgentLoop:
         if with_metas:
             _append_turn_message(
                 messages_yaml, turn_messages,
-                {
-                    "role": "user",
-                    "content": with_metas,
-                }
+                build_user_message(with_metas, UserMessageType.TOOL_RESULT_BLOCKS),
             )
 
     # ----------------- agent loop run -----------------
@@ -390,13 +387,14 @@ class AgentLoop:
         messages_yaml = [context.system_message, *remove_all_system_messages(history_messages)]
         if context.dynamic_system_message is not None:
             messages_yaml.append(context.dynamic_system_message)
-        # 拼接用户消息（给user添加时间戳字典，用于二级压缩）
+        # 仅本轮首条请求作为压缩边界。
         turn_messages: list[dict[str, Any]] = []
         _append_turn_message(
             messages_yaml, turn_messages,
             await build_user_prompt(
                 message=message,
                 workspace=self.workspace,
+                message_type=UserMessageType.REQUEST,
             ),
         )
 
@@ -457,7 +455,7 @@ class AgentLoop:
                         build_system_reminder(
                             f"The previous model call failed with this error: {exc}. "
                             "Please retry the request and adjust your approach if needed.",
-                            scope=ReminderScope.CONVERSATION,
+                            message_type=UserMessageType.MODEL_CALL_ERROR_REMINDER,
                         ),
                     )
                     raise HTTPException(
@@ -503,7 +501,7 @@ class AgentLoop:
                     )
                     _append_turn_message(
                         messages_yaml, turn_messages,
-                        build_system_reminder(self.ITERATION_STOP_PROMPT, scope=ReminderScope.TURN),
+                        build_system_reminder(self.ITERATION_STOP_PROMPT, message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER),
                     )
 
             if final_content is None:

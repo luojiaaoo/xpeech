@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from xpeech.agent.history import YamlHistoryRepository
 from xpeech.agent.prompt.helper import build_user_prompt
+from xpeech.utils._model_messages import UserMessageType
 from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.helper import as_tool
@@ -311,7 +312,7 @@ async def test_current_session_metadata_cannot_be_overridden_by_channel_metadata
         json_output=json_output,
     )
 
-    prompt = await build_user_prompt(message, tmp_path)
+    prompt = await build_user_prompt(message, tmp_path, message_type=UserMessageType.REQUEST)
 
     metadata = prompt["content"][0]["text"]
     assert "user_id: alice\n" in metadata
@@ -323,4 +324,4 @@ async def test_current_session_metadata_cannot_be_overridden_by_channel_metadata
     assert parts[1]["text"] == "continue our previous discussion"
     assert "example.csv" in parts[2]["text"]
     assert len(parts) == 3
-    assert prompt == await build_user_prompt(message.model_copy(update={"json_output": not json_output}), tmp_path)
+    assert prompt == await build_user_prompt(message.model_copy(update={"json_output": not json_output}), tmp_path, message_type=UserMessageType.REQUEST)

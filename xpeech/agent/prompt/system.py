@@ -7,7 +7,7 @@ from textwrap import dedent
 import anyio
 
 from ...config.settings import settings
-from ...utils._model_messages import ReminderScope
+from ...utils._model_messages import UserMessageType
 from ...utils.file_io import LockedFile
 from ..memory import MemoryStore
 from ..skills.skill import SkillsLoader
@@ -225,7 +225,7 @@ async def build_context_messages(
     dynamic_system_prompt = "\n\n".join(filter(None, (history, memos, execution_mode)))
     dynamic_system_message = None
     if dynamic_system_prompt:
-        dynamic_system_message = build_system_reminder(dynamic_system_prompt, scope=ReminderScope.TURN)
+        dynamic_system_message = build_system_reminder(dynamic_system_prompt, message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)
     return ContextMessages(
         system_message=_system_message(system_prompt),
         dynamic_system_message=dynamic_system_message,

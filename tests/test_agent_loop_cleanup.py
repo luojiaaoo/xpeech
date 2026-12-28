@@ -19,7 +19,7 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools.execution_request import EXECUTION_DESCRIPTION
 from xpeech.agent.tools.interactions import ExecutionRequest, QuestionRequest, SendFileRequest
 from xpeech.provider.schema import LLMResponse, ToolCallChunk
-from xpeech.utils._model_messages import ReminderScope
+from xpeech.utils._model_messages import UserMessageType
 
 
 def response(*chunks, tool_call_funcs=None):
@@ -71,7 +71,7 @@ async def test_repeated_tool_reminder_follows_results_and_replays(turn):
     agent, message = turn
     agent.max_iterations = 10
     agent.tool_executor = ToolExecutor(workspace=agent.workspace, max_result_chars=1000)
-    reminder = build_system_reminder("current context", scope=ReminderScope.TURN)
+    reminder = build_system_reminder("current context", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)
     loop_module.build_context_messages.return_value.dynamic_system_message = reminder
 
     async def lookup():
@@ -98,7 +98,7 @@ async def test_repeated_tool_reminder_follows_results_and_replays(turn):
     assert first_request.count(reminder) == 1
     assert first_request[-2:] == [reminder, {"role": "user", "content": "hi"}]
     notice = second_request[-1]
-    assert notice["context_scope"] == "conversation"
+    assert notice["user_message_type"] == "repeated_tool_call_reminder"
     assert "same input 3 times" in notice["content"]
     assert [item["tool_call_id"] for item in second_request[-4:-1]] == ["call-0", "call-1", "call-2"]
     loaded = await saved_turn(agent, message)

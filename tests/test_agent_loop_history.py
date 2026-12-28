@@ -13,7 +13,7 @@ from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, LLMResponse, ToolCallChunk
-from xpeech.utils._model_messages import ReminderScope
+from xpeech.utils._model_messages import UserMessageType
 from xpeech.utils.helper import token_counter
 
 
@@ -152,7 +152,7 @@ async def test_tool_schemas_count_toward_compression_and_context_usage(tmp_path,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("json_output", [False, True])
 async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, json_output):
-    reminder = build_system_reminder("当前处于非交互模式。", scope=ReminderScope.TURN)
+    reminder = build_system_reminder("当前处于非交互模式。", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER)
 
     async def build_test_system_prompt(workspace: Path, *, channel, user_organization, not_interactive, profile):
         assert workspace == tmp_path
@@ -213,16 +213,17 @@ async def test_not_interactive_run_saves_yaml_history(tmp_path: Path, monkeypatc
     assert all(item.get("content") != "old context" for item in messages)
     assert "/new Run scheduled prompt" in [
         part["text"]
-        for part in messages[1]["content"]
+        for part in messages[2]["content"]
         if part.get("type") == "text"
     ]
     assert {"event": "assistant", "context": "scheduled result"} in events
     assert "remove_interactive_tool" not in agent_loop.chat.await_args.kwargs
     assert agent_loop.chat.await_args.kwargs["json_output"] is json_output
     assert messages[0] == {"role": "system", "content": "system"}
-    assert messages[2] == reminder
+    assert messages[1] == reminder
+    assert messages[2]["user_message_type"] == "request"
     assert reminder not in agent_loop.records.append.await_args.kwargs["messages"]
-    assert all("valid JSON object" not in part["text"] for part in messages[1]["content"])
+    assert all("valid JSON object" not in part["text"] for part in messages[2]["content"])
 
 
 @pytest.mark.asyncio
@@ -289,7 +290,7 @@ async def test_provider_failure_persists_messages_and_raises_http_exception(
     assert saved_messages[-1] == build_system_reminder(
         "The previous model call failed with this error: provider unavailable. "
         "Please retry the request and adjust your approach if needed.",
-        scope=ReminderScope.CONVERSATION,
+        message_type=UserMessageType.MODEL_CALL_ERROR_REMINDER,
     )
     assert any(
         part.get("text") == "hello"

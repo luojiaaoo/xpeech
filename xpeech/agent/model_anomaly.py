@@ -3,7 +3,7 @@
 import json
 
 from ..provider.schema import ToolCallRequest
-from ..utils._model_messages import ReminderScope
+from ..utils._model_messages import UserMessageType
 from .prompt.helper import build_system_reminder
 
 
@@ -42,6 +42,6 @@ class ModelAnomalyGuard:
                         tool_name=tool_call.name,
                         observed_count=self._repeated_tool_call_count,
                     ),
-                    scope=ReminderScope.CONVERSATION,
+                    message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER,
                 ))
         return reminders
