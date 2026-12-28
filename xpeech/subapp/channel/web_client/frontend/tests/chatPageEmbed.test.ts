@@ -26,6 +26,7 @@ test('dialog files notify the parent while sync files stay in the result, and no
   const Sender = { Header: 'SenderHeader' };
   let receiveStream!: (event: any) => void;
   let finishStream!: () => void;
+  const syncIds: string[] = [];
   const streamCalls: { text: string; files: File[]; options: any }[] = [];
   const exports: Record<string, Record<string, any>> = {
     react: {
@@ -41,6 +42,7 @@ test('dialog files notify the parent while sync files stay in the result, and no
       'CheckCircleOutlined', 'CloudUploadOutlined', 'CopyOutlined', 'DashboardOutlined', 'DownloadOutlined', 'EllipsisOutlined',
       'LoadingOutlined', 'PaperClipOutlined', 'DownOutlined', 'RobotOutlined',
     ].map(name => [name, name])),
+    './uuidv7': { uuidv7: () => '018f0000-0000-7000-8000-00000000000' + (syncIds.length + 1) },
     './api': {
       getFile() {}, downloadFile() {}, stopChat() {},
       historyApi: { async get() { return { events: [] }; } },
@@ -50,7 +52,8 @@ test('dialog files notify the parent while sync files stay in the result, and no
         receive({ event: 'send_file', context: 'reports/对话框.pdf' });
         await new Promise<void>(resolve => { finishStream = resolve; });
       },
-      async chatSync() {
+      async chatSync(_text: string, _files: File[], options: { sessionId: string }) {
+        syncIds.push(options.sessionId);
         return [{ event: 'assistant', context: '完成' }, { event: 'send_file', context: 'reports/sync.pdf' }];
       },
     },
@@ -110,6 +113,9 @@ test('dialog files notify the parent while sync files stay in the result, and no
   assert.equal(files[0].data.request_id, null);
   const sync = sent.find(item => item.data.type === 'xpeech:response' && item.data.request_id === 'sync-1');
   assert.equal(sync.data.result.events[1].event, 'send_file');
+  assert.deepEqual(syncIds, ['018f0000-0000-7000-8000-000000000001']);
+  await command('chatSync', { text: '第二次同步调用' });
+  assert.equal(syncIds[1], '018f0000-0000-7000-8000-000000000002');
   assert.equal(sync.data.result.events[1].context, 'reports/sync.pdf');
   assert.ok(files.every(item => item.data.session_id === 'first' && item.origin === 'https://portal.test'));
   finishStream();

@@ -15,6 +15,7 @@ import {
   DownOutlined,
   RobotOutlined,
 } from '@ant-design/icons';
+import { uuidv7 } from './uuidv7';
 import { chatSync, downloadFile, getFile, historyApi, stopChat, streamChat } from './api';
 import { collectReplies, connectEmbedBridge, postToParent } from './embedBridge';
 import type { SyncOptions } from './embedBridge';
@@ -287,7 +288,6 @@ export default function ChatPage({
   }
 
   async function send(text: string, sync?: SyncOptions): Promise<ChatEvent[]> {
-    // 同步调用可与对话框手动聊天、其他同步调用并发；后端每次同步执行使用独立生成的会话。
     if (!sync && (!active || requestRef.current || stoppingRef.current)) return [];
     const sentFiles = sync ? sync.files ?? [] : composerRef.current.files;
     if (!text.trim() && sentFiles.length === 0) return [];
@@ -328,7 +328,8 @@ export default function ChatPage({
       };
       let events: ChatEvent[] = [];
       if (sync) {
-        events = await chatSync(requestText, sentFiles, { sessionId, signal: controller.signal });
+        // 每次同步执行使用独立会话，避免覆盖当前对话或其他同步请求的历史。
+        events = await chatSync(requestText, sentFiles, { sessionId: uuidv7(), signal: controller.signal });
         // Synchronous events already contain complete assistant messages.
         for (const event of events) {
           if (controller.signal.aborted) break;

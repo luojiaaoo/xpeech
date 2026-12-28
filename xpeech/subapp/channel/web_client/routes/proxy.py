@@ -28,7 +28,7 @@ from loguru import logger
 from yarl import URL
 
 from .....utils.jwt_auth import InternalToken, JWTAuth, create_token
-from .....utils.ids import generate_session_id, validate_session_id
+from .....utils.ids import validate_session_id
 from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat, warmup_mcp
 from ..backend import chat_status, open_chat, open_chat_sync, submit_question
 from ..dao import User
@@ -247,7 +247,6 @@ def create_proxy_router(
             )
         synchronous = request.url.path.endswith("/chat_sync")
         if synchronous:
-            # 同步执行使用独立会话，避免覆盖当前页面的对话历史。
             upstream = await open_chat_sync(
                 backend_auth,
                 sender_name,
@@ -255,7 +254,7 @@ def create_proxy_router(
                 json.dumps(metadata, ensure_ascii=False),
                 str(URL(backend_url) / "chat_sync"),
                 files=upload_data,
-                session_id=generate_session_id(),
+                session_id=session_id,
                 profile=profile,
             )
             return Response(

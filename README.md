@@ -478,7 +478,7 @@ Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥
 `DEFAULT_SESSION_ID`，并在聊天和答题请求中显式传入。
 直接调用后端 `/chat_sync` 时，每次请生成新的 UUIDv7 作为 `x-session-id`。
 同步执行从空历史开始，复用已有 ID 会覆盖同一通道、同一用户的对应会话历史。
-Web 代理和飞书定时任务会在每次同步执行前自动生成新 ID。
+Web 前端和飞书定时任务会在每次同步执行前自动生成新 ID。Web 代理原样转发调用方提供的 ID。
 飞书通道的流式聊天和 `/chat_sync` 都提供定时任务工具
 `feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
 对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，

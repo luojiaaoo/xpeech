@@ -65,6 +65,7 @@ async function chatPage(
       'CheckCircleOutlined', 'CloudUploadOutlined', 'CopyOutlined', 'DashboardOutlined', 'DownloadOutlined', 'EllipsisOutlined',
       'LoadingOutlined', 'PaperClipOutlined', 'DownOutlined', 'RobotOutlined',
     ].map(name => [name, name])),
+    './uuidv7': { uuidv7: () => '018f0000-0000-7000-8000-000000000001' },
     './api': {
       getFile() {}, downloadFile() {}, chatSync() {}, stopChat,
       historyApi: { async get() { return { events: [] }; } },
