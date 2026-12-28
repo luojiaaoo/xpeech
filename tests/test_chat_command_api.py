@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 from functools import partial
 from unittest.mock import AsyncMock
 
-import httpx
 import anyio
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -23,7 +23,12 @@ from xpeech.subapp.channel.web_client.history import JsonlEventHistoryRepository
 from xpeech.subapp.channel.web_client.routes import proxy
 from xpeech.subapp.lark_token_manager import app as token_manager
 from xpeech.utils.jwt_auth import (
-    ChannelToken, MCP_TOKEN_MANAGER_AUDIENCE, VerifyChannelToken, VerifyInternalUserToken, create_token, verify_token,
+    MCP_TOKEN_MANAGER_AUDIENCE,
+    ChannelToken,
+    VerifyChannelToken,
+    VerifyInternalUserToken,
+    create_token,
+    verify_token,
 )
 
 
@@ -58,13 +63,7 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
 ])
 def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monkeypatch, channel, state):
     client, _, _ = chat_command_client
-    server = {
-        "url": "https://mcp.example.test",
-        "oauth2": {
-            "client_id": "app", "token_auth_method": "none", "token_url": "https://auth.example.test/token",
-            "device_code": {"device_authorization_url": "https://auth.example.test/device"},
-        },
-    }
+    server = {"url": "https://mcp.example.test"}
     servers = {
         "crm": {**server, "filter": f'channel("{channel}") and org("研发/") and user_id("alice")'},
         "orders": server,
@@ -73,10 +72,11 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         "hidden": {**server, "filter": 'user_id("bob")'},
         "public": {"url": "https://public.example.test"},
     }
-    monkeypatch.setattr(settings, "tool", ToolConfig(mcpServers={} if state == "empty" else servers))
+    monkeypatch.setattr(settings, "tool", ToolConfig(
+        mcp_token_manager_url="http://manager:7884/", mcp_servers={} if state == "empty" else servers,
+    ))
     monkeypatch.setattr(type(settings.extra_user_info), "resolve_user_organization", AsyncMock(return_value="研发/平台"))
     monkeypatch.setattr("xpeech.agent.tools.mcp_client.MCPServerRegistration._get_tool_bindings", AsyncMock(return_value=[]))
-    monkeypatch.setenv("XPEECH_MCP_TOKEN_MANAGER_URL", "http://manager:7884/")
     calls = []
 
     def respond(request):
@@ -87,6 +87,8 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         assert payload["start_authorization"] is True
         name = payload["mcp_name"]
         calls.append(name)
+        if name == "public":
+            return httpx.Response(200, json={"anonymous": True})
         if state == "authorized" or name == "authorized":
             return httpx.Response(200, json={"access_token": "secret"})
         if name == "failed":
@@ -112,9 +114,9 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         assert not calls
         assert json.loads(command["context"]) == {"type": "raw", "content": "当前没有可用的 OAuth2 MCP 服务。"}
         return
-    assert sorted(calls) == ["authorized", "crm", "failed", "orders"]
+    assert sorted(calls) == ["authorized", "crm", "failed", "orders", "public"]
     if state == "authorized":
-        assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权。"}
+        assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权或支持匿名访问。"}
         return
     content = (
         "[授权 crm](https://auth.example.test/device?code=%28ABCD%29)\n\n"

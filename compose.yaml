@@ -81,6 +81,8 @@ services:
   mcp-token-manager:
     <<: *xpeech-service
     command: ["mcp_token_manager", "--host", "0.0.0.0", "--port", "7884"]
+    ports:
+      - "7884:7884"
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,7 +127,6 @@ services:
     environment:
       <<: *common-environment
       XPEECH_TOKEN_MANAGER_URL: http://lark-token-manager:7883
-      XPEECH_MCP_TOKEN_MANAGER_URL: http://mcp-token-manager:7884
     deploy:
       replicas: ${BACKEND_REPLICAS:-8}
     depends_on:

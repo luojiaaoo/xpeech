@@ -8,6 +8,7 @@ import jq
 from loguru import logger
 from pydantic import (
     AfterValidator,
+    AnyHttpUrl,
     BaseModel,
     ConfigDict,
     Field,
@@ -30,6 +31,7 @@ from ..utils.file_io import ensure_path
 from ..utils.filter_expr import validate_filter_source
 from ..utils.ids import validate_user_id
 from ..utils.redis_state import redis_alru_cache
+from ..utils.security.network import https_url
 
 conf_toml_path = "conf.toml"  # Configuration TOML file path
 
@@ -132,17 +134,27 @@ def normalize_mcp_server_name(name: str) -> str:
 class ToolConfig(BaseModel):
     """Tool safety configuration settings."""
 
-    model_config = ConfigDict(validate_by_name=True)
+    model_config = ConfigDict(extra="forbid")
 
     max_result_chars: int = Field(default=10_000, ge=1_000)
     max_tool_timeout: float = Field(default=300.0, gt=0)
     browser_preview: BrowserPreviewConfig = Field(default_factory=BrowserPreviewConfig)
     shell: ShellConfig = Field(default_factory=ShellConfig)
-    mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict, validation_alias="mcpServers")
+    mcp_token_manager_url: AnyHttpUrl
+    mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict)
+
+    @field_validator("mcp_token_manager_url")
+    @classmethod
+    def validate_mcp_token_manager_url(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        """令牌服务使用固定的 API 路径，配置只需提供 HTTP(S) 服务源地址。"""
+        if url.username is not None or url.path not in (None, "/") or url.query is not None or url.fragment is not None:
+            raise ValueError("mcp_token_manager_url must be an HTTP(S) origin")
+        return url
 
     @field_validator("mcp_servers")
     @classmethod
     def validate_mcp_server_names(cls, servers: dict[str, "MCPServerSettings"]) -> dict[str, "MCPServerSettings"]:
+        """保留配置原名，同时检查工具名和回调路径使用的规范化名称是否冲突。"""
         seen: dict[str, str] = {}
         for name in servers:
             normalized = normalize_mcp_server_name(name)
@@ -153,7 +165,7 @@ class ToolConfig(BaseModel):
 
 
 class MCPServerSettings(BaseModel):
-    """MCP server configuration."""
+    """MCP 服务的连接、授权和工具注册设置。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -184,15 +196,30 @@ class MCPServerSettings(BaseModel):
         return validate_filter_source(value)
 
     @model_validator(mode="after")
-    def validate_stdio_env(self) -> "MCPServerSettings":
+    def validate_transport_settings(self) -> "MCPServerSettings":
+        """检查传输方式与认证配置，为支持自动发现的服务启用用户隔离。"""
         if self.oauth2 is not None:
-            if self.command or self.transport == "stdio" or not self.url:
-                raise ValueError("MCP OAuth2 requires a remote HTTP server")
-            if self.command_authorization_token_template or any(
-                name.lower() == "authorization" for name in self.headers or {}
-            ):
-                raise ValueError("MCP OAuth2 manages the Authorization header")
+            if self.command is not None or self.transport == "stdio" or not self.url:
+                raise ValueError("MCP oauth2 requires a remote HTTP server and cannot use stdio")
+            if self.command_authorization_token_template is not None:
+                raise ValueError("MCP oauth2 cannot be combined with command_authorization_token_template")
+            if self.headers is not None:
+                raise ValueError("MCP oauth2 cannot be combined with headers")
+
+        # 只有可安全探测的远程连接默认启用 OAuth2。具体授权方式由远端元数据决定。
+        can_discover = (
+            self.command is None and self.verify_tls and self.url
+            and urlsplit(self.url).scheme == "https"
+            and self.transport in {None, "streamable-http"}
+            and (self.transport == "streamable-http" or not self.url.rstrip("/").endswith("/sse"))
+            and self.command_authorization_token_template is None and self.headers is None
+        )
+        if can_discover:
+            https_url(self.url)
+            self.oauth2 = self.oauth2 or MCPOAuth2Config()
             self.user_scoped = True
+        elif self.oauth2 is not None:
+            raise ValueError("MCP OAuth2 discovery requires a verified HTTPS Streamable HTTP server")
         if self.env is not None:
             if not self.command or self.transport not in (None, "stdio"):
                 raise ValueError("MCP env is only supported for stdio servers")
@@ -395,24 +422,21 @@ class OAuth2DeviceCodeConfig(BaseModel):
 
 
 class MCPOAuth2Config(BaseModel):
+    """自动发现时的可选配置。客户端凭据用于预注册回退，scopes 用于追加权限。"""
+
     model_config = ConfigDict(extra="forbid")
 
-    client_id: str = Field(min_length=1)
+    client_id: str | None = Field(default=None, min_length=1)
     client_secret: SecretStr | None = None
-    token_auth_method: Literal["client_secret_post", "client_secret_basic", "none"] = "client_secret_post"
-    token_url: OAuth2Endpoint
     scopes: list[str] = Field(default_factory=list)
-    device_code: OAuth2DeviceCodeConfig
 
     @model_validator(mode="after")
-    def validate_device_flow(self) -> "MCPOAuth2Config":
-        if not self.client_id.strip() or any(not scope.strip() for scope in self.scopes):
-            raise ValueError("MCP OAuth2 requires a client ID and non-blank scopes")
-        if self.token_auth_method != "none" and not self.client_secret:
-            raise ValueError("MCP OAuth2 requires client_secret for client authentication")
-        for endpoint in (self.token_url, self.device_code.device_authorization_url):
-            if urlsplit(endpoint).scheme != "https":
-                raise ValueError("MCP OAuth2 device and token endpoints require HTTPS")
+    def validate_client_settings(self) -> "MCPOAuth2Config":
+        """校验客户端 ID 和独立的 scope 值，便于与服务端的权限列表合并。"""
+        if self.client_id is not None and not self.client_id.strip():
+            raise ValueError("MCP OAuth2 client_id cannot be blank")
+        if any(not scope or any(char.isspace() for char in scope) for scope in self.scopes):
+            raise ValueError("MCP OAuth2 scopes must be nonempty individual values")
         return self
 
 
@@ -640,7 +664,7 @@ class Settings(BaseSettings):
     path: PathConfig
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
     redis: RedisConfig = Field(default_factory=RedisConfig)
-    tool: ToolConfig = ToolConfig()
+    tool: ToolConfig
     llm: LLMConfig
     feishu: FeishuConfig
     logging: LoggingConfig = LoggingConfig()

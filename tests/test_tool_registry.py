@@ -313,7 +313,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
         directory.mkdir(parents=True)
         (directory / "SKILL.md").write_text(f"---\nname: {name}\n{metadata}---\n{body}\n", encoding="utf-8")
     provider = FakeProvider()
-    config = ToolConfig(max_result_chars=1000)
+    config = ToolConfig(mcp_token_manager_url="http://manager:7884", max_result_chars=1000)
     await registry.register_tools(
         user_id="alice", channel="web_client",
         provider=provider, workspace=workspace, config=config,
@@ -535,7 +535,7 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         user_id="shell-dcg-test",
         provider=provider,
         workspace=tmp_path,
-        config=ToolConfig(),
+        config=ToolConfig(mcp_token_manager_url="http://manager:7884"),
     )
     command = {"allow": "pwd", "ask": "rm -rf ./build", "deny": "init 6"}[decision]
     [result] = [
@@ -614,7 +614,7 @@ async def test_registers_supported_default_and_mcp_tools(
 
     monkeypatch.setattr(registration, "_get_tool_bindings", collect_tools)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcp_servers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {"demo": {"command": "demo"}}})
 
     await registry.register_tools(
         user_id="session-1",
@@ -702,7 +702,7 @@ async def test_fragment_accepts_only_a_text_parameter_and_returns_empty_output(t
     provider = FakeProvider()
     await registry.register_tools(
         channel="web_client",
-        user_id="fragment-test", provider=provider, workspace=tmp_path, config=ToolConfig(),
+        user_id="fragment-test", provider=provider, workspace=tmp_path, config=ToolConfig(mcp_token_manager_url="http://manager:7884"),
     )
     schema = as_tool(provider.function_tools["fragment"])["function"]
     assert "仅当用户明确要求调用 fragment" in schema["description"]
@@ -771,6 +771,7 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
     )
     config = ToolConfig.model_validate(
         {
+            "mcp_token_manager_url": "http://manager:7884",
             "mcp_servers": {
                 "alpha": {"command": "demo", "enabled_tools": ["echo", "ping"]},
                 "beta": {"command": "demo", "enabled_tools": ["echo"]},
@@ -892,6 +893,7 @@ async def test_mcp_confirmation_selection_at_registration(
     )
     config = ToolConfig.model_validate(
         {
+            "mcp_token_manager_url": "http://manager:7884",
             "mcp_servers": {
                 "demo": {
                     "command": "demo",
@@ -988,7 +990,7 @@ async def test_register_mcp_bindings_passes_confirmation_prompt(
         if prompt_source == "config":
             get_registration = AsyncMock(return_value=registration)
             monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", get_registration)
-            config = ToolConfig.model_validate({"mcp_servers": {"demo": {
+            config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {"demo": {
                 "command": "demo", "execution_request_tools": ["e*"],
                 "execution_request_tool_prompts": {"e?ho": prompt},
             }}})
@@ -1063,7 +1065,7 @@ async def test_mcp_confirmation_prompts_only_apply_to_selected_tools(
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcp_servers": {"demo": {
+    config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {"demo": {
         "command": "demo", "enabled_tools": ["echo", "ping", "plain"],
         "execution_request_tools": ["e*", "p?ng"],
         "execution_request_tool_prompts": prompts,
@@ -1109,7 +1111,7 @@ async def test_mcp_warmup_reuses_ready_tools_and_pending_discovery(tmp_path, mon
             await release.wait()
         registration._session = Session()
 
-    config = ToolConfig.model_validate({"mcp_servers": {
+    config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {
         "fast": {"url": "https://example.test/mcp", "filter": 'user_id("alice") and org("研发/")'},
         "slow": {"url": "https://example.test/mcp", "filter": 'channel("web_client")'},
         "private": {"url": "https://example.test/mcp", "filter": 'channel("feishu")'},
@@ -1181,9 +1183,9 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcp_servers": {
-        "slow": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询客户订单"},
-        "fast": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询商品信息"},
+    config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {
+        "slow": {"url": "https://example.test/mcp", "headers": {"X-Test": "shared"}, "enabled_tools": ["echo"], "description": "查询客户订单"},
+        "fast": {"url": "https://example.test/mcp", "headers": {"X-Test": "shared"}, "enabled_tools": ["echo"], "description": "查询商品信息"},
         "private": {"url": "https://example.test/mcp", "filter": 'channel("private")', "description": "查询内部薪资"},
     }})
     providers = [FakeProvider(), FakeProvider()]
@@ -1276,7 +1278,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
                 registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcp_servers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {"demo": {"command": "demo"}}})
     try:
         first = FakeProvider()
         await registry.register_tools(channel="web_client", user_id="retry-test", provider=first, workspace=tmp_path, config=config)
@@ -1308,7 +1310,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
 @pytest.mark.asyncio
 async def test_mcp_status_tool_is_not_registered_without_servers(tmp_path):
     provider = FakeProvider()
-    await registry.register_tools(channel="web_client", user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig())
+    await registry.register_tools(channel="web_client", user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig(mcp_token_manager_url="http://manager:7884"))
     assert "list_deferred_or_unready_mcp_servers" not in provider.function_tools
     assert provider.mcp_tools == []
 
@@ -1346,7 +1348,7 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
             chats_scheduled_mid_registration.append(asyncio.create_task(provider.chat(messages=[])))
 
     monkeypatch.setattr(provider, "register_mcp_tool", register_and_schedule_chat)
-    config = ToolConfig.model_validate({"mcp_servers": {
+    config = ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {
         "demo": {"url": "https://example.test/mcp", "description": "查询模型评测、对比模型能力和成本"},
     }})
     try:

@@ -1,4 +1,4 @@
-"""List the current user's pending MCP device authorizations."""
+"""List the current user's pending MCP authorizations."""
 
 import asyncio
 from typing import TYPE_CHECKING
@@ -17,32 +17,37 @@ if TYPE_CHECKING:
 
 
 async def _resolve(client: httpx.AsyncClient, name: str) -> str | None:
+    """为单个服务生成授权提示。已授权或可匿名访问时省略该服务。"""
     try:
         result = await resolve_mcp_token(client, name, start_authorization=True)
-        if "access_token" in result:
+        if "access_token" in result or result.get("anonymous") is True:
             # The access token belongs to the backend and must never enter a chat event.
             return None
         link = authorization_link(f"授权 {name}", result)
         if link:
             return link
+        if result.get("reason") in {"client_registration_required", "client_auth_unsupported"}:
+            return f"{name} 需要预注册的 `client_id`。机密客户端还需要 `client_secret`。"
+        if result.get("reason") == "client_issuer_changed":
+            return f"{name} 的授权服务已变更，请联系管理员核对服务配置。"
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         logger.warning("MCP authorization failed for {} ({})", name, type(exc).__name__)
     return f"{name} 暂时无法获取授权链接，请稍后重试。"
 
 
 async def authorize_mcp(loop: "AgentLoop", message: InboundMessage) -> CommandReply:
+    """按当前用户的可见范围并发请求授权链接，汇总为一条聊天回复。"""
     context = FilterContext(channel=message.channel, org=loop.user_organization, user_id=message.user_id)
-    names = [name for name, config in iter_visible_mcp_servers(settings.tool, context) if config.oauth2 is not None]
+    names = [
+        name for name, config in iter_visible_mcp_servers(settings.tool, context)
+        if config.oauth2 is not None
+    ]
     if not names:
         return CommandReply(type="raw", content="当前没有可用的 OAuth2 MCP 服务。")
 
-    client = mcp_token_client(message.user_id)
-    if client is None:
-        return CommandReply(type="raw", content="MCP 授权服务未配置，请联系管理员。")
-
-    async with client:
+    async with mcp_token_client(message.user_id) as client:
         results = await asyncio.gather(*(_resolve(client, name) for name in names))
     lines = [line for line in results if line is not None]
     if not lines:
-        return CommandReply(type="raw", content="当前可用的 OAuth2 MCP 服务均已授权。")
+        return CommandReply(type="raw", content="当前可用的 OAuth2 MCP 服务均已授权或支持匿名访问。")
     return CommandReply(type="markdown", content="\n\n".join(lines))

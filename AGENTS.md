@@ -141,7 +141,7 @@ filter: channel("crm") or org("公司/研发/", "公司/平台/") or user_id("al
 ```
 
 ```toml
-[tool.mcpServers.crm-api]
+[tool.mcp_servers.crm-api]
 url = "https://crm.example.com/mcp"
 filter = 'channel("crm") and not org("公司/销售/")'
 ```
@@ -353,7 +353,7 @@ Compose 会启动以下容器：
 
 - `vllm-tokenizer`：独立 CPU vLLM render 服务，负责全部上下文 token 计数
 - `lark-token-manager`：飞书用户令牌管理服务
-- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 设备授权及令牌，backend 通过 `XPEECH_MCP_TOKEN_MANAGER_URL` 访问
+- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 授权与令牌，直接发布 `7884` 端口，backend 通过 `[tool].mcp_token_manager_url` 访问
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
 - `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
@@ -676,9 +676,9 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
   Web 和飞书私聊均可点击确认。已有授权覆盖全部预设权限时，服务会复用可用的访问令牌，或刷新后重新核对权限。
 - `/mcp-auth`：列出当前用户可见且待授权的 OAuth2 MCP 服务，每个服务提供一个授权链接，必要时附上用户码。
   飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
-  后端按当前用户、通道和组织应用 MCP 的 `filter`。待确认链接按 MCP 服务名和用户 ID 保存在 PostgreSQL 的 `mcp_token_sessions.link` 中。
+  后端按当前用户、通道和组织应用 MCP 的 `filter`。令牌服务按 MCP 服务名和用户 ID 加密保存待确认链接。
   再次发送命令时，剩余有效期超过 60 秒的链接会复用，剩余 60 秒或更少时重新申请。授权完成后再次发送命令即可查看剩余待授权项。
-  本地运行时，在 backend 进程设置 `XPEECH_MCP_TOKEN_MANAGER_URL=http://127.0.0.1:7884`，Compose 已配置内部地址。
+  在 `conf.toml` 的 `[tool]` 下填写必填项 `mcp_token_manager_url`。Compose 使用 `http://mcp-token-manager:7884`，本地直接运行时使用 `http://127.0.0.1:7884`。地址缺失或格式错误时配置加载失败。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
 帮助、状态提示和排队回执使用 `{"type":"raw","content":"原文"}`，授权链接使用 `{"type":"markdown","content":"Markdown 正文"}`。
@@ -829,7 +829,7 @@ curl "http://localhost:7878/statistics/records/latest?limit=20" \
 
 ## MCP 工具
 
-外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置。
+外部工具通过 MCP Server 接入，在 `conf.toml` 的 `[tool.mcp_servers.<name>]` 下配置。
 Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的连字符。例如 `_-crm_ops--` 显示为 `crm-ops`，`crm__hr` 显示为 `crm--hr`。
 处理后的服务名必须由 1 至 32 个英文字母、数字或连字符组成。名称不合规或处理后重名时配置加载失败。
 服务名预处理后，按 DeepSeek Harness（DSH）的规则生成 `mcp__<server>__<tool>`。完整名称只含英文字母、数字、下划线和连字符且不超过 64 个字符时原样保留。
@@ -837,7 +837,6 @@ Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的�
 如果含有非法字符或超过长度上限，将非法字符的每个 UTF-16 码元替换为一个下划线，最多保留前 51 个字符，再追加下划线和 12 位十六进制哈希。哈希由预处理后的服务名、空字节和原始工具名拼接后按 UTF-8 编码计算 SHA-256 得到。
 例如 `automotive-intelligence-research` 正好 32 个字符，工具名在 25 个合法字符以内时可完整保留。调用 MCP 时仍使用原始工具名。
 同一服务的多个已启用工具如果生成相同的注册名，该服务本次工具发现失败。
-已有的 `[tool.mcp_servers.<name>]` 配置仍可读取。两种写法同时出现时，以 `[tool.mcpServers]` 下的配置为准。
 升级已有部署时，请从 `[llm]` 删除 `tools_python_package`、`default_tools` 和 `custom_tool_names` 中已有的键。
 
 使用用户 JWT 调用 `POST /mcp/warmup` 可提前连接当前用户、通道和组织允许访问的 MCP Server，并在后台并发发现工具。无需请求体或 `x-session-id`。启动发现后返回 HTTP 204，连接和工具发现可以继续运行。
@@ -857,16 +856,57 @@ Agent 可调用无参数的 `list_deferred_or_unready_mcp_servers` 工具，查�
 
 查询只读取本地状态，不等待连接或探测远端。普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
 `idle` 时无需等待，已注册的工具可照常搜索和调用，调用时自动重连。
-OAuth2 MCP 在连接前向令牌服务查询当前用户的访问令牌。缺少有效授权时，状态为 `authorization_required`，用户发送 `/mcp-auth` 获取授权链接。后台工具发现只查询令牌，设备授权由命令发起。授权完成后重新发送消息，backend 会在连接时自动携带 Bearer 令牌。
-MCP 令牌服务的 `POST /v1/token/resolve` 要求传入 `mcp_name` 和布尔字段 `start_authorization`。后台发现传 `false`，`/mcp-auth` 传 `true`。
+未配置 HTTP 请求头或令牌命令的远程 HTTPS Streamable HTTP MCP 默认支持 OAuth 自动发现。可匿名连接的服务直接加载工具。需要授权时，状态为 `authorization_required`，用户发送 `/mcp-auth` 获取链接。
+MCP 令牌服务的 `POST /v1/token/resolve` 接收 `mcp_name` 和 `start_authorization`。后台发现传 `false`，`/mcp-auth` 传 `true`。
 其他状态包括正在连接或发现工具（`connecting`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间。并发会话共享正在进行的连接和工具发现任务。
 
 每个 MCP 可配置 `description` 说明用途。所有服务在握手后按 `instructions`、`serverInfo.description`、配置里的 `description` 的顺序选用第一项非空说明。查询尚未就绪的普通服务时展示配置里的说明，查询延迟加载的服务时展示连接记录中的说明。查询结果即时读取这些信息，后台发现完成时同名覆盖注册查询工具，供后续模型请求使用更新后的描述。服务名称、用途、状态和工具均先按 `filter` 筛选；未匹配的 MCP 不会连接或展示。未配置 MCP 或筛选后为空时，不注册 `list_deferred_or_unready_mcp_servers`。
 
+### 远程 MCP OAuth 授权
+
+```toml
+[tool.mcp_servers.crm]
+url = "https://mcp.example.com/mcp"
+
+[tool.mcp_servers.crm.oauth2]
+# client_id = "预注册客户端 ID"
+# client_secret = "预注册机密客户端密钥"
+# scopes = ["crm:read"]
+```
+
+支持动态注册的服务可省略 `.oauth2`。如需调整凭据或 scope，在 `.oauth2` 子表配置。声明 `.oauth2` 的服务必须是远程 HTTP MCP，并禁止使用 stdio、`command_authorization_token_template` 和 `headers`。令牌服务收到 HTTP 401 后，根据挑战响应和 well-known 元数据发现 OAuth 服务。它优先复用动态注册或向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。OAuth scope 优先取服务的挑战值，缺省时使用受保护资源元数据，再与配置中的 `scopes` 合并去重。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+
+重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。取得令牌后，令牌服务使用 Bearer 令牌执行初始化和 `tools/list`。看到「MCP 授权成功」后重新发送原消息，backend 就会以当前用户身份连接。凭据到期前由令牌服务串行刷新。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
+
+授权码流程的回调地址为 `http://127.0.0.1:7884/mcp/oauth2/callback/<服务名>`。用户浏览器需要能访问这个地址。浏览器与令牌服务在同一台主机时可直接完成回调。预注册客户端需在服务商处登记该地址，其中服务名按 MCP 命名规则归一化。Compose 直接发布令牌服务的 `7884` 端口。令牌接口仍使用内部 JWT 鉴权。
+
+内网和公网 HTTPS MCP 均自动发现 OAuth。MCP 域名的所有解析地址均为内网地址时，允许使用独立的内网授权服务。公网 MCP 的元数据、授权端点和重定向必须指向公网。两种情况都只需配置 MCP URL。
+
+授权及凭据以已鉴权用户 ID 和 MCP 服务名为键。令牌服务使用从内部密钥派生的密钥加密凭据，轮换内部密钥后需要重新授权。使用现有静态 `Authorization` 配置可显式接入共享账号。
+
+#### MCP OAuth 数据表
+
+令牌服务启动时在 PostgreSQL 中创建以下四张表。每张表的主键都是 `(mcp_name, user_id)`，时间字段使用 Unix 秒。
+
+| 表 | 保存内容 | 生命周期 |
+| --- | --- | --- |
+| `mcp_oauth_tokens` | 授权方式、令牌密文、有效期、已授予权限和下次维护时间 | 刷新时一起更新两种令牌。过期且无法刷新时删除 |
+| `mcp_oauth_device_grants` | 设备码、用户码、链接密文、轮询间隔和下次轮询时间 | 授权成功时与写入令牌在同一事务中删除。拒绝或过期时停止轮询 |
+| `mcp_oauth_clients` | 资源、颁发者、令牌端点、回调地址或设备授权端点、客户端身份和权限 | 用户重新授权时可复用。只有动态注册的密钥会加密入库 |
+| `mcp_oauth_code_attempts` | 唯一的 state 摘要、可选的 PKCE 验证值和链接密文、过期时间 | 回调换取令牌前删除，超时后由后台清理 |
+
+已有 `mcp_oauth_code_attempts` 表的部署需要允许 PKCE 验证值为空。在 PostgreSQL 中执行以下语句即可保留原有记录。
+
+```sql
+ALTER TABLE mcp_oauth_code_attempts ALTER COLUMN code_verifier_ciphertext DROP NOT NULL;
+```
+
+服务启动时清理已移除服务的记录。已使用旧版 `mcp_oauth_clients` 表的部署需在升级前重建 MCP 授权表。旧版的 `mcp_token_sessions`、`mcp_authorization_attempts` 和 `mcp_oauth_client_registrations` 不会自动迁移。升级后需重新发送 `/mcp-auth`，确认新授权可用后可删除旧表。
+
 stdio Server 示例：
 
 ```toml
-[tool.mcpServers.filesystem]
+[tool.mcp_servers.filesystem]
 description = "读写工作区文件；任务需要本地文件操作时可等待此服务就绪"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
@@ -879,7 +919,7 @@ tool_timeout = 30
 远程 MCP Server 示例：
 
 ```toml
-[tool.mcpServers.my-api]
+[tool.mcp_servers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
 # 接入方需随服务提供会话可读取的 my-api 技能。
@@ -941,7 +981,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 `${authorization_token}`。后两者由 `command_authorization_token_template` 的 stdout 提供。其他 MCP 配置不做
 运行时字符串替换。仅使用用户 ID 请求头而不配置取 token 命令时，需设置 `user_scoped = true`。
 
-stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离；远程 MCP 配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
+stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离。远程 MCP 启用 OAuth2（含自动发现）、配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
 各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
 MCP 工具调用后续期 20 分钟。空闲超时后自动关闭连接，正在连接、发现工具或执行调用时推迟回收。

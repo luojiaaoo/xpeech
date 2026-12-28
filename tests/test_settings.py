@@ -5,6 +5,20 @@ import sys
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
+
+from xpeech.config.settings import ToolConfig
+
+
+@pytest.mark.parametrize("config", [
+    {},
+    {"mcp_token_manager_url": ""},
+    {"mcp_token_manager_url": "mcp-token-manager:7884"},
+    {"mcp_token_manager_url": "https://manager.example.org/path"},
+])
+def test_mcp_token_manager_address_is_required_at_load_time(config):
+    with pytest.raises(ValidationError, match="mcp_token_manager_url"):
+        ToolConfig.model_validate(config)
 
 
 @pytest.mark.parametrize("with_environment", [False, True])
@@ -22,6 +36,7 @@ def test_settings_read_toml_without_loading_environment_or_dotenv(tmp_path, with
     if with_environment:
         environment.update({
             "XPEECH_DATABASE": "invalid-json-must-not-be-parsed",
+            "XPEECH_MCP_TOKEN_MANAGER_URL": "http://ignored.example.org",
             "XPEECH_DATABASE__HOST": "environment-host",
             "DATABASE": "invalid-json-must-not-be-parsed",
         })
@@ -39,6 +54,7 @@ print(json.dumps({
     "fallback_username": settings.web_client.fallback_username,
     "cache_dir": str(settings.path.cache_path),
     "mcp_timeout": settings.tool.mcp_servers["xsct-bench"].tool_timeout,
+    "mcp_token_manager_url": str(settings.tool.mcp_token_manager_url),
     "tokenizer": settings.llm.tokenizer.model_dump(),
     "dotenv_loaded": "XPEECH_DOTENV_ONLY" in os.environ,
 }))
@@ -50,5 +66,6 @@ print(json.dumps({
         "constructor_host": "postgres", "fallback_username": "Unknown", "dotenv_loaded": False,
         "cache_dir": str(tmp_path / "custom/cache"),
         "mcp_timeout": 120.0,
+        "mcp_token_manager_url": "http://mcp-token-manager:7884/",
         "tokenizer": {"api_base": "https://tokenizer.test/render", "model": "Qwen/Qwen3.8-27B", "timeout": 120.0},
     }

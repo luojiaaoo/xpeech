@@ -2,16 +2,16 @@
 
 import time
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, SecretStr, ValidationError
 
-from ....config.settings import MCPOAuth2Config
 from ....utils.device_authorization import device_authorization_link
-from .common import OAuthError, TokenResponse, post_form, request_token
-
-DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+from .common import OAuthError, TokenResponse, oauth_client, parse_token_response
+from .discovery import DEVICE_GRANT, ClientRegistration
 
 
 class DeviceResponse(BaseModel):
+    """设备授权端点的响应。设备码用于后台轮询，用户码用于浏览器确认。"""
+
     device_code: str = Field(min_length=1, repr=False)
     verification_uri: str = ""
     verification_uri_complete: str = ""
@@ -21,15 +21,26 @@ class DeviceResponse(BaseModel):
 
 
 class Pending(BaseModel):
+    """可恢复的设备授权状态，包含用户可见的链接和后台轮询参数。"""
+
     device_code: str = Field(repr=False)
     link: dict[str, str] = Field(repr=False)
     expires_at: int
     interval: int
 
 
-async def start(config: MCPOAuth2Config) -> Pending:
-    data = {"scope": " ".join(config.scopes)} if config.scopes else {}
-    body = await post_form(config, config.device_code.device_authorization_url, data)
+async def start(registration: ClientRegistration, configured_secret: SecretStr | None) -> Pending:
+    """申请设备码，优先使用服务商提供的完整链接，并将有效期换算为过期时间。"""
+    if not registration.device_url:
+        raise OAuthError("invalid_metadata")
+    data = {"resource": registration.resource}
+    if registration.scopes:
+        data["scope"] = " ".join(registration.scopes)
+    async with oauth_client(registration, configured_secret) as client:
+        response = await client.post(registration.device_url, data=data, auth=client.client_auth(registration.token_auth_method))
+    body = response.json()
+    if "error" in body:
+        raise OAuthError(body["error"])
     try:
         device = DeviceResponse.model_validate(body)
     except ValidationError:
@@ -43,5 +54,10 @@ async def start(config: MCPOAuth2Config) -> Pending:
     )
 
 
-async def poll(config: MCPOAuth2Config, device_code: str) -> TokenResponse:
-    return await request_token(config, {"grant_type": DEVICE_GRANT, "device_code": device_code})
+async def poll(registration: ClientRegistration, configured_secret: SecretStr | None, device_code: str) -> TokenResponse:
+    """凭设备码请求一次令牌，重试间隔由管理器决定。"""
+    async with oauth_client(registration, configured_secret) as client:
+        response = await client.fetch_token(
+            registration.token_url, grant_type=DEVICE_GRANT, device_code=device_code, resource=registration.resource,
+        )
+    return parse_token_response(200, response, default_ttl=3600)

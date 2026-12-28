@@ -43,6 +43,7 @@ def test_core_does_not_import_subapps():
         ("xpeech.__main__", [], "xpeech.agent.server.app", {"host": "0.0.0.0", "port": 7878, "feishu_url": "http://127.0.0.1:8090"}),
         ("xpeech.__main__", ["api", "--port", "8080", "--feishu-url", "http://feishu:8090"], "xpeech.agent.server.app", {"host": "0.0.0.0", "port": 8080, "feishu_url": "http://feishu:8090"}),
         ("xpeech.__main__", ["token_manager"], "xpeech.subapp.lark_token_manager.app", {"host": "0.0.0.0", "port": 7883}),
+        ("xpeech.__main__", ["mcp_token_manager"], "xpeech.subapp.mcp_token_manager.app", {"host": "0.0.0.0", "port": 7884}),
         ("xpeech.__main__", ["feishu"], "xpeech.subapp.channel.feishu.app", {"chat_url": "http://127.0.0.1:7878", "host": "0.0.0.0", "port": 8090}),
         ("xpeech.__main__", ["web_client"], "xpeech.subapp.channel.web_client.app", {"host": "0.0.0.0", "port": 7939, "backend_url": "http://127.0.0.1:7878"}),
     ],

@@ -6,7 +6,6 @@ import platform
 import shlex
 import shutil
 from contextlib import asynccontextmanager
-from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -21,7 +20,13 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client
 from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
 from xpeech.provider.schema import ToolCallRequest
-from xpeech.utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
+from xpeech.utils.jwt_auth import (
+    MCP_TOKEN_MANAGER_AUDIENCE,
+    InternalUserToken,
+    VerifyInternalUserToken,
+    create_token,
+    verify_token,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +42,7 @@ def sandbox_user_context(tmp_path, monkeypatch):
 @pytest.mark.parametrize("name", ["", "a" * 33, "crm.ops", "客户服务", "crm ops", "crm\n", "--__-", "-", "_"])
 def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_path, name):
     with pytest.raises(ValueError, match="MCP server name"):
-        ToolConfig.model_validate({"mcpServers": {name: {"url": "https://example.test/mcp"}}})
+        ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {name: {"url": "https://example.test/mcp"}}})
     with pytest.raises(ValueError, match="MCP server name"):
         mcp_client.create_mcp_registration(
             server_name=name, url="https://example.test/mcp", workspace=tmp_path,
@@ -47,7 +52,7 @@ def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_pa
 
 def test_mcp_server_names_must_be_unique_after_normalization():
     with pytest.raises(ValueError, match="both normalize to 'crm-ops'"):
-        ToolConfig.model_validate({"mcpServers": {"crm-ops": {}, "_crm_ops--": {}}})
+        ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {"crm-ops": {}, "_crm_ops--": {}}})
 
 
 def test_mcp_public_tool_names_preserve_valid_names_and_hash_rewritten_names():
@@ -412,6 +417,7 @@ def test_rejects_nonstandard_transport_names(tmp_path, transport: str):
 def test_tls_verification_can_be_disabled_from_config(tmp_path):
     settings = ToolConfig.model_validate(
         {
+            "mcp_token_manager_url": "http://manager:7884",
             "mcp_servers": {
                 "test": {
                     "description": "查询客户资料和订单",
@@ -447,6 +453,7 @@ def test_user_scoped_is_loaded_from_config(tmp_path):
 
 def test_stdio_env_is_loaded_from_server_config(tmp_path):
     config = ToolConfig.model_validate({
+        "mcp_token_manager_url": "http://manager:7884",
         "mcp_servers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
     })
 
@@ -832,14 +839,13 @@ for line in sys.stdin:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("transport", ["sse", "streamable-http"])
-async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(tmp_path, monkeypatch, transport):
+async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(tmp_path, monkeypatch):
     import mcp
-    from mcp.client import sse, streamable_http
+    from mcp.client import streamable_http
 
     clock = SimpleNamespace(now=1000)
     monkeypatch.setattr(mcp_client, "time", SimpleNamespace(time=lambda: clock.now))
-    monkeypatch.setenv("XPEECH_MCP_TOKEN_MANAGER_URL", "http://manager:7884")
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcp_token_manager_url="http://manager:7884"))
     requests = []
     connections = []
 
@@ -855,14 +861,18 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
             return httpx.Response(502, json={"detail": "provider failed"})
         return httpx.Response(200, json={"access_token": f"secret-{clock.now}", "expires_at": clock.now + 60})
 
-    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(resolve)))
+    monkeypatch.setattr(mcp_client, "mcp_token_client", lambda user: httpx.AsyncClient(
+        transport=httpx.MockTransport(resolve), base_url="http://manager:7884",
+        headers={"Authorization": "Bearer " + create_token(InternalUserToken(user, MCP_TOKEN_MANAGER_AUDIENCE))},
+    ))
 
     @asynccontextmanager
     async def connect(url, *, headers=None, http_client=None, **kwargs):
         assert url == "https://example.test/mcp"
-        connections.append(headers or http_client.headers)
-        streams = (object(), object())
-        yield streams if transport == "sse" else (*streams, None)
+        if "Authorization" not in http_client.headers:
+            await http_client.event_hooks["response"][0](httpx.Response(401))
+        connections.append(http_client.headers)
+        yield object(), object(), None
 
     class Session:
         async def initialize(self):
@@ -875,16 +885,9 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
     async def session(*args, **kwargs):
         yield Session()
 
-    monkeypatch.setattr(sse, "sse_client", connect)
     monkeypatch.setattr(streamable_http, "streamable_http_client", connect)
     monkeypatch.setattr(mcp, "ClientSession", session)
-    config = MCPServerSettings(
-        url="https://example.test/mcp", transport=transport, headers={"X-User": "$user_id"},
-        oauth2={
-            "client_id": "app", "token_auth_method": "none", "token_url": "https://auth.example.test/token",
-            "device_code": {"device_authorization_url": "https://auth.example.test/device"},
-        },
-    )
+    config = MCPServerSettings(url="https://example.test/mcp")
     registration = await mcp_client.get_session_mcp_registration_from_config(
         "alice", "crm", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="alice"),
     )
@@ -897,13 +900,13 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
         assert "/mcp-auth" in query.__doc__
         assert not connections
         assert await registration.start_tool_discovery() == []
-        assert registration.get_status()["status"] == "unavailable"
+        assert registration.get_status()["status"] == "authorization_required"
         assert not connections
 
         await registration.start_tool_discovery()
         assert registration.get_status()["status"] == "ready"
         assert connections[0]["Authorization"] == "Bearer secret-1000"
-        assert connections[0]["X-User"] == "alice"
+        assert "X-User" not in connections[0]
         assert "secret" not in str(registration.get_status())
         await registration.start_tool_discovery()
         assert len(requests) == 3
@@ -1117,7 +1120,7 @@ async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_di
     )
     server_options = {"command": "fake-server"} if transport == "stdio" else {"url": "https://example.test/mcp"}
     config = MCPServerSettings(**server_options, transport=transport, user_scoped=user_scoped)
-    isolated_by_user = transport == "stdio" or user_scoped
+    isolated_by_user = transport in {"stdio", "streamable-http"} or user_scoped
 
     first = await mcp_client.get_session_mcp_registration_from_config("session-1", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     reused = await mcp_client.get_session_mcp_registration_from_config("session-1", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
@@ -1216,7 +1219,7 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
         assert scope not in mcp_client.MCP_CONNECTIONS
         assert registration.get_status()["status"] == "idle"
         if defer_loading:
-            assert "状态 idle | 延迟加载 是" in await status_tool()
+            assert "状态 idle，延迟加载 是" in await status_tool()
             assert "无需等待" in status_tool.__doc__ and "调用时自动重连" in status_tool.__doc__
         else:
             assert await status_tool() == "当前没有延迟加载或未就绪的 MCP 服务。"
@@ -1227,7 +1230,7 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
         assert attempts == 2
         assert registration.get_status()["status"] == "connected"
         if defer_loading:
-            assert "状态 connected | 延迟加载 是" in await status_tool()
+            assert "状态 connected，延迟加载 是" in await status_tool()
         else:
             assert await status_tool() == "当前没有延迟加载或未就绪的 MCP 服务。"
         await current.start_tool_discovery()
@@ -1244,8 +1247,9 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("options, user_scoped", [
-    ({}, False),
-    ({"user_scoped": False}, False),
+    ({}, True),
+    ({"user_scoped": False}, True),
+    ({"headers": {"X-Test": "shared"}}, False),
     ({"user_scoped": True}, True),
     ({"command_authorization_token_template": "token-helper $user_id"}, True),
     ({"command_authorization_token_template": "token-helper $user_id", "user_scoped": False}, True),
@@ -1313,11 +1317,11 @@ async def test_stdio_cache_separates_skill_visibility(tmp_path, stdio, access, m
 async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tmp_path, monkeypatch):
     await mcp_client.close_all_mcp_connections()
     monkeypatch.setattr(mcp_client.settings.path, "cache_path", tmp_path / "cache")
-    config = MCPServerSettings(url="https://example.test/mcp")
+    config = MCPServerSettings(url="https://example.test/mcp", headers={"X-Test": "shared"})
     try:
         first = await mcp_client.get_session_mcp_registration_from_config("user-1", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
         changed_config = await mcp_client.get_session_mcp_registration_from_config(
-            "user-2", "demo", config.model_copy(update={"headers": {"X-Test": "other"}}), tmp_path,
+            "user-2", "demo", MCPServerSettings(url=config.url, headers={"X-Test": "other"}), tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
         defer_config = config.model_copy(update={"defer_loading": True})
@@ -1347,7 +1351,7 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
 
 @pytest.mark.asyncio
 async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_path):
-    config = MCPServerSettings(url="https://example.test/mcp", enabled_tools=["ping"])
+    config = MCPServerSettings(url="https://example.test/mcp", headers={"X-Test": "shared"}, enabled_tools=["ping"])
     skills_loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
     server_names = ("crm-api", "crm_ops", "_CRM")
 

@@ -1,42 +1,54 @@
 import asyncio
-from functools import partial
+import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
-import httpx2
 import pytest
 import pytest_asyncio
+from authlib.oauth2.rfc7636 import create_s256_code_challenge
+from pydantic import SecretStr, ValidationError
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
 
-from xpeech.config.settings import ToolConfig, settings
+from xpeech.agent.commands import mcp
+from xpeech.agent.server.schema import InboundMessage
+from xpeech.agent.skills.skill import SkillsLoader
+from xpeech.agent.tools import mcp_client
+from xpeech.config.settings import MCPServerSettings, ToolConfig, settings
 from xpeech.subapp.mcp_token_manager import app, dao, manager, oauth
-from xpeech.subapp.mcp_token_manager.oauth import common
+from xpeech.subapp.mcp_token_manager.oauth import common, discovery
 from xpeech.utils.database import get_database_engine
-from xpeech.utils.jwt_auth import InternalToken, InternalUserToken, MCP_TOKEN_MANAGER_AUDIENCE, create_token
+from xpeech.utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, InternalToken, InternalUserToken, create_token
 
 
 @pytest_asyncio.fixture
 async def service(monkeypatch):
     config = {
-        "url": "https://mcp.example.org/mcp",
-        "oauth2": {
-            "client_id": "client",
-            "token_auth_method": "none",
-            "token_url": "https://auth.example.org/token",
-            "device_code": {"device_authorization_url": "https://auth.example.org/device"},
-            "scopes": ["read"],
-        },
+        "url": "https://mcp.example.org/device",
+        "oauth2": {"client_id": "client", "scopes": ["read"]},
     }
-    tool = ToolConfig(mcpServers={"crm": config, "orders": config})
+    tool = ToolConfig(mcp_token_manager_url="http://manager:7884", mcp_servers={
+        "crm": config, "orders": config,
+        "auto_crm": {
+            "url": "https://mcp.example.org/protected",
+            "oauth2": {"client_id": "fallback-id", "client_secret": "configured-secret", "scopes": ["read", "configured"]},
+        },
+        "auto_only": {"url": "https://mcp.example.org/protected"},
+        "fixed": {
+            "url": "https://mcp.example.org/fixed",
+            "oauth2": {"client_id": "fixed-id", "client_secret": "configured-secret"},
+        },
+        "public": {"url": "https://mcp.example.org/public"},
+    })
     assert tool.mcp_servers["crm"].user_scoped
     monkeypatch.setattr(settings, "tool", tool)
     engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
     monkeypatch.setattr(app, "get_database_engine", lambda: engine)
     monkeypatch.setattr(dao, "create_tables", lambda engine, metadata: metadata.create_all(engine))
-    clock = SimpleNamespace(now=1000)
+    clock = SimpleNamespace(now=int(time.time()))
     for module in (manager, oauth.device_code):
         monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock.now))
     async with app.app.router.lifespan_context(app.app):
@@ -50,57 +62,440 @@ def auth(user="alice"):
     return {"Authorization": "Bearer " + create_token(InternalUserToken(user, MCP_TOKEN_MANAGER_AUDIENCE))}
 
 
+@pytest.mark.parametrize(("option", "value"), [
+    ("transport", "stdio"), ("command", "node"), ("command_authorization_token_template", ""),
+    ("headers", {}), ("headers", {"X-Workspace": "crm"}),
+])
+def test_explicit_oauth2_rejects_conflicting_mcp_config(option, value):
+    with pytest.raises(ValidationError, match="stdio" if option in {"transport", "command"} else option):
+        MCPServerSettings.model_validate({"url": "https://mcp.example.org/mcp", "oauth2": {}, option: value})
+
+
+def test_discovery_oauth2_fields_belong_to_the_oauth2_subtable():
+    url = "https://mcp.example.org/mcp"
+    assert MCPServerSettings(url=url).oauth2 is not None
+    assert MCPServerSettings(url=url, oauth2={}).oauth2 is not None
+    with pytest.raises(ValidationError, match="enabled"):
+        MCPServerSettings(url=url, oauth2={"enabled": False})
+    headers = {"X-Workspace": "crm"}
+    ordinary = MCPServerSettings(url=url, headers=headers)
+    assert ordinary.headers == headers and ordinary.oauth2 is None
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        MCPServerSettings.model_validate({"url": url, "client_id": "misplaced", "scopes": ["read"]})
+
+
+@pytest.mark.parametrize("config", [
+    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"token_url": "https://auth.example.org"}}}},
+    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"device_code": {}}}}},
+    {"mcpServers": {"crm": {}}},
+    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"client-id": "client"}}}},
+    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"client-secret": "secret"}}}},
+])
+def test_mcp_config_rejects_legacy_keys(config):
+    with pytest.raises(ValidationError):
+        ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", **config})
+
+
+@pytest_asyncio.fixture
+async def discovered_provider(monkeypatch, request):
+    events = []
+    issuer = "https://auth.example.org/tenant"
+    token_url = "https://token.example.org/exchange"
+    pkce = getattr(request, "param", {"code_challenge_methods_supported": ["S256"]})
+
+    def respond(request):
+        host, path = request.url.host, request.url.path
+        authorization = request.headers.get("authorization")
+        payload = json.loads(request.content) if request.headers.get("content-type") == "application/json" else None
+        events.append((request.method, host, path, authorization, payload))
+        if host == "mcp.example.org" and path in {"/protected", "/fixed", "/public", "/device"}:
+            if path != "/public" and not authorization:
+                challenge = 'Bearer resource_metadata="https://mcp.example.org/metadata", scope="read challenge"'
+                return httpx.Response(401, headers={"WWW-Authenticate": challenge if path == "/protected" else "Bearer"})
+            if payload["method"] == "initialize":
+                result = {"protocolVersion": payload["params"]["protocolVersion"], "capabilities": {"tools": {}},
+                          "serverInfo": {"name": "example", "version": "1"}}
+            elif payload["method"] == "tools/list":
+                result = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]}
+            else:
+                return httpx.Response(202)
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
+        if host == "mcp.example.org" and path in {"/metadata", "/.well-known/oauth-protected-resource/fixed"}:
+            resource = "protected" if path == "/metadata" else "fixed"
+            return httpx.Response(200, json={
+                "resource": f"https://mcp.example.org/{resource}", "authorization_servers": [issuer],
+                "scopes_supported": ["fallback-scope"],
+            })
+        if host == "mcp.example.org" and path == "/.well-known/oauth-protected-resource/device":
+            return httpx.Response(200, json={
+                "resource": "https://mcp.example.org/device", "authorization_servers": ["https://device.example.org"],
+            })
+        if host == "device.example.org" and path == "/.well-known/oauth-authorization-server":
+            return httpx.Response(200, json={
+                "issuer": "https://device.example.org", "device_authorization_endpoint": "https://device.example.org/authorize",
+                "token_endpoint": "https://device.example.org/token", "grant_types_supported": [discovery.DEVICE_GRANT, "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none"],
+            })
+        if host == "auth.example.org" and path == "/tenant/.well-known/openid-configuration":
+            return httpx.Response(200, json={
+                "issuer": issuer, "authorization_endpoint": "https://auth.example.org/authorize",
+                "token_endpoint": token_url, "registration_endpoint": "https://auth.example.org/register",
+                "authorization_response_iss_parameter_supported": True, **pkce,
+                "device_authorization_endpoint": "https://auth.example.org/device",
+                "grant_types_supported": ["authorization_code", discovery.DEVICE_GRANT, "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+            })
+        if host == "auth.example.org" and path == "/register":
+            if "fallback-scope" in payload["scope"]:
+                return httpx.Response(401, json={"error": "invalid_token"})
+            assert payload["token_endpoint_auth_method"] == "none"
+            assert "client_secret" not in payload
+            return httpx.Response(201, json={"client_id": "dynamic-id"})
+        if str(request.url) == token_url:
+            form = parse_qs(request.content.decode())
+            events.append(("form", host, path, authorization, form))
+            if form["grant_type"] == ["refresh_token"]:
+                if form["refresh_token"] == ["expired-refresh"]:
+                    return httpx.Response(400, json={"error": "invalid_grant"})
+                return httpx.Response(200, json={"access_token": "new-access", "refresh_token": "expired-refresh", "expires_in": 3600})
+            code = form["code"][0]
+            return httpx.Response(200, json={"access_token": f"access-{code}", "refresh_token": f"refresh-{code}", "expires_in": 3600})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(respond)
+    dns = AsyncMock(return_value=[(None, None, None, None, ("93.184.216.34", 443))])
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", dns)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: transport.handle_async_request(request))
+    return transport, events, issuer
+
+
+@pytest.mark.asyncio
+async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
+    service, discovered_provider, monkeypatch, tmp_path,
+):
+    client, service_manager, clock = service
+    _, events, issuer = discovered_provider
+
+    def manager_client(user):
+        return httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app), base_url="http://manager", headers=auth(user))
+
+    monkeypatch.setattr(mcp_client, "mcp_token_client", manager_client)
+    monkeypatch.setattr(mcp, "mcp_token_client", manager_client)
+
+    async def get_registration(name, user="alice"):
+        workspace = tmp_path / user
+        workspace.mkdir(exist_ok=True)
+        return await mcp_client.get_session_mcp_registration_from_config(
+            user, name, settings.tool.mcp_servers[name], workspace,
+            skills_loader=SkillsLoader(workspace, channel="web_client", user_id=user),
+        )
+
+    public = await get_registration("public")
+    protected = await get_registration("auto_crm")
+    bob = await get_registration("auto_crm", "bob")
+    try:
+        assert len(await public.start_tool_discovery()) == 1
+        assert not await protected.start_tool_discovery()
+        assert protected.get_status()["status"] == "authorization_required"
+        assert (await client.post("/v1/token/resolve", headers=auth(), json={
+            "mcp_name": "public", "start_authorization": True,
+        })).json() == {"anonymous": True}
+        start = {"mcp_name": "auto_crm", "start_authorization": True}
+        message = InboundMessage(
+            user_id="alice", channel="web_client", session_id="session", sender_name="Alice",
+            content=[{"text": "/mcp-auth"}], files=[], session_metadata={},
+        )
+        reply = await mcp.authorize_mcp(SimpleNamespace(user_organization=None), message)
+        assert reply.type == "markdown"
+        link = next(line for line in reply.content.splitlines() if line.startswith("[授权 auto_crm]("))
+        query = parse_qs(urlsplit(link.removeprefix("[授权 auto_crm](").removesuffix(")")).query)
+        assert query["client_id"] == ["dynamic-id"]
+        assert query["scope"] == ["read challenge configured"]
+        assert query["resource"] == ["https://mcp.example.org/protected"]
+        assert query["code_challenge_method"] == ["S256"]
+        assert query["redirect_uri"] == ["http://127.0.0.1:7884/mcp/oauth2/callback/auto-crm"]
+        callback = query["redirect_uri"][0]
+        good = {"state": query["state"][0], "code": "alice", "iss": issuer}
+        invalid = [{**good, "state": "wrong"}, {**good, "iss": "https://wrong.example.org"}, {**good, "iss": ""}]
+        for params in invalid:
+            assert (await client.get(urlsplit(callback).path, params=params)).status_code == 400
+        assert not any(event[0] == "form" for event in events)
+        response = await client.get(urlsplit(callback).path, params=good)
+        assert response.status_code == 200
+        assert "MCP 授权成功" in response.text
+        assert good["state"] not in response.text
+        exchange = next(event[4] for event in events if event[0] == "form")
+        assert exchange["resource"] == query["resource"]
+        assert exchange["redirect_uri"] == query["redirect_uri"]
+        assert "client_secret" not in exchange
+        assert create_s256_code_challenge(exchange["code_verifier"][0]) == query["code_challenge"][0]
+        assert any(event[3] == "Bearer access-alice" and event[4]["method"] == "tools/list" for event in events if event[4])
+        assert len(await protected.start_tool_discovery()) == 1
+        assert not await bob.start_tool_discovery()
+        assert bob.get_status()["status"] == "authorization_required"
+        key = ("auto_crm", "alice")
+        token, next_action = service_manager.store.load_token(key)
+        assert token.scope == "read challenge configured"
+        clock.now = next_action
+        await asyncio.gather(service_manager.process_due(key), service_manager.process_due(key))
+        refreshes = [event[4] for event in events if event[0] == "form" and event[4]["grant_type"] == ["refresh_token"]]
+        assert len(refreshes) == 1
+        assert refreshes[0]["resource"] == query["resource"]
+        token, _ = service_manager.store.load_token(key)
+        assert token.refresh_token == "expired-refresh"
+        await service_manager.reject(key, "new-access")
+        await service_manager.process_due(key)
+        assert service_manager.store.load_token(key) is None
+        assert (await client.post("/v1/token/resolve", headers=auth(), json=start)).status_code == 428
+        assert sum(
+            event[2] == "/register" and event[4]["scope"] == token.scope for event in events
+        ) == 1
+    finally:
+        await asyncio.gather(public.aclose(), protected.aclose(), bob.aclose())
+
+
+@pytest.mark.asyncio
+async def test_discovery_falls_back_to_configured_client_and_well_known_metadata(service, discovered_provider):
+    client, _, _ = service
+    _, events, issuer = discovered_provider
+    response = await client.post("/v1/token/resolve", headers=auth(), json={"mcp_name": "fixed", "start_authorization": True})
+    assert response.status_code == 428
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    assert query["client_id"] == ["fixed-id"]
+    assert query["scope"] == ["fallback-scope"]
+    assert "configured-secret" not in response.text
+    callback = urlsplit(query["redirect_uri"][0]).path
+    assert (await client.get(callback, params={"state": query["state"][0], "code": "fixed", "iss": issuer})).status_code == 200
+    assert any(event[2] == "/.well-known/oauth-protected-resource/fixed" for event in events)
+    assert any(event[2] == "/.well-known/oauth-authorization-server/tenant" for event in events)
+    assert any(event[2] == "/.well-known/openid-configuration/tenant" for event in events)
+    exchange = next(event for event in events if event[0] == "form")
+    assert exchange[3] == "Basic Zml4ZWQtaWQ6Y29uZmlndXJlZC1zZWNyZXQ="
+    response = await client.post("/v1/token/reject", headers=auth(), json={
+        "mcp_name": "fixed", "access_token": "access-fixed", "scope": "extra fallback-scope",
+    })
+    assert response.status_code == 204
+    response = await client.post("/v1/token/resolve", headers=auth(), json={"mcp_name": "fixed", "start_authorization": True})
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    assert query["scope"] == ["fallback-scope extra"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("discovered_provider", "use_pkce"), [
+    ({"code_challenge_methods_supported": ["S256"]}, True), ({}, False),
+], indirect=["discovered_provider"], ids=["s256", "no-pkce-declaration"])
+async def test_url_only_dynamic_registration_and_one_time_browser_callback(service, discovered_provider, use_pkce):
+    client, _, _ = service
+    _, events, issuer = discovered_provider
+    response = await client.post("/v1/token/resolve", headers=auth(), json={
+        "mcp_name": "auto_only", "start_authorization": True,
+    })
+    assert response.status_code == 428
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    assert query["client_id"] == ["dynamic-id"]
+    params = {"code": "browser", "state": query["state"][0], "iss": issuer}
+    assert (await client.get("/mcp/oauth2/callback/auto-crm", params=params)).status_code == 400
+    callback = urlsplit(query["redirect_uri"][0]).path
+    responses = await asyncio.gather(*(client.get(callback, params=params) for _ in range(2)))
+    assert sorted(result.status_code for result in responses) == [200, 400]
+    assert all("access-browser" not in result.text for result in responses)
+    assert sum(event[0] == "form" for event in events) == 1
+    form = next(event[4] for event in events if event[0] == "form")
+    assert ("code_challenge" in query) == use_pkce
+    assert ("code_challenge_method" in query) == use_pkce
+    assert ("code_verifier" in form) == use_pkce
+    assert "code_verifier" not in query
+
+
+@pytest.mark.asyncio
+async def test_private_mcp_and_separate_sso(service, discovered_provider, monkeypatch):
+    client, _, _ = service
+    _, events, issuer = discovered_provider
+
+    async def resolve(host, port, **kwargs):
+        ip = "10.0.0.5" if host == "mcp.example.org" else "192.168.1.8"
+        return [(None, None, None, None, (ip, port))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    response = await client.post("/v1/token/resolve", headers=auth(), json={
+        "mcp_name": "auto_only", "start_authorization": True,
+    })
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    assert query["client_id"] == ["dynamic-id"]
+    callback = await client.get(urlsplit(query["redirect_uri"][0]).path, params={
+        "state": query["state"][0], "code": "private", "iss": issuer,
+    })
+    assert callback.status_code == 200
+    assert any(event[3] == "Bearer access-private" and event[4]["method"] == "tools/list"
+               for event in events if event[4])
+
+
+@pytest.mark.asyncio
+async def test_public_mcp_blocks_private_metadata_redirect(monkeypatch):
+    async def resolve(host, port, **kwargs):
+        ip = "93.184.216.34" if host == "mcp.example.org" else "192.168.1.5"
+        return [(None, None, None, None, (ip, port))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    send = AsyncMock(return_value=httpx.Response(302, headers={"Location": "https://sso.lan:9443/metadata"}))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    async with common.http_client("https://mcp.example.org/mcp") as client:
+        with pytest.raises(httpx.ConnectError, match="HTTPS destination unavailable"):
+            await client.get("https://mcp.example.org/metadata", follow_redirects=True)
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_oauth_outbound_transport_blocks_any_private_dns_result(monkeypatch):
+    loop = asyncio.get_running_loop()
+    dns = AsyncMock(return_value=[(None, None, None, None, (host, 443)) for host in ("93.184.216.34", "127.0.0.1")])
+    monkeypatch.setattr(loop, "getaddrinfo", dns)
+    async with common.http_client("https://mcp.example.org/mcp") as client:
+        with pytest.raises(httpx.ConnectError, match="HTTPS destination unavailable"):
+            await client.get("https://metadata.example.org")
+    assert dns.await_count == 2
+
+
 def test_postgres_restart_removes_only_unconfigured_servers(postgres_database):
     store = dao.TokenStore(get_database_engine())
     store.initialize({"crm", "orders"})
-    pending = oauth.Pending(device_code="private", link={}, expires_at=1200, interval=5)
-    store.save(("crm", "alice"), pending, 1005)
-    store.save(("orders", "alice"), pending, 1005)
+    pending = oauth.Pending(
+        device_code="private", link={"authorization_url": "https://auth.example.org/device", "user_code": "ABCD"},
+        expires_at=1200, interval=5,
+    )
+    store.save_device_grant(("crm", "alice"), pending, 1005)
+    store.save_device_grant(("orders", "alice"), pending, 1005)
     restarted = dao.TokenStore(get_database_engine())
     restarted.initialize({"orders"})
-    assert restarted.load(("crm", "alice")) is None
-    assert restarted.load(("orders", "alice")) == (pending, 1005)
+    assert restarted.load_device_grant(("crm", "alice")) is None
+    assert restarted.load_device_grant(("orders", "alice")) == (pending, 1005)
     assert restarted.due(1005) == ([("orders", "alice")], None)
     restarted.initialize(set())
     assert restarted.due(1005) == ([], None)
 
 
+def test_postgres_restores_oauth_state_and_clears_removed_services(postgres_database):
+    engine = get_database_engine()
+    store = dao.TokenStore(engine)
+    store.initialize({"device", "crm"})
+    key = ("crm", "alice")
+    registration = discovery.ClientRegistration(
+        client_id="app", resource="https://mcp.example.org/mcp", issuer="https://auth.example.org",
+        token_url="https://auth.example.org/token", redirect_uri="http://127.0.0.1:7884/mcp/oauth2/callback/crm",
+        scopes=["read"], registration_url="https://auth.example.org/register", require_issuer=True,
+        token_auth_method="client_secret_basic", client_secret=SecretStr("private-secret"),
+    )
+    attempt = dao.AuthorizationAttempt(
+        authorization_url="https://auth.example.org/authorize?state=private-state",
+        code_verifier="private-verifier", expires_at=1200,
+    )
+    store.save_authorization(key, registration, "private-state", attempt)
+    with Session(engine) as session:
+        client = session.get_one(dao.OAuthClient, key)
+        stored = session.get_one(dao.CodeAttempt, key)
+        assert client.client_secret_ciphertext != "private-secret"
+        assert stored.state_hash != "private-state"
+        assert stored.code_verifier_ciphertext != attempt.code_verifier
+        assert stored.authorization_url_ciphertext != attempt.authorization_url
+
+    restarted = dao.TokenStore(engine)
+    restarted.initialize({"device", "crm"})
+    assert restarted.load_registration(key) == registration
+    assert restarted.authorization_user("crm", "private-state") == "alice"
+    assert restarted.load_authorization(key, "private-state") == attempt
+    assert not restarted.consume_authorization(key, "wrong-state")
+    assert restarted.consume_authorization(key, "private-state")
+    assert not restarted.consume_authorization(key, "private-state")
+    token = oauth.Token(access_token="access", refresh_token=None, expires_at=1300, refresh_expires_at=None, scope="read", grant_type="authorization_code")
+    restarted.save_token(key, token, 1300)
+    restarted.save_token(("device", "alice"), token.model_copy(update={"grant_type": "device_code"}), 1300)
+    restarted.save_authorization(("crm", "bob"), registration, "bob-state", attempt)
+    assert restarted.due(1200) == ([], 1300)
+    restarted.initialize(set())
+    assert restarted.load_registration(key) is None
+    assert restarted.load_authorization(("crm", "bob")) is None
+    assert restarted.load_token(key) is None
+    assert restarted.load_token(("device", "alice")) is None
+
+
 @pytest.mark.asyncio
-async def test_save_resolve_and_cleanup(service):
+@pytest.mark.parametrize("discard", ["expired", "denied", "replaced", "exchange_failed"])
+async def test_authorization_code_rejects_unusable_state(service, discovered_provider, monkeypatch, discard):
     client, service_manager, clock = service
-    payload = {"mcp_name": "crm", "access_token": "secret-access", "refresh_token": "secret-refresh", "expires_in": 3600}
+    exchange = AsyncMock(side_effect=oauth.OAuthError("invalid_grant"))
+    monkeypatch.setattr(oauth.authorization_code, "request_token", exchange)
+    _, _, issuer = discovered_provider
+    payload = {"mcp_name": "auto_crm", "start_authorization": True}
+    response = await client.post("/v1/token/resolve", headers=auth(), json=payload)
+    detail = response.json()["detail"]
+    callback = "/mcp/oauth2/callback/auto-crm"
+    params = {"state": parse_qs(urlsplit(detail["authorization_url"]).query)["state"][0], "iss": issuer}
+    if discard == "expired":
+        clock.now = detail["expires_at"]
+    elif discard == "denied":
+        response = await client.get(callback, params={**params, "error": "access_denied", "error_description": "private"})
+        assert response.status_code == 400
+        assert "private" not in response.text
+    elif discard == "replaced":
+        clock.now = detail["expires_at"] - 60
+        replacement = await client.post("/v1/token/resolve", headers=auth(), json=payload)
+        assert replacement.json()["detail"]["authorization_url"] != detail["authorization_url"]
+    else:
+        response = await client.get(callback, params={**params, "code": "invalid"})
+        assert response.status_code == 400
+        exchange.assert_awaited_once()
+        exchange.reset_mock()
+    response = await client.get(callback, params={**params, "code": "provider-code"})
+    assert response.status_code == 400
+    exchange.assert_not_awaited()
+    assert service_manager.store.load_token(("auto_crm", "alice")) is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_isolates_users_and_services(service, discovered_provider):
+    client, service_manager, clock = service
+    _, _, issuer = discovered_provider
+    payload = {"mcp_name": "auto_crm", "start_authorization": True}
     for headers in ({}, {"Authorization": "Bearer " + create_token(InternalToken())}):
-        response = await client.post("/v1/token/save", headers=headers, json=payload)
+        response = await client.post("/v1/token/resolve", headers=headers, json=payload)
         assert response.status_code == 401
-    response = await client.post("/v1/token/save", headers=auth(), json={**payload, "user_id": "bob"})
+    response = await client.post("/v1/token/resolve", headers=auth(), json={**payload, "user_id": "bob"})
     assert response.status_code == 422
-    assert "secret" not in response.text
-    for name, user in (("crm", "alice"), ("crm", "bob"), ("orders", "alice")):
-        saved = await client.post(
-            "/v1/token/save", headers=auth(user), json={**payload, "mcp_name": name, "access_token": f"{name}-{user}"},
-        )
-        assert saved.json() == {"saved": True, "expires_at": clock.now + 3600}
+    for name, user in (("auto_crm", "alice"), ("auto_crm", "bob"), ("auto_only", "alice")):
+        start = await client.post("/v1/token/resolve", headers=auth(user), json={**payload, "mcp_name": name})
+        query = parse_qs(urlsplit(start.json()["detail"]["authorization_url"]).query)
+        callback = await client.get(urlsplit(query["redirect_uri"][0]).path, params={
+            "state": query["state"][0], "code": f"{name}-{user}", "iss": issuer,
+        })
+        assert callback.status_code == 200
         response = await client.post(
             "/v1/token/resolve", headers=auth(user), json={"mcp_name": name, "start_authorization": False},
         )
-        assert response.json() == {"access_token": f"{name}-{user}", "expires_at": clock.now + 3600, "scope": "read"}
-    store = service_manager.store
+        assert response.json()["access_token"] == f"access-{name}-{user}"
+    store = dao.TokenStore(service_manager.store.engine)
     with Session(store.engine) as session:
-        rows = session.exec(select(dao.Credential)).all()
+        rows = session.exec(select(dao.StoredToken)).all()
         assert len(rows) == 3
         for row in rows:
-            assert row.access_token == f"{row.mcp_name}-{row.user_id}"
-            assert row.refresh_token == "secret-refresh"
-    store.initialize({"orders"})
-    assert store.load(("crm", "alice")) is None
-    assert store.load(("crm", "bob")) is None
-    assert store.load(("orders", "alice")) is not None
+            assert row.access_token_ciphertext != f"access-{row.mcp_name}-{row.user_id}"
+            assert row.refresh_token_ciphertext != f"refresh-{row.mcp_name}-{row.user_id}"
+            token, _ = store.load_token((row.mcp_name, row.user_id))
+            assert token.access_token == f"access-{row.mcp_name}-{row.user_id}"
+            assert token.refresh_token == f"refresh-{row.mcp_name}-{row.user_id}"
+    due, next_action = store.due(clock.now + 3600)
+    assert set(due) == {("auto_crm", "alice"), ("auto_crm", "bob"), ("auto_only", "alice")}
+    assert all(isinstance(key, tuple) and store.load_token(key) is not None for key in due)
+    assert next_action is None
+    store.initialize({"auto_only"})
+    assert store.load_token(("auto_crm", "alice")) is None
+    assert store.load_token(("auto_crm", "bob")) is None
+    assert store.load_token(("auto_only", "alice")) is not None
     store.initialize(set())
-    assert store.load(("orders", "alice")) is None
+    assert store.load_token(("auto_only", "alice")) is None
 
 
 @pytest.mark.asyncio
-async def test_device_poll_and_rotation(service, monkeypatch):
+async def test_device_poll_and_rotation(service, discovered_provider, monkeypatch):
     client, service_manager, clock = service
     calls = []
     responses = iter([
@@ -112,34 +507,37 @@ async def test_device_poll_and_rotation(service, monkeypatch):
         (200, {"access_token": "third", "expires_in": 120}),
     ])
 
-    def provider(request):
+    transport, _, _ = discovered_provider
+
+    async def provider(request):
+        if request.url.host != "device.example.org" or request.method != "POST":
+            return await transport.handle_async_request(request)
         calls.append(parse_qs(request.content.decode()))
         status, body = next(responses)
-        return httpx2.Response(status, json=body)
+        return httpx.Response(status, json=body)
 
-    monkeypatch.setattr(
-        common, "AsyncOAuth2Client", partial(common.AsyncOAuth2Client, transport=httpx2.MockTransport(provider)),
-    )
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: provider(request))
     key = ("crm", "alice")
     lookup = {"mcp_name": key[0], "start_authorization": False}
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.status_code == 428
     assert response.json() == {"detail": {"type": "authorization_required"}}
     assert not calls
-    assert service_manager.store.load(key) is None
+    assert service_manager.store.load_device_grant(key) is None
     start = {"mcp_name": key[0], "start_authorization": True}
     requests = [client.post("/v1/token/resolve", headers=auth(), json=start) for _ in range(2)]
     for response in await asyncio.gather(*requests):
         assert response.status_code == 428
+        assert response.json()["detail"]["grant_type"] == "device_code"
         assert response.json()["detail"]["user_code"] == "ABCD"
         assert "private" not in response.text
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.status_code == 428
     assert response.json() == {"detail": {"type": "authorization_required"}}
-    assert calls == [{"client_id": ["client"], "scope": ["read"]}]
+    assert calls == [{"client_id": ["client"], "scope": ["read"], "resource": ["https://mcp.example.org/device"]}]
     clock.now += 5
     await service_manager.process_due(key)
-    assert service_manager.store.load(key)[1] == clock.now + 10
+    assert service_manager.store.load_device_grant(key)[1] == clock.now + 10
     clock.now += 10
     await service_manager.process_due(key)
     assert calls[2]["device_code"] == ["private"]
@@ -158,24 +556,24 @@ async def test_device_poll_and_rotation(service, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_renew_pending_link_when_only_one_minute_remains(service, monkeypatch):
+async def test_renew_pending_link_when_only_one_minute_remains(service, discovered_provider, monkeypatch):
     client, service_manager, clock = service
     key = ("crm", "alice")
     old = oauth.Pending(
         device_code="old", link={"authorization_url": "https://auth.example.org/old"},
         expires_at=clock.now + 61, interval=5,
     )
-    service_manager.store.save(key, old, clock.now + 5)
     new = oauth.Pending(
         device_code="new", link={"authorization_url": "https://auth.example.org/new"},
         expires_at=clock.now + 300, interval=5,
     )
-    start = AsyncMock(return_value=new)
+    start = AsyncMock(return_value=old)
     monkeypatch.setattr(oauth.device_code, "start", start)
     payload = {"mcp_name": "crm", "start_authorization": True}
     response = await client.post("/v1/token/resolve", headers=auth(), json=payload)
     assert response.json()["detail"]["authorization_url"] == old.link["authorization_url"]
-    start.assert_not_awaited()
+    start.reset_mock()
+    start.return_value = new
 
     clock.now += 1
     response = await client.post("/v1/token/resolve", headers=auth(), json={**payload, "start_authorization": False})
@@ -185,22 +583,5 @@ async def test_renew_pending_link_when_only_one_minute_remains(service, monkeypa
     for response in await asyncio.gather(*requests):
         assert response.status_code == 428
         assert response.json()["detail"]["authorization_url"] == new.link["authorization_url"]
-    start.assert_awaited_once_with(service_manager.servers["crm"])
-    assert service_manager.store.load(key) == (new, clock.now + new.interval)
-
-
-@pytest.mark.asyncio
-async def test_external_save_replaces_pending_device_authorization(service):
-    client, service_manager, clock = service
-    key = ("crm", "alice")
-    pending = oauth.Pending(device_code="private", link={}, expires_at=clock.now + 60, interval=5)
-    service_manager.store.save(key, pending, clock.now)
-    response = await client.post(
-        "/v1/token/save", headers=auth(), json={"mcp_name": "crm", "access_token": "external", "expires_in": 30},
-    )
-    assert response.status_code == 200
-    await service_manager.process_due(key)
-    assert (await service_manager.resolve(key, start_authorization=False)).access_token == "external"
-    clock.now += 30
-    await service_manager.process_due(key)
-    assert service_manager.store.load(key) is None
+    start.assert_awaited_once_with(service_manager.store.load_registration(key), None)
+    assert service_manager.store.load_device_grant(key) == (new, clock.now + new.interval)

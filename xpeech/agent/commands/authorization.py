@@ -1,4 +1,4 @@
-"""Format device authorization links for chat clients."""
+"""Format OAuth authorization links for chat clients."""
 
 import httpx
 
