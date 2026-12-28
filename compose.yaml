@@ -82,7 +82,7 @@ services:
     <<: *xpeech-service
     command: ["mcp_token_manager", "--host", "0.0.0.0", "--port", "7884"]
     ports:
-      - "7884:7884"
+      - "${MCP_TOKEN_MANAGER_PORT:-7884}:7884"
     depends_on:
       postgres:
         condition: service_healthy

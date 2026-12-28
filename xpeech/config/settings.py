@@ -131,6 +131,25 @@ def normalize_mcp_server_name(name: str) -> str:
     return name
 
 
+class MCPConfig(BaseModel):
+    """MCP 令牌服务的浏览器回调地址和后端访问地址。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token_manager_url: AnyHttpUrl
+    token_manager_internal_url: AnyHttpUrl | None = None
+
+    @field_validator("token_manager_url", "token_manager_internal_url")
+    @classmethod
+    def validate_token_manager_url(cls, url: AnyHttpUrl | None) -> AnyHttpUrl | None:
+        """令牌服务使用固定的 API 路径，配置只需提供 HTTP(S) 服务源地址。"""
+        if url is None:
+            return None
+        if url.username is not None or url.path not in (None, "/") or url.query is not None or url.fragment is not None:
+            raise ValueError("MCP token manager URL must be an HTTP(S) origin")
+        return url
+
+
 class ToolConfig(BaseModel):
     """Tool safety configuration settings."""
 
@@ -140,16 +159,8 @@ class ToolConfig(BaseModel):
     max_tool_timeout: float = Field(default=300.0, gt=0)
     browser_preview: BrowserPreviewConfig = Field(default_factory=BrowserPreviewConfig)
     shell: ShellConfig = Field(default_factory=ShellConfig)
-    mcp_token_manager_url: AnyHttpUrl
+    mcp: MCPConfig
     mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict)
-
-    @field_validator("mcp_token_manager_url")
-    @classmethod
-    def validate_mcp_token_manager_url(cls, url: AnyHttpUrl) -> AnyHttpUrl:
-        """令牌服务使用固定的 API 路径，配置只需提供 HTTP(S) 服务源地址。"""
-        if url.username is not None or url.path not in (None, "/") or url.query is not None or url.fragment is not None:
-            raise ValueError("mcp_token_manager_url must be an HTTP(S) origin")
-        return url
 
     @field_validator("mcp_servers")
     @classmethod

@@ -92,8 +92,9 @@ class MCPAuthorizationRequired(MCPToolError):
 def mcp_token_client(user_id: str) -> httpx.AsyncClient:
     """使用部署提供的令牌服务地址，为当前用户签发内部 JWT。"""
     token = create_token(InternalUserToken(user_id, MCP_TOKEN_MANAGER_AUDIENCE))
+    mcp_config = settings.tool.mcp
     return httpx.AsyncClient(
-        base_url=str(settings.tool.mcp_token_manager_url),
+        base_url=str(mcp_config.token_manager_internal_url or mcp_config.token_manager_url),
         timeout=35,
         trust_env=False,
         headers={"Authorization": f"Bearer {token}"},

@@ -36,7 +36,7 @@ def sandbox_test_user(tmp_path, monkeypatch):
 
 
 def test_existing_tool_configs_keep_the_default_sandbox_lifetime():
-    assert ToolConfig(mcp_token_manager_url="http://manager:7884").shell.sandbox_idle_timeout_seconds == 600
+    assert ToolConfig(mcp={"token_manager_url": "http://manager:7884"}).shell.sandbox_idle_timeout_seconds == 600
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("-inf"), float("nan")])

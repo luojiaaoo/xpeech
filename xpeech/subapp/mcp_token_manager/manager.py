@@ -13,6 +13,7 @@ from loguru import logger
 from ...config.settings import (
     MCPServerSettings,
     normalize_mcp_server_name,
+    settings,
 )
 from ...utils.security.network import https_url
 from .dao import Key, TokenStore
@@ -157,7 +158,8 @@ class TokenManager:
         server = self.servers[name]
         config = server.oauth2
         assert config is not None and server.url is not None
-        redirect_uri = f"http://127.0.0.1:7884{MCP_OAUTH2_CALLBACK_PREFIX}{normalize_mcp_server_name(name)}"
+        origin = str(settings.tool.mcp.token_manager_url).rstrip("/")
+        redirect_uri = f"{origin}{MCP_OAUTH2_CALLBACK_PREFIX}{normalize_mcp_server_name(name)}"
         now = time.time()
         grant = self.device_grants.get(key)
         if grant and grant.pending.expires_at - now > MIN_LINK_VALIDITY_SECONDS:

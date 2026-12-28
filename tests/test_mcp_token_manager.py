@@ -25,13 +25,21 @@ from xpeech.utils.database import get_database_engine
 from xpeech.utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, InternalToken, InternalUserToken, create_token
 
 
+@pytest.fixture
+def public_url():
+    return "https://tokens.example.org"
+
+
 @pytest_asyncio.fixture
-async def service(monkeypatch):
+async def service(monkeypatch, public_url):
     config = {
         "url": "https://mcp.example.org/device",
         "oauth2": {"client_id": "client", "scopes": ["read"]},
     }
-    tool = ToolConfig(mcp_token_manager_url="http://manager:7884", mcp_servers={
+    tool = ToolConfig(mcp={
+        "token_manager_url": public_url,
+        "token_manager_internal_url": "http://manager:7884",
+    }, mcp_servers={
         "crm": config, "orders": config,
         "auto_crm": {
             "url": "https://mcp.example.org/protected",
@@ -94,7 +102,7 @@ def test_discovery_oauth2_fields_belong_to_the_oauth2_subtable():
 ])
 def test_mcp_config_rejects_legacy_keys(config):
     with pytest.raises(ValidationError):
-        ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", **config})
+        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, **config})
 
 
 @pytest_asyncio.fixture
@@ -171,8 +179,9 @@ async def discovered_provider(monkeypatch, request):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("public_url", ["https://tokens.example.org", "http://tokens.example.org:18884/"])
 async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
-    service, discovered_provider, monkeypatch, tmp_path,
+    service, discovered_provider, monkeypatch, tmp_path, public_url,
 ):
     client, service_manager, clock = service
     _, events, issuer = discovered_provider
@@ -214,8 +223,10 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert query["scope"] == ["read challenge configured"]
         assert query["resource"] == ["https://mcp.example.org/protected"]
         assert query["code_challenge_method"] == ["S256"]
-        assert query["redirect_uri"] == ["http://127.0.0.1:7884/mcp/oauth2/callback/auto-crm"]
+        assert query["redirect_uri"] == [f"{public_url.rstrip('/')}/mcp/oauth2/callback/auto-crm"]
         callback = query["redirect_uri"][0]
+        registration = next(event[4] for event in events if event[2] == "/register")
+        assert registration["redirect_uris"] == [callback]
         good = {"state": query["state"][0], "code": "alice", "iss": issuer}
         invalid = [{**good, "state": "wrong"}, {**good, "iss": "https://wrong.example.org"}, {**good, "iss": ""}]
         for params in invalid:

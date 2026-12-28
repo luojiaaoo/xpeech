@@ -42,7 +42,7 @@ def sandbox_user_context(tmp_path, monkeypatch):
 @pytest.mark.parametrize("name", ["", "a" * 33, "crm.ops", "客户服务", "crm ops", "crm\n", "--__-", "-", "_"])
 def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_path, name):
     with pytest.raises(ValueError, match="MCP server name"):
-        ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {name: {"url": "https://example.test/mcp"}}})
+        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {name: {"url": "https://example.test/mcp"}}})
     with pytest.raises(ValueError, match="MCP server name"):
         mcp_client.create_mcp_registration(
             server_name=name, url="https://example.test/mcp", workspace=tmp_path,
@@ -52,7 +52,7 @@ def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_pa
 
 def test_mcp_server_names_must_be_unique_after_normalization():
     with pytest.raises(ValueError, match="both normalize to 'crm-ops'"):
-        ToolConfig.model_validate({"mcp_token_manager_url": "http://manager:7884", "mcp_servers": {"crm-ops": {}, "_crm_ops--": {}}})
+        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {"crm-ops": {}, "_crm_ops--": {}}})
 
 
 def test_mcp_public_tool_names_preserve_valid_names_and_hash_rewritten_names():
@@ -417,7 +417,7 @@ def test_rejects_nonstandard_transport_names(tmp_path, transport: str):
 def test_tls_verification_can_be_disabled_from_config(tmp_path):
     settings = ToolConfig.model_validate(
         {
-            "mcp_token_manager_url": "http://manager:7884",
+            "mcp": {"token_manager_url": "http://manager:7884"},
             "mcp_servers": {
                 "test": {
                     "description": "查询客户资料和订单",
@@ -453,7 +453,7 @@ def test_user_scoped_is_loaded_from_config(tmp_path):
 
 def test_stdio_env_is_loaded_from_server_config(tmp_path):
     config = ToolConfig.model_validate({
-        "mcp_token_manager_url": "http://manager:7884",
+        "mcp": {"token_manager_url": "http://manager:7884"},
         "mcp_servers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
     })
 
@@ -845,7 +845,7 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
 
     clock = SimpleNamespace(now=1000)
     monkeypatch.setattr(mcp_client, "time", SimpleNamespace(time=lambda: clock.now))
-    monkeypatch.setattr(settings, "tool", ToolConfig(mcp_token_manager_url="http://manager:7884"))
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={"token_manager_url": "http://manager:7884"}))
     requests = []
     connections = []
 

@@ -353,7 +353,7 @@ Compose 会启动以下容器：
 
 - `vllm-tokenizer`：独立 CPU vLLM render 服务，负责全部上下文 token 计数
 - `lark-token-manager`：飞书用户令牌管理服务
-- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 授权与令牌，直接发布 `7884` 端口，backend 通过 `[tool].mcp_token_manager_url` 访问
+- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 授权与令牌，`MCP_TOKEN_MANAGER_PORT` 设置宿主机端口（默认 `7884`），backend 通过 `tool.mcp.token_manager_internal_url` 访问容器内的 `7884` 端口
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
 - `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
@@ -678,7 +678,7 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
   飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
   后端按当前用户、通道和组织应用 MCP 的 `filter`。令牌服务按 MCP 服务名和用户 ID 在内存中保存待确认链接。
   再次发送命令时，剩余有效期超过 60 秒的链接会复用，剩余 60 秒或更少时重新申请。授权完成后再次发送命令即可查看剩余待授权项。
-  在 `conf.toml` 的 `[tool]` 下填写必填项 `mcp_token_manager_url`。Compose 使用 `http://mcp-token-manager:7884`，本地直接运行时使用 `http://127.0.0.1:7884`。地址缺失或格式错误时配置加载失败。
+  在 `conf.toml` 的 `[tool.mcp]` 下填写用户浏览器可访问的 `token_manager_url`。Compose 中将 `token_manager_internal_url` 设为 `http://mcp-token-manager:7884`。省略内部地址时，backend 使用 `token_manager_url`。两个地址均使用 HTTP(S) 源地址，包含协议、主机和可选端口。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
 帮助、状态提示和排队回执使用 `{"type":"raw","content":"原文"}`，授权链接使用 `{"type":"markdown","content":"Markdown 正文"}`。
@@ -878,7 +878,9 @@ url = "https://mcp.example.com/mcp"
 
 重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。取得令牌后，令牌服务使用 Bearer 令牌执行初始化和 `tools/list`。看到「MCP 授权成功」后重新发送原消息，backend 就会以当前用户身份连接。凭据到期前由令牌服务串行刷新。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
-授权码流程的回调地址为 `http://127.0.0.1:7884/mcp/oauth2/callback/<服务名>`。用户浏览器需要能访问这个地址。浏览器与令牌服务在同一台主机时可直接完成回调。预注册客户端需在服务商处登记该地址，其中服务名按 MCP 命名规则归一化。Compose 直接发布令牌服务的 `7884` 端口。令牌接口仍使用内部 JWT 鉴权。
+授权码流程使用 `[tool.mcp]` 中的 `token_manager_url` 生成回调地址。例如，配置 `https://tokens.example.org` 后，服务 `auto_crm` 的回调地址为 `https://tokens.example.org/mcp/oauth2/callback/auto-crm`。预注册客户端需在服务商处登记完整回调地址。直接使用宿主机端口时，对外地址中的端口应与 `.env` 的 `MCP_TOKEN_MANAGER_PORT` 一致。通过反向代理访问时，填写代理的对外地址。令牌接口仍使用内部 JWT 鉴权。
+
+升级 Compose 部署时，删除 `[tool]` 下的旧字段 `mcp_token_manager_url`。在 `[tool.mcp]` 中将原来的 Docker 内网地址填入 `token_manager_internal_url`，并在 `token_manager_url` 中填写浏览器可访问的地址。
 
 内网和公网 HTTPS MCP 均自动发现 OAuth。MCP 域名的所有解析地址均为内网地址时，允许使用独立的内网授权服务。公网 MCP 的元数据、授权端点和重定向必须指向公网。两种情况都只需配置 MCP URL。
 
