@@ -147,7 +147,7 @@ def test_skill_content_is_frozen_after_creation():
     assert skill.body == "# Original"
 
 
-@pytest.mark.parametrize("skill_name", ["memory", "skill-creator"])
+@pytest.mark.parametrize("skill_name", ["mcp-client", "memory", "skill-creator"])
 def test_internal_builtin_skills_are_marked(skill_name: str):
     skill_file = skill_module.BUILTIN_SKILLS_DIR / skill_name / "SKILL.md"
     skill = SkillInfo(source="builtin", sandbox_filepath=str(skill_file), content=skill_file.read_text(encoding="utf-8"))
