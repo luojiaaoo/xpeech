@@ -76,6 +76,7 @@ def _bridge_with_channel(
     email: str | None = "alice@example.com",
 ) -> FeishuBridge:
     channel.on = MagicMock()
+    channel.on_raw_event = MagicMock()
     channel.block_batch_scope = MagicMock()
     channel.unblock_batch_scope = MagicMock()
     bridge = FeishuBridge("http://backend.test", "cli_test", "secret", channel=channel)
@@ -102,6 +103,20 @@ def test_channel_uses_expected_compatibility_configuration():
     assert bridge.channel.config.safety.dedup.ttl_seconds == 43_200
     assert bridge.channel.config.outbound.retry.max_attempts == 5
     assert bridge.channel.config.security.mode == "compat"
+
+
+@pytest.mark.asyncio
+async def test_p2p_chat_entry_warms_mcp_for_resolved_user(monkeypatch):
+    channel = SimpleNamespace()
+    bridge = _bridge_with_channel(channel)
+    warmup = AsyncMock(return_value=httpx.Response(204, request=httpx.Request("POST", "http://backend.test")))
+    monkeypatch.setattr("xpeech.subapp.channel.feishu.bridge.warmup_mcp", warmup)
+    event, handler = channel.on_raw_event.call_args.args
+    assert event == "im.chat.access_event.bot_p2p_chat_entered_v1"
+    await handler({"event": {"operator_id": {"open_id": "ou_alice"}}})
+    bridge.inbound.get_user_identity.assert_awaited_once_with("ou_alice")
+    identity, url = warmup.await_args.args
+    assert (identity.user_id, identity.channel, url) == ("E1001", "feishu", "http://backend.test")
 
 
 @pytest.mark.asyncio

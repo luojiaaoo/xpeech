@@ -6,7 +6,7 @@ from lark_channel import DedupConfig, Events, InboundMessage, OutboundConfig, Po
 from loguru import logger
 
 from ....utils.helper import stack_ensure_aclosing
-from ..helper import BackendUserParams, stop_chat
+from ..helper import BackendUserParams, stop_chat, warmup_mcp
 from ..schema import ChatEvent, ChatEventType, Message
 from .channel import XpeechFeishuChannel, is_stop_command
 from .config import DEFAULT_SESSION_ID
@@ -64,6 +64,17 @@ class FeishuBridge:
         )
         self.channel.on(Events.MESSAGE, self._on_message)
         self.channel.on(Events.CARD_ACTION, self.questions.handle_action)
+
+        self.channel.on_raw_event("im.chat.access_event.bot_p2p_chat_entered_v1", self._on_p2p_chat_entered)
+
+    async def _on_p2p_chat_entered(self, payload: dict) -> None:
+        try:
+            open_id = payload["event"]["operator_id"]["open_id"]
+            user_id, _ = await self.inbound.get_user_identity(open_id)
+            response = await warmup_mcp(BackendUserParams(user_id, "feishu"), self.chat_url)
+            response.raise_for_status()
+        except Exception:
+            logger.warning("飞书私聊 MCP 预热失败")
 
     async def _on_message(self, inbound_message: InboundMessage) -> None:
         if is_stop_command(inbound_message):

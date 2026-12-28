@@ -29,7 +29,7 @@ from yarl import URL
 
 from .....utils.jwt_auth import InternalToken, JWTAuth, create_token
 from .....utils.ids import generate_session_id, validate_session_id
-from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat
+from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat, warmup_mcp
 from ..backend import chat_status, open_chat, open_chat_sync, submit_question
 from ..dao import User
 from ..history import JsonlEventHistoryRepository
@@ -171,6 +171,13 @@ def create_proxy_router(
         return JSONResponse(
             {"session_id": session_id, "channel": channel, "events": events},
             headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/mcp/warmup", status_code=204)
+    async def proxy_warmup_mcp(backend_auth: RequestBackendAuth):
+        upstream = await warmup_mcp(backend_auth, backend_url)
+        return Response(
+            upstream.content, status_code=upstream.status_code, media_type=upstream.headers.get("content-type"),
         )
 
     @router.get("/chat/status")

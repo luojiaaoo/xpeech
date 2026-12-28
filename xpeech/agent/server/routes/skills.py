@@ -6,36 +6,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from ....config.settings import settings
 from ....exceptions import PathProtectionError
 from ....utils.jwt_auth import JWTAuth
-from ....utils.file_io import ensure_path, is_relative_path
+from ....utils.file_io import ensure_path
 from ....utils.helper import resolve_path_without_symlinks
-from ....utils.ids import validate_user_id
 from ...skills.skill import BUILTIN_SKILLS_DIR, SkillInfo, SkillsLoader
 from ..auth import require_user_jwt
-from ..dependencies import authenticated_user_id
+from ..dependencies import authenticated_user_id, user_workspace
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
 MAX_SKILL_FILE_SIZE = 25 * 1024 * 1024
-
-
-def _user_workspace(user_id: str) -> Path:
-    """Resolve a user workspace without allowing path traversal."""
-    try:
-        validated_user_id = validate_user_id(user_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid user_id",
-        ) from None
-
-    workspace_root = settings.path.workspace_base_path.resolve()
-    workspace = (workspace_root / validated_user_id).resolve()
-    if not is_relative_path(workspace, workspace_root):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid user_id",
-        )
-    return workspace
 
 
 def _import_skill_file(data: bytes, workspace: Path) -> SkillInfo:
@@ -83,7 +62,7 @@ async def list_skills(
     ] = None,
 ) -> list[SkillInfo]:
     """返回内置技能，以及 JWT 用户可用的 SKILL 列表。"""
-    workspace = _user_workspace(user_id)
+    workspace = user_workspace(user_id)
     user_organization = await settings.organization.resolve_user_organization(user_id)
     try:
         return await SkillsLoader(
@@ -99,7 +78,7 @@ def import_skill(
     file: Annotated[UploadFile, File(description="SKILL.md 文件")],
 ) -> SkillInfo:
     """将用户上传的 SKILL.md 导入指定用户工作区。"""
-    workspace = _user_workspace(user_id)
+    workspace = user_workspace(user_id)
     if file.filename != "SKILL.md":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

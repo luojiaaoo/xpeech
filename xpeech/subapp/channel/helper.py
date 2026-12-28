@@ -242,6 +242,13 @@ async def notify_question(
     response.raise_for_status()
 
 
+async def warmup_mcp(auth: BackendAuthParams, backend_url: str) -> httpx.Response:
+    async with httpx.AsyncClient(timeout=30) as client:
+        return await client.post(
+            str(URL(backend_url) / "mcp" / "warmup"), headers=_backend_headers(auth),
+        )
+
+
 async def stop_chat(
     auth: BackendAuthParams,
     chat_url: str,

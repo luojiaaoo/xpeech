@@ -29,6 +29,29 @@ from .sleep import sleep
 from .web import baidu_search, bing_search, web_fetch
 
 
+async def get_visible_mcp_registrations(
+    config: ToolConfig,
+    user_id: str,
+    workspace: Path,
+    skills_loader: SkillsLoader,
+) -> dict[str, MCPServerRegistration]:
+    """聊天和预热共用同一套资源过滤及连接缓存。"""
+    registrations: dict[str, MCPServerRegistration] = {}
+    filter_context = FilterContext(
+        channel=skills_loader.channel, org=skills_loader.user_organization, profile=skills_loader.profile,
+    )
+    for server_name, server_config in iter_visible_mcp_servers(config, filter_context):
+        registration = await get_session_mcp_registration_from_config(
+            user_id,
+            server_name,
+            server_config,
+            workspace=workspace,
+            skills_loader=skills_loader,
+        )
+        registrations[server_name] = registration
+    return registrations
+
+
 async def register_tools(
     *,
     user_id: str,
@@ -94,17 +117,7 @@ async def register_tools(
         for tool in (feishu_schedule_cron, feishu_schedule_once, feishu_schedule_list, feishu_schedule_cancel):
             provider.register_function_tool(tool)
 
-    registrations: dict[str, MCPServerRegistration] = {}
-    filter_context = FilterContext(channel=channel, org=user_organization, profile=profile)
-    for server_name, server_config in iter_visible_mcp_servers(config, filter_context):
-        registration = await get_session_mcp_registration_from_config(
-            user_id,
-            server_name,
-            server_config,
-            workspace=workspace,
-            skills_loader=skills_loader,
-        )
-        registrations[server_name] = registration
+    registrations = await get_visible_mcp_registrations(config, user_id, workspace, skills_loader)
 
     def register_mcp_server_status_tool(_task=None):
         provider.register_function_tool(build_mcp_server_status_tool(registrations=registrations))

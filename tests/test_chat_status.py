@@ -1,11 +1,16 @@
 """Session recovery checks the request lease using the authenticated user identity."""
 
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from xpeech.agent.server.api import app
 from xpeech.agent.server.dependencies import CHAT_GUARD
+from xpeech.agent.tools import registry
+from xpeech.config.settings import ToolConfig, settings
 from xpeech.utils.jwt_auth import ChannelToken, create_token
 
 SESSION_ID = "018f0000-0000-7000-8000-000000000001"
@@ -49,3 +54,25 @@ def test_chat_status_requires_a_valid_session_id(session_id):
 
 def test_chat_status_requires_authentication():
     assert TestClient(app).get("/chat/status", headers={"x-session-id": SESSION_ID}).status_code == 401
+
+
+def test_mcp_warmup_uses_authenticated_user_and_visible_servers(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcpServers={
+        "sales": {"url": "https://example.test", "filter": 'profile("sales") and channel("web_client")'},
+        "private": {"url": "https://example.test", "filter": 'channel("feishu")'},
+    }))
+    start = Mock()
+    register = AsyncMock(return_value=SimpleNamespace(start_tool_discovery=start))
+    monkeypatch.setattr(registry, "get_session_mcp_registration_from_config", register)
+    client = TestClient(app)
+    assert client.post("/mcp/warmup").status_code == 401
+    token = create_token(ChannelToken("web_client", user_id="alice"))
+    response = client.post(
+        "/mcp/warmup", headers={"Authorization": f"Bearer {token}", "x-user-id": "bob"}, data={"profile": "sales"},
+    )
+    assert response.status_code == 204 and response.content == b""
+    assert register.await_count == 1
+    assert register.await_args.args[:2] == ("alice", "sales")
+    assert register.await_args.kwargs["workspace"] == tmp_path / "alice"
+    start.assert_called_once_with()

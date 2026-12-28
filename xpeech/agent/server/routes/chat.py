@@ -5,9 +5,12 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
 from fastapi.sse import EventSourceResponse
 
+from ....config.settings import settings
 from ....utils.jwt_auth import JWTAuth
 from ...execute import execute_chat, execute_chat_stream
 from ...loop import AgentLoop, QuestionEvent
+from ...skills.skill import SkillsLoader
+from ...tools.registry import get_visible_mcp_registrations
 from ..auth import require_user_jwt
 from ..chat_streams import CHAT_STREAMS
 from ..dependencies import (
@@ -20,6 +23,7 @@ from ..dependencies import (
     sender_name_header,
     session_id_header,
     session_metadata,
+    user_workspace,
 )
 from ..schema import (
     InputContent,
@@ -31,6 +35,25 @@ ChatProfile = Annotated[
     str | None,
     Form(description="本次聊天选择的资源配置名称，供 MCP 和内置 Skill 的过滤表达式匹配"),
 ]
+
+
+@router.post("/mcp/warmup", status_code=204)
+async def warmup_mcp(
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
+    user_id: Annotated[str, Depends(authenticated_user_id)],
+    profile: ChatProfile = None,
+) -> None:
+    """启动当前用户可见的 MCP 工具发现，连接在后台完成。"""
+    if not settings.tool.mcp_servers:
+        return
+    workspace = user_workspace(user_id)
+    organization = await settings.organization.resolve_user_organization(user_id)
+    skills_loader = SkillsLoader(
+        workspace, channel=auth.channel, user_organization=organization, profile=profile,
+    )
+    registrations = await get_visible_mcp_registrations(settings.tool, user_id, workspace, skills_loader)
+    for registration in registrations.values():
+        registration.start_tool_discovery()
 
 
 @router.get("/chat/status")

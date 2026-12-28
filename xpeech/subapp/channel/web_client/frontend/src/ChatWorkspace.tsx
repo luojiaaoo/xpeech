@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Drawer, Empty, Typography, message } from 'antd';
 import { CloseOutlined, HistoryOutlined, LoadingOutlined, PlusOutlined } from '@ant-design/icons';
-import { historyApi } from './api';
+import { historyApi, warmupMcp } from './api';
 import { uuidv7 } from './uuidv7';
 import ChatLoading from './ChatLoading';
 import type { ChatHistorySession } from './types';
@@ -29,6 +29,35 @@ export default function ChatWorkspace({ systemName, recommendedQuestions, embedd
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const listRequest = useRef(0);
+
+  const workspaceRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    let inView = false;
+    let visible = false;
+    function updateVisibility() {
+      const next = inView && document.visibilityState === 'visible';
+      if (next && !visible) {
+        void warmupMcp().catch(() => {
+          // 聊天会自行启动工具发现。
+        });
+      }
+      visible = next;
+    }
+    // 嵌入窗口收起时，iframe 内的 document 仍可能处于 visible 状态。
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting;
+      updateVisibility();
+    });
+    observer.observe(workspace);
+    document.addEventListener('visibilitychange', updateVisibility);
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', updateVisibility);
+    };
+  }, [sessionId]);
 
   const refreshSessions = useCallback(() => {
     const requestId = ++listRequest.current;
@@ -114,7 +143,7 @@ export default function ChatWorkspace({ systemName, recommendedQuestions, embedd
   );
 
   return (
-    <section className="chat-workspace" aria-label="会话工作区">
+    <section ref={workspaceRef} className="chat-workspace" aria-label="会话工作区">
       <div className="conversation-toolbar">
         <Button
           className="desktop-history-toggle"

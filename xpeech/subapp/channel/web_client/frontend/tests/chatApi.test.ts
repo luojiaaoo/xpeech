@@ -59,7 +59,7 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   await module.link(() => { throw new Error('Only type imports are expected'); });
   await module.evaluate();
   const api = module.namespace as {
-    setEmbeddedJWT: Function; streamChat: Function; answerQuestion: Function; downloadFile: Function;
+    warmupMcp: Function; setEmbeddedJWT: Function; streamChat: Function; answerQuestion: Function; downloadFile: Function;
     authApi: { me: Function }; historyApi: { list: Function; get: Function };
   };
   const first = '018f0000-0000-7000-8000-000000000001';
@@ -82,6 +82,9 @@ test('each session chat uses its own WebSocket while HTTP APIs retain their auth
   }
   assert.equal(calls[0].url, '/api/answer_question');
   assert.equal((calls[0].init.headers as Headers).get('x-session-id'), first);
+  await api.warmupMcp();
+  assert.equal(calls.at(-1)!.url, '/api/mcp/warmup');
+  assert.equal(calls.at(-1)!.init.method, 'POST');
   await api.historyApi.list();
   await api.historyApi.get(first);
   assert.deepEqual(calls.slice(-2).map((call) => call.url), [
