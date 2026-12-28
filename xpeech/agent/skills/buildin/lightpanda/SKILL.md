@@ -1,16 +1,16 @@
 ---
 name: lightpanda
 short_description: 动态网页读取与交互
-description: 按需激活 Lightpanda MCP 工具，读取 JavaScript 渲染后的正文、提取列表或元数据、等待动态内容，以及定位、点击和填写页面控件。用户指定 Lightpanda，或普通 HTTP 读取无法取得所需内容时使用。
+description: 使用 Lightpanda MCP 工具，读取 JavaScript 渲染后的正文、提取列表或元数据、等待动态内容，以及定位、点击和填写页面控件。用户指定 Lightpanda，或普通 HTTP 读取无法取得所需内容时使用。
 ---
 
 # Lightpanda
 
-## 按任务激活工具
+## 调用工具
 
-先选当前步骤需要的工具。已出现在工具列表里的直接调用，否则用 `activate_defer_mcp_tools` 传入完整注册名，例如 `{"query":"mcp__lightpanda__markdown"}`。完整注册名保留工具名的大小写。每次精确激活一个工具，待下一次模型请求中出现该工具后，再按实际参数定义调用。
+用 `mcp__lightpanda__` 加下表中的工具名组成完整注册名，保留大小写。延迟加载时直接用 `tool_call`，例如 `{"name":"mcp__lightpanda__markdown","arguments":{"url":"https://example.com"}}`。服务配置为普通加载时，按工具列表中的完整注册名调用。
 
-遇到本技能未覆盖的任务，用 `lightpanda <关键词>` 限定在该服务内查找。当前步骤只需要一个工具时传 `limit: 1`。`<active_mcp_tools>` 里的工具均已激活。查询无命中时，查看 `query_unloaded_mcp_servers` 返回的状态。若为 `connecting`，待发现完成后重试。服务不可用时，普通网页正文可改用 `web_fetch`。
+需要参数定义时，用 `tool_search` 传入完整注册名，例如 `{"query":"mcp__lightpanda__markdown"}`。也可用 `lightpanda <关键词>` 限定在该服务内查找，按结果中 `tools` 的 `parameters` 填写参数。查询无命中时，查看 `list_deferred_or_unready_mcp_servers` 返回的状态。若为 `connecting`，待发现完成后重试。服务不可用时，普通网页正文可改用 `web_fetch`。
 
 ## 选择工具
 
@@ -34,6 +34,6 @@ description: 按需激活 Lightpanda MCP 工具，读取 JavaScript 渲染后的
 | 按键 | `press` | 传 `key`，可指定目标。 |
 | 滚动后读取懒加载内容 | `scroll` | `x`、`y` 是绝对位置。滚动局部容器时指定 `selector` 或 `backendNodeId`，随后检查新内容。 |
 
-按下一步动作激活对应工具，可用 CSS `selector` 或定位结果里的 `backendNodeId` 指定目标。同一页面上的定位、操作和读取按顺序执行。交互后的读取省略 `url`，以保留当前页面状态。页面变化后先检查结果，再决定下一步以及是否需要重新定位元素。
+可用 CSS `selector` 或定位结果里的 `backendNodeId` 指定目标。同一页面上的定位、操作和读取按顺序执行。交互后的读取省略 `url`，以保留当前页面状态。页面变化后先检查结果，再决定下一步以及是否需要重新定位元素。
 
 需要检查表单、调试脚本、下载文件、查看布局或运行 PandaScript 时，读 [补充工具](references/mcp-tools.md) 选择具体工具。

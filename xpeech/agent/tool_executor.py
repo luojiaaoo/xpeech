@@ -20,7 +20,7 @@ TOOL_RESULT_DIRECTORY = "tool-results"
 # read_file 是持久化结果的恢复路径。将其豁免，以避免出现“工具结果 -> read_file -> 另一个持久化工具结果”的循环。
 # read_skill 直接返回完整技能正文。
 # 激活结果中的标签用于决定后续模型请求可见的 MCP 工具。
-TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "activate_defer_mcp_tools"})
+TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS = frozenset({"read_file", "read_skill", "tool_search"})
 
 
 @dataclass(frozen=True)

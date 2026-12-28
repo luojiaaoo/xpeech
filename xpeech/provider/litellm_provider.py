@@ -10,7 +10,6 @@ from pydantic import BaseModel
 from ..agent.server.context import get_model_affinity_id
 from ..agent.tools.helper import as_tool, get_custom_tool_func
 from ..agent.tools.interactions import InteractionRequest
-from ..agent.tools.mcp_search import active_defer_mcp_tool_names
 from ..utils._model_messages import messages_for_model
 from ..utils.helper import ensure_async, token_counter
 from .helper import LiteLLMRetryClient
@@ -158,13 +157,7 @@ class LiteLLMProvider:
             return {}
         if remove_default_tools:
             return parsed_tools
-        active_names = active_defer_mcp_tool_names(messages) if self.total_defer_mcp_tools else ()
-        active_defer_mcp_tools = {
-            name: self.total_defer_mcp_tools[name]
-            for name in active_names
-            if name in self.total_defer_mcp_tools
-        }
-        return self.default_tools | active_defer_mcp_tools | parsed_tools
+        return self.default_tools | parsed_tools
 
     async def chat_count_tokens(
         self,

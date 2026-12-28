@@ -782,14 +782,13 @@ def echo(message: Message):
 
 可以在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置 MCP Server。启动会话时，Xpeech 会在后台并发连接并发现工具，首次对话无需等待 MCP 连接。同一用户的并发会话共享连接和发现任务。默认情况下，服务就绪后，其工具会自动出现在后续模型请求中。
 
-接入方为 MCP 服务启用 `defer_loading = true` 时，应随服务提供对应的 `SKILL.md`，并让使用该服务的会话能够读取它。技能应说明对应的 MCP 服务名、适用场景和工具选择。模型先通过 `read_skill` 读取该技能，再通过 `activate_defer_mcp_tools` 按需激活工具。Lightpanda 的技能由 Xpeech 内置。
+启用 `defer_loading = true` 后，模型通过 `tool_search` 查询工具定义，通过 `tool_call` 传入完整注册名和参数对象。已知名称和参数时可以直接调用。工具定义随搜索结果返回。
 
-已知完整注册名时可精确激活单个工具，也可用服务名加名称或关键词在该服务内搜索。只填服务名时，按注册名排序返回最多 `limit` 个工具。`limit` 限制本次返回的工具总数，取值为 1 到 8 的整数，省略或传 `null` 时默认为 8。返回的工具全部激活，工具定义从下一次模型请求起可用。只要调用及其结果仍保留在当前上下文中，激活就会继续生效。
+搜索支持完整注册名、服务名、工具名、用途和参数名。只填服务名时按注册名排序。每次最多返回 `limit` 个完整定义，取值为 1 到 8 的整数，默认 8。更多匹配项在 `other_matches` 中列出。
 
-`query_unloaded_mcp_servers` 即时列出未加载或启用了延迟加载的服务，包含模型可见服务名、用途和状态。查询只读取本地状态，不等待连接或探测远端。
-普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
-`idle` 时无需等待，已激活的工具可直接调用，未激活的工具可照常搜索激活，调用时自动重连。
-其他状态包括正在连接或发现工具（`connecting`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。
+`list_deferred_or_unready_mcp_servers` 读取本地状态，列出所有延迟加载服务和未就绪的普通服务。普通服务在 `ready`、`connected` 或 `idle` 时省略。空闲连接在调用时自动重连。`connecting` 表示正在发现工具，`unavailable` 表示上次连接或发现失败，`disconnected` 表示未连接。
+
+远程 MCP 可配置 OAuth2 设备授权。用户发送 `/mcp-auth` 获取当前可见服务的授权链接，授权后重新发起聊天。未授权服务显示 `authorization_required`。配置示例见 `conf.toml.example`。
 
 连接失败后，下次对话会在后台重试。对于延迟服务，用途优先取服务端的初始化说明，其次取服务端描述和本地配置的 `description`。只有通过当前通道、组织和 profile 过滤条件的服务才会连接并出现在工具目录中。
 

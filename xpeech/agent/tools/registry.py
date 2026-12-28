@@ -14,12 +14,12 @@ from .file_message import build_file_message_tools
 from .filesystem import build_file_tools
 from .mcp_client import (
     MCPServerRegistration,
-    build_unloaded_mcp_servers_tool,
+    build_mcp_server_status_tool,
     get_session_mcp_registration_from_config,
     iter_visible_mcp_servers,
     register_mcp_bindings,
 )
-from .mcp_search import build_activate_defer_mcp_tools
+from .mcp_search import build_tool_call, build_tool_search
 from .research import build_research_tools
 from .schedule import feishu_schedule_cancel, feishu_schedule_cron, feishu_schedule_list, feishu_schedule_once
 from .sessions import build_session_tools
@@ -106,11 +106,11 @@ async def register_tools(
         )
         registrations[server_name] = registration
 
-    def register_unloaded_mcp_servers_tool(_task=None):
-        provider.register_function_tool(build_unloaded_mcp_servers_tool(registrations=registrations))
+    def register_mcp_server_status_tool(_task=None):
+        provider.register_function_tool(build_mcp_server_status_tool(registrations=registrations))
 
     if registrations:
-        register_unloaded_mcp_servers_tool()
+        register_mcp_server_status_tool()
 
     # 不等待 MCP 工具发现；发现结束后再将工具注册给提供方。
     for server_name, registration in registrations.items():
@@ -126,10 +126,11 @@ async def register_tools(
             register_bindings(task)
         else:
             task.add_done_callback(register_bindings)
-            task.add_done_callback(register_unloaded_mcp_servers_tool)
+            task.add_done_callback(register_mcp_server_status_tool)
 
     defer_registrations = [registration for registration in registrations.values() if registration.defer_loading]
     if defer_registrations:
         provider.register_function_tool(
-            build_activate_defer_mcp_tools(provider, registrations=defer_registrations)
+            build_tool_search(provider.total_defer_mcp_tools, registrations=defer_registrations)
         )
+        provider.register_function_tool(build_tool_call(provider.total_defer_mcp_tools))

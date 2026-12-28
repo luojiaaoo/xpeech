@@ -425,7 +425,7 @@ async def test_registers_supported_default_and_mcp_tools(
         "ask_user_question",
         "list_sessions",
         "read_session",
-        "query_unloaded_mcp_servers",
+        "list_deferred_or_unready_mcp_servers",
     ]
     if channel == "feishu":
         expected_tools[-1:-1] = [
@@ -788,13 +788,13 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
         [result] = [
             item async for item in executor.execute(
-                [ToolCallRequest(id="status", name="query_unloaded_mcp_servers", arguments={})],
+                [ToolCallRequest(id="status", name="list_deferred_or_unready_mcp_servers", arguments={})],
                 tool_call_funcs=providers[0].function_tools,
                 channel="web_client",
             )
         ]
         assert result.succeeded
-        assert result.value == "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
+        assert result.value == "## slow（状态 connecting，延迟加载 否）\n查询客户订单"
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__fast__echo"]
 
@@ -802,7 +802,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         await asyncio.wait_for(asyncio.gather(*(registration.start_tool_discovery() for registration in registrations)), 1)
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__fast__echo", "mcp__slow__echo"]
-            assert await provider.function_tools["query_unloaded_mcp_servers"]() == "当前没有未加载的 MCP 服务。"
+            assert await provider.function_tools["list_deferred_or_unready_mcp_servers"]() == "当前没有延迟加载或未就绪的 MCP 服务。"
 
         cached_provider = FakeProvider()
         await registry.register_tools(
@@ -822,8 +822,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             channel="web_client",
         )
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo"]
-        status = await reconnecting_provider.function_tools["query_unloaded_mcp_servers"]()
-        assert status == "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
+        status = await reconnecting_provider.function_tools["list_deferred_or_unready_mcp_servers"]()
+        assert status == "## slow（状态 connecting，延迟加载 否）\n查询客户订单"
         release_slow.set()
         await asyncio.wait_for(slow.start_tool_discovery(), 1)
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo", "mcp__slow__echo"]
@@ -893,7 +893,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
 async def test_mcp_status_tool_is_not_registered_without_servers(tmp_path):
     provider = FakeProvider()
     await registry.register_tools(user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig(), channel="web_client")
-    assert "query_unloaded_mcp_servers" not in provider.function_tools
+    assert "list_deferred_or_unready_mcp_servers" not in provider.function_tools
     assert provider.mcp_tools == []
 
 
@@ -936,10 +936,10 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
     try:
         await registry.register_tools(user_id="next-model-call", provider=provider, workspace=tmp_path, config=config, channel="web_client")
         first = await provider.chat(messages=[])
-        assert "query_unloaded_mcp_servers" in first.tool_call_funcs
+        assert "list_deferred_or_unready_mcp_servers" in first.tool_call_funcs
         status_schema = next(
             tool for tool in completion.call_args.kwargs["tools"]
-            if tool["function"]["name"] == "query_unloaded_mcp_servers"
+            if tool["function"]["name"] == "list_deferred_or_unready_mcp_servers"
         )
         assert "demo" in status_schema["function"]["description"]
         assert "查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]

@@ -1,6 +1,8 @@
 """工具返回的交互请求：真实效果由 Agent 主循环在工具返回后处理。"""
 
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 
 class InteractionRequest:
@@ -15,6 +17,10 @@ class InteractionRequest:
 @dataclass(frozen=True)
 class ExecutionRequest(InteractionRequest):
     """请求用户确认后执行工具原函数（requires_confirmation 流程）。"""
+
+    tool_name: str | None = None
+    arguments: dict[str, Any] | None = None
+    execution_function: Callable | None = None
 
 
 @dataclass(frozen=True)

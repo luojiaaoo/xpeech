@@ -71,7 +71,7 @@ def build_execution_request_tool(
     execution_request.__annotations__ = {"args": model_cls, "return": Any}
     mode_notice = _ALWAYS_CONFIRM if check_confirmation is None else _CONDITIONAL_CONFIRM
     execution_request.__doc__ = f"{function.__doc__ or function.__name__}\n\n{_DESCRIPTION}\n\n{mode_notice}"
-    execution_request.execution_function = execution_function
+    setattr(execution_request, "execution_function", execution_function)
     return execution_request
 
 

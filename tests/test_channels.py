@@ -355,12 +355,12 @@ async def test_mcp_only_registers_public_and_matching_servers(
         profile=profile,
     )
     assert requested == registered == expected
-    status_tool = next((tool for tool in function_tools if tool.__name__ == "query_unloaded_mcp_servers"), None)
+    status_tool = next((tool for tool in function_tools if tool.__name__ == "list_deferred_or_unready_mcp_servers"), None)
     if not expected:
         assert status_tool is None
         return
     assert status_tool is not None
-    assert await status_tool() == "当前没有未加载的 MCP 服务。"
+    assert await status_tool() == "当前没有延迟加载或未就绪的 MCP 服务。"
 
 
 def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):

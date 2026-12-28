@@ -209,10 +209,14 @@ class AgentLoop:
 
                 if isinstance(execution.value, InteractionRequest) and success:
                     if isinstance(execution.value, ExecutionRequest):
-                        execution_function = response.tool_call_funcs[tool_call.name].execution_function
-                        arguments = {key: value for key, value in tool_call.arguments.items() if key != EXECUTION_DESCRIPTION}
+                        request = execution.value
+                        execution_function = request.execution_function
+                        if execution_function is None:
+                            execution_function = response.tool_call_funcs[tool_call.name].execution_function
+                        target_args = request.arguments if request.arguments is not None else tool_call.arguments
+                        arguments = {key: value for key, value in target_args.items() if key != EXECUTION_DESCRIPTION}
                         question = build_execution_question(
-                            tool_call.name, arguments, tool_call.arguments[EXECUTION_DESCRIPTION]
+                            request.tool_name or tool_call.name, arguments, target_args[EXECUTION_DESCRIPTION]
                         )
                         # 等待用户确认本次执行。
                         logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
