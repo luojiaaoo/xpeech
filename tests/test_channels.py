@@ -382,9 +382,9 @@ async def test_mcp_only_registers_public_and_matching_servers(
     assert status_tool is not None
     assert await status_tool() == "当前没有延迟加载或未就绪的 MCP 服务。"
     statuses.update(dict.fromkeys(config.mcp_servers, "connecting"))
-    assert (await status_tool()).splitlines() == [
-        f"- {name} | purpose-{name} | 状态 connecting | 延迟加载 否" for name in expected
-    ]
+    assert await status_tool() == "\n\n".join(
+        f"## {name}（状态 connecting，延迟加载 否）\npurpose-{name}" for name in expected
+    )
 
 
 @pytest.mark.asyncio

@@ -66,7 +66,7 @@ async def wait_for_discovery():
 @pytest.mark.parametrize(
     ("instructions", "server_description", "expected_description"),
     [
-        (" 服务端使用说明 ", "服务端用途", "服务端使用说明"),
+        (" 服务端使用说明\n\n- 查询客户\n- 导出资料 ", "服务端用途", "服务端使用说明\n\n- 查询客户\n- 导出资料"),
         (" \n ", " 服务端用途 ", "服务端用途"),
         (None, " ", None),
     ],
@@ -176,12 +176,12 @@ async def test_deferred_mcp_schema_stays_in_search_results(
         ])
         status_tool = agent.provider.default_tools["list_deferred_or_unready_mcp_servers"]
         pending_description = status_tool.tool_json["function"]["description"]
-        assert "- crm | CRM 配置用途 | 延迟加载" in pending_description
-        assert "- health | Health 配置用途" in pending_description
-        assert (await status_tool.func()).splitlines() == [
-            "- crm | CRM 配置用途 | 状态 connecting | 延迟加载 是",
-            "- health | Health 配置用途 | 状态 connecting | 延迟加载 否",
-        ]
+        assert "## crm（延迟加载）\nCRM 配置用途" in pending_description
+        assert "## health\nHealth 配置用途" in pending_description
+        health_status = "## health（状态 connecting，延迟加载 否）\nHealth 配置用途"
+        assert await status_tool.func() == (
+            "## crm（状态 connecting，延迟加载 是）\nCRM 配置用途\n\n" + health_status
+        )
         finish_connecting.set()
         await asyncio.wait_for(health_discovery_started.wait(), timeout=1)
         health = next(
@@ -191,15 +191,13 @@ async def test_deferred_mcp_schema_stays_in_search_results(
             if registration.config.server_name == "health"
         )
         assert health.get_status()["description"] == (expected_description or "Health 配置用途")
-        assert "- health | Health 配置用途 | 状态 connecting | 延迟加载 否" in await status_tool.func()
+        assert health_status in await status_tool.func()
         finish_health_discovery.set()
         await wait_for_discovery()
         assert agent.provider.default_tools["list_deferred_or_unready_mcp_servers"] is not status_tool
         crm_description = expected_description or "CRM 配置用途"
         status = await status_tool.func()
-        assert status.splitlines() == [
-            f"- crm | {crm_description} | 状态 ready | 延迟加载 是",
-        ]
+        assert status == f"## crm（状态 ready，延迟加载 是）\n{crm_description}"
         agent.tool_executor = ToolExecutor(agent.workspace, max_result_chars=100)
         results = {}
         usage = {}
@@ -218,9 +216,9 @@ async def test_deferred_mcp_schema_stays_in_search_results(
         limit_schema = first_tools["tool_search"]["parameters"]["properties"]["limit"]
         assert {"type": "null"} in limit_schema["anyOf"]
         status_description = first_tools["list_deferred_or_unready_mcp_servers"]["description"]
-        assert f"- crm | {crm_description} | 延迟加载" in status_description
-        assert "- health |" not in status_description
-        assert "- private |" not in status_description
+        assert f"## crm（延迟加载）\n{crm_description}" in status_description
+        assert "## health\n" not in status_description
+        assert "## private（" not in status_description
         assert first_tools["mcp__health__ping"]["description"] == "MCP tool ping"
         assert all(mcp_names(call) == {default_name} for call in stream.call_args_list)
         assert all(call.kwargs["tools"] == first.kwargs["tools"] for call in stream.call_args_list)
@@ -392,12 +390,12 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
         assert attempts == 1
         failed = await execute("mcp__crm__report", response)
         assert not failed.succeeded and "temporarily unavailable" in failed.value
-        assert "状态 unavailable | 延迟加载 是" in await status_tool()
+        assert "状态 unavailable，延迟加载 是" in await status_tool()
         assert attempts == 2
 
         retried = await execute("mcp__crm__report", response)
         assert retried.succeeded and retried.value == "ok"
-        assert "状态 connected | 延迟加载 是" in await status_tool()
+        assert "状态 connected，延迟加载 是" in await status_tool()
         assert attempts == 3
         list_tools.assert_awaited_once()
     finally:
@@ -505,10 +503,14 @@ async def test_deferred_service_names_can_be_used_directly_in_search(tmp_path, m
         status_tool = provider.default_tools["list_deferred_or_unready_mcp_servers"]
         assert status_tool.mcp_server_name is None
         search = provider.default_tools["tool_search"].func
-        shown_names = [line.removeprefix("- ").split(" | ", 1)[0] for line in (await status_tool.func()).splitlines()]
+        shown_names = [
+            line.removeprefix("## ").split("（", 1)[0]
+            for line in (await status_tool.func()).splitlines()
+            if line.startswith("## ")
+        ]
         assert shown_names == ["crm", "crm-ops", "crm--hr", "automotive-intelligence-research"]
         description = status_tool.tool_json["function"]["description"]
-        assert all(f"- {name} |" in description for name in shown_names)
+        assert all(f"## {name}（延迟加载）" in description for name in shown_names)
         assert json.loads(await search(ToolSearchArgs(query=shown_names[0]))) == {
             "tools": [], "other_matches": [], "connecting_servers": shown_names,
         }

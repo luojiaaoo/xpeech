@@ -201,9 +201,9 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
     assert requested == [("alice", name) for name in expected]
     assert discovered == expected
     status = next(tool for tool in tools if tool.__name__ == "list_deferred_or_unready_mcp_servers")
-    assert (await status()).splitlines() == [
-        f"- {name} | 未配置用途说明 | 状态 connecting | 延迟加载 否" for name in expected
-    ]
+    assert await status() == "\n\n".join(
+        f"## {name}（状态 connecting，延迟加载 否）\n未配置用途说明" for name in expected
+    )
 
 
 def test_mcp_filter_is_preserved_in_cache_key(tmp_path):

@@ -1207,8 +1207,8 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             not_interactive=False, allow_background=False,
         )]
         assert result.succeeded
-        connecting_status = "- slow | 查询客户订单 | 状态 connecting | 延迟加载 否"
-        assert result.value.splitlines() == [connecting_status]
+        connecting_status = "## slow（状态 connecting，延迟加载 否）\n查询客户订单"
+        assert result.value == connecting_status
         for provider in providers:
             assert [tool.__name__ for _, tool in provider.mcp_tools] == ["mcp__fast__echo"]
 
@@ -1238,7 +1238,7 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
         )
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo"]
         status = await reconnecting_provider.function_tools["list_deferred_or_unready_mcp_servers"]()
-        assert status.splitlines() == [connecting_status]
+        assert status == connecting_status
         release_slow.set()
         await asyncio.wait_for(slow.start_tool_discovery(), 1)
         assert [tool.__name__ for _, tool in reconnecting_provider.mcp_tools] == ["mcp__fast__echo", "mcp__slow__echo"]
@@ -1358,9 +1358,9 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
             if tool["function"]["name"] == "list_deferred_or_unready_mcp_servers"
         )
         assert "是否需要等待" in status_schema["function"]["description"]
-        assert "- demo | 查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
+        assert "## demo\n查询模型评测、对比模型能力和成本" in status_schema["function"]["description"]
         status = await first.tool_call_funcs["list_deferred_or_unready_mcp_servers"]()
-        assert status == "- demo | 查询模型评测、对比模型能力和成本 | 状态 connecting | 延迟加载 否"
+        assert status == "## demo（状态 connecting，延迟加载 否）\n查询模型评测、对比模型能力和成本"
         assert "mcp__demo__echo" not in first.tool_call_funcs
         assert "mcp__demo__echo" not in {tool["function"]["name"] for tool in completion.call_args.kwargs["tools"]}
         assert [chunk async for chunk in first.iter_mix_chunks] == []

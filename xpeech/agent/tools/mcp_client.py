@@ -1301,7 +1301,7 @@ def build_mcp_server_status_tool(*, registrations: Mapping[str, MCPServerRegistr
             purpose = registration.config.description
             if registration.defer_loading:
                 purpose = status.get("description", purpose)
-            description = " ".join(purpose.splitlines()).strip() or "未配置用途说明"
+            description = purpose.strip() or "未配置用途说明"
             yield normalize_mcp_server_name(name), description, status["status"], registration.defer_loading
 
     async def list_deferred_or_unready_mcp_servers() -> str:
@@ -1314,13 +1314,14 @@ def build_mcp_server_status_tool(*, registrations: Mapping[str, MCPServerRegistr
         authorization_required 表示当前用户尚未完成 OAuth2 授权，请提示用户发送 /mcp-auth，授权后重新发起请求。
         unavailable 表示上次连接或发现失败，disconnected 表示未连接。
         """
-        lines = []
+        services = []
         for name, purpose, status, defer in deferred_or_unready_services():
-            lines.append(f"- {name} | {purpose} | 状态 {status} | 延迟加载 {'是' if defer else '否'}")
-        return "\n".join(lines) or "当前没有延迟加载或未就绪的 MCP 服务。"
+            header = f"## {name}（状态 {status}，延迟加载 {'是' if defer else '否'}）"
+            services.append(f"{header}\n{purpose}")
+        return "\n\n".join(services) or "当前没有延迟加载或未就绪的 MCP 服务。"
 
-    services = "\n".join(
-        f"- {name} | {purpose}" + (" | 延迟加载" if defer else "")
+    services = "\n\n".join(
+        f"## {name}{'（延迟加载）' if defer else ''}\n{purpose}"
         for name, purpose, _, defer in deferred_or_unready_services()
     )
     if services:
