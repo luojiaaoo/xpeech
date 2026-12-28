@@ -1,5 +1,6 @@
 ---
 name: mcp-client
+short_description: 直连 MCP 服务并调用工具
 description: 通过 Shell 直接连接用户指定的 MCP 服务，列出工具、查看参数或执行调用。适用于提供了 MCP URL 或可信 stdio 启动命令、希望按需使用服务的任务。
 ---
 
