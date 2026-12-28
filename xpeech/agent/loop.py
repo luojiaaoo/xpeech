@@ -210,14 +210,9 @@ class AgentLoop:
                 if isinstance(execution.value, InteractionRequest) and success:
                     if isinstance(execution.value, ExecutionRequest):
                         request = execution.value
-                        execution_function = request.execution_function
-                        if execution_function is None:
-                            execution_function = response.tool_call_funcs[tool_call.name].execution_function
-                        target_args = request.arguments if request.arguments is not None else tool_call.arguments
-                        arguments = {key: value for key, value in target_args.items() if key != EXECUTION_DESCRIPTION}
-                        question = build_execution_question(
-                            request.tool_name or tool_call.name, arguments, target_args[EXECUTION_DESCRIPTION]
-                        )
+                        arguments = request.arguments.copy()
+                        description = arguments.pop(EXECUTION_DESCRIPTION)
+                        question = build_execution_question(request.tool_name, arguments, description)
                         # 等待用户确认本次执行。
                         logger.info(f"Waiting for user input, timeout={USER_TIMEOUT:.0f}s")
                         session_key = (user_id, session_id)
@@ -240,7 +235,7 @@ class AgentLoop:
                         if not timed_out and "confirm" in decision and "cancel" not in decision:
                             execution_result = await self.tool_executor.execute_function(
                                 tool_call,
-                                execution_function,
+                                request.execution_function,
                                 arguments,
                                 loop_count=loop_count,
                                 session_metadata=session_metadata,

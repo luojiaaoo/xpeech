@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from ...config.settings import normalize_mcp_server_name
-from ...provider.schema import RegisteredTool, ToolRegistry
+from ...provider.schema import RegisteredTool, ToolCallRequest, ToolRegistry
 from .helper import get_tool_model_cls
 from .interactions import ExecutionRequest
 
@@ -158,7 +158,7 @@ class ToolCallArgs(BaseModel):
 
 
 def build_tool_call(catalog: ToolRegistry) -> Callable[..., Awaitable[str | list | ExecutionRequest]]:
-    async def tool_call(args: ToolCallArgs) -> str | list | ExecutionRequest:
+    async def tool_call(args: ToolCallArgs, *, tool_call: ToolCallRequest) -> str | list | ExecutionRequest:
         """按完整注册名调用延迟加载的 MCP 工具。已知名称和参数时直接调用，缺少定义时用 tool_search 查询。"""
         tool = catalog.get(args.name)
         if tool is None:
@@ -170,13 +170,9 @@ def build_tool_call(catalog: ToolRegistry) -> Callable[..., Awaitable[str | list
                 raise ValueError(f"工具 {args.name} 无需参数，请传入空对象。")
             return await tool.func()
         parameters = info.model_cls.model_validate(args.arguments)
-        result = await tool.func(parameters)
-        if isinstance(result, ExecutionRequest):
-            return ExecutionRequest(
-                tool_name=args.name,
-                arguments=args.arguments,
-                execution_function=getattr(tool.func, "execution_function"),
-            )
-        return result
+        if info.has_tool_call:
+            target = ToolCallRequest(id=tool_call.id, name=args.name, arguments=args.arguments)
+            return await tool.func(parameters, tool_call=target)
+        return await tool.func(parameters)
 
     return tool_call

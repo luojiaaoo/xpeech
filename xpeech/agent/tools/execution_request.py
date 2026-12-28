@@ -7,13 +7,12 @@ from typing import Any
 
 from pydantic import Field, create_model
 
+from ...provider.schema import ToolCallRequest
 from ...utils.helper import ensure_async
 from .helper import get_tool_model_cls
 from .interactions import ExecutionRequest
 
 EXECUTION_DESCRIPTION = "execution_description"
-# 需要用户确认时返回的标记，Agent 主循环识别后询问用户再执行原函数。
-EXECUTION_REQUEST = ExecutionRequest()
 _DESCRIPTION = "说明本次执行具体要做什么以及目的。"
 _ALWAYS_CONFIRM = "此工具每次调用都需要用户确认，非交互模式下不可用。"
 _CONDITIONAL_CONFIRM = "非交互模式下只能执行无需用户确认的操作。"
@@ -31,7 +30,7 @@ def build_execution_request_tool(
     function: Callable,
     requires_confirmation: Callable[[str], ExecutionDecision | Awaitable[ExecutionDecision]] | None = None,
 ) -> Callable:
-    """创建同名工具，默认返回标记，交由 Agent 询问用户后执行。
+    """创建同名工具，默认返回本次调用的确认请求，交由 Agent 询问用户后执行。
 
     requires_confirmation 接收包含 execution_description 和原工具参数的 JSON
     字符串（仅包含调用时提供的字段），支持同步或异步函数。必须返回 ExecutionDecision：
@@ -51,27 +50,28 @@ def build_execution_request_tool(
     execution_function = ensure_async(function)
     check_confirmation = ensure_async(requires_confirmation) if requires_confirmation is not None else None
 
-    async def execution_request(args) -> Any:
-        if check_confirmation is None:
-            return EXECUTION_REQUEST
-
-        decision = await check_confirmation(args.model_dump_json(exclude_unset=True))
+    async def execution_request(args, *, tool_call: ToolCallRequest) -> Any:
+        decision = ExecutionDecision.CONFIRM
+        if check_confirmation is not None:
+            decision = await check_confirmation(args.model_dump_json(exclude_unset=True))
         if not isinstance(decision, ExecutionDecision):
             raise TypeError("requires_confirmation must return an ExecutionDecision")
         if decision is ExecutionDecision.DENY:
             raise PermissionError("发现高危命令，直接拒绝执行。")
-        elif decision is ExecutionDecision.CONFIRM:
-            return EXECUTION_REQUEST
-        elif decision is ExecutionDecision.ALLOW:
-            arguments = args.model_dump(exclude={EXECUTION_DESCRIPTION}, exclude_unset=True)
-            original_args = (model_info.model_cls(**arguments),) if model_info.has_pydantic_param else ()
-            return await execution_function(*original_args)
+        if decision is ExecutionDecision.CONFIRM:
+            return ExecutionRequest(
+                tool_name=tool_call.name,
+                arguments=tool_call.arguments,
+                execution_function=execution_function,
+            )
+        arguments = args.model_dump(exclude={EXECUTION_DESCRIPTION}, exclude_unset=True)
+        original_args = (model_info.model_cls(**arguments),) if model_info.has_pydantic_param else ()
+        return await execution_function(*original_args)
 
     execution_request.__name__ = function.__name__
-    execution_request.__annotations__ = {"args": model_cls, "return": Any}
+    execution_request.__annotations__["args"] = model_cls
     mode_notice = _ALWAYS_CONFIRM if check_confirmation is None else _CONDITIONAL_CONFIRM
     execution_request.__doc__ = f"{function.__doc__ or function.__name__}\n\n{_DESCRIPTION}\n\n{mode_notice}"
-    setattr(execution_request, "execution_function", execution_function)
     return execution_request
 
 

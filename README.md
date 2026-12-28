@@ -925,7 +925,8 @@ Xpeech 提供丰富的内置工具，Agent 可以在对话中自动调用：
 等待确认不占用工具执行超时；非交互模式下，需要确认的调用会直接拒绝执行，不发起询问。
 
 `xpeech/agent/tools/registry.py` 通过 `build_execution_request_tool(tool)` 注册同名包装函数，
-默认返回 `EXECUTION_REQUEST` 标记。`loop.py` 检查 `execution.value` 后发出 `question` 事件，
+需要确认时，每次调用都返回包含目标工具名、原始参数和执行函数的 `ExecutionRequest`。延迟加载的 MCP 工具通过 `tool_call` 转发该请求。
+`loop.py` 检查 `execution.value` 后发出 `question` 事件，
 用户确认后才调用保存的真实函数。非交互模式下，执行器在主循环发出表单前将确认和追问请求转换为工具错误。
 Web 和飞书沿用现有 `/answer_question` 接口；后端直接检查整个回传字符串，不解析 JSON 或限定字段。
 MCP 通过各 Server 的 `execution_request_tools` 配置启用同样的确认流程；默认 `[]`。

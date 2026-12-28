@@ -18,9 +18,9 @@ class InteractionRequest:
 class ExecutionRequest(InteractionRequest):
     """请求用户确认后执行工具原函数（requires_confirmation 流程）。"""
 
-    tool_name: str | None = None
-    arguments: dict[str, Any] | None = None
-    execution_function: Callable | None = None
+    tool_name: str
+    arguments: dict[str, Any]
+    execution_function: Callable
 
 
 @dataclass(frozen=True)

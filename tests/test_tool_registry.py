@@ -12,8 +12,9 @@ from xpeech.agent.skills import skill as skill_module
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import mcp_client, registry
-from xpeech.agent.tools.execution_request import EXECUTION_REQUEST, ExecutionDecision
+from xpeech.agent.tools.execution_request import ExecutionDecision
 from xpeech.agent.tools.helper import get_tool_model_cls
+from xpeech.agent.tools.interactions import ExecutionRequest
 from xpeech.agent.tools.shell import ShellArgs
 from xpeech.config.settings import ToolConfig
 from xpeech.provider.litellm_provider import LiteLLMProvider
@@ -347,7 +348,9 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         elif not_interactive:
             assert not result.succeeded and "拒绝执行" in result.value
         else:
-            assert result.succeeded and result.value == EXECUTION_REQUEST
+            assert result.succeeded and isinstance(result.value, ExecutionRequest)
+            assert result.value.tool_name == "shell"
+            assert result.value.arguments == result.call.arguments
 
 
 @pytest.mark.asyncio
@@ -451,7 +454,9 @@ async def test_registers_supported_default_and_mcp_tools(
         assert "拒绝执行" in result.value
     else:
         assert result.succeeded
-        assert result.value == EXECUTION_REQUEST
+        assert isinstance(result.value, ExecutionRequest)
+        assert result.value.tool_name == "shell"
+        assert result.value.arguments == result.call.arguments
     assert provider.mcp_tools == mcp_tools
     [(registration_args, registration_kwargs)] = registration_calls
     assert registration_args == ("session-1", "demo", config.mcp_servers["demo"])
@@ -669,7 +674,9 @@ async def test_mcp_confirmation_selection_at_registration(
                     assert "拒绝执行" in result.value
                 else:
                     assert result.succeeded
-                    assert result.value == EXECUTION_REQUEST
+                    assert isinstance(result.value, ExecutionRequest)
+                    assert result.value.tool_name == tool_name
+                    assert result.value.arguments == arguments
                 assert len(calls) == previous_calls
                 assert "execution_description" in parameters["required"]
             else:
@@ -737,7 +744,9 @@ async def test_register_mcp_bindings_passes_confirmation_callback(
         if decision is ExecutionDecision.DENY or not_interactive:
             assert not result.succeeded and "拒绝执行" in result.value
         else:
-            assert result.succeeded and result.value == EXECUTION_REQUEST
+            assert result.succeeded and isinstance(result.value, ExecutionRequest)
+            assert result.value.tool_name == tool.__name__
+            assert result.value.arguments == arguments
     else:
         assert result.succeeded and result.value == "echo result"
         session.call_tool.assert_awaited_once_with("echo", arguments={"text": "hello"})

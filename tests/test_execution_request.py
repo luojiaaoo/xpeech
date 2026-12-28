@@ -16,12 +16,12 @@ from xpeech.agent.tool_executor import ToolExecutor
 from xpeech.agent.tools import shell as shell_module
 from xpeech.agent.tools.ask_user_question import QuestionArgs, ask_user_question
 from xpeech.agent.tools.execution_request import (
-    EXECUTION_REQUEST,
     ExecutionDecision,
     build_execution_request_tool,
     execution_request_schema,
 )
 from xpeech.agent.tools.helper import as_tool
+from xpeech.agent.tools.interactions import ExecutionRequest
 from xpeech.agent.tools.mcp_client import create_mcp_registration
 from xpeech.provider.litellm_provider import LiteLLMProvider
 from xpeech.provider.schema import LLMParameters, ToolCallRequest
@@ -77,26 +77,26 @@ async def answer(value):
 
 
 @pytest.mark.asyncio
-async def test_placeholder_returns_marker_without_running_original_function(tmp_path):
+async def test_confirmation_requests_keep_each_calls_original_arguments(tmp_path):
     async def shell(args: CommandArgs):
         """Execute a command."""
-        pytest.fail("placeholder executed the actual command")
+        pytest.fail("tool executed before confirmation")
 
     current_provider = provider()
     current_provider.register_function_tool(build_execution_request_tool(shell))
-    call = ToolCallRequest(
-        id="1", name="shell", arguments={"command": "echo hello", "execution_description": "输出 hello"}
-    )
-    [result] = [
-        result
-        async for result in ToolExecutor(
-            workspace=tmp_path,
-            max_result_chars=10_000,
-        ).execute([call], tool_call_funcs={"shell": current_provider.default_tools["shell"].func},
-                          channel="web_client")
+    calls = [
+        ToolCallRequest(id="1", name="shell", arguments={"command": "echo hello", "execution_description": "输出 hello"}),
+        ToolCallRequest(
+            id="2", name="shell", arguments={"command": "pwd", "timeout_ms": "50", "execution_description": "查看目录"},
+        ),
     ]
-    assert result.succeeded
-    assert result.value == EXECUTION_REQUEST
+    executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
+    functions = {"shell": current_provider.default_tools["shell"].func}
+    results = await asyncio.gather(*(executor.execute_one(call, tool_call_funcs=functions) for call in calls))
+    for result, call in zip(results, calls, strict=True):
+        assert result.succeeded
+        assert result.value == ExecutionRequest(tool_name=call.name, arguments=call.arguments, execution_function=shell)
+    assert results[0].value is not results[1].value
 
 
 @pytest.mark.asyncio

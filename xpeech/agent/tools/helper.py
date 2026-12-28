@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from ...config.settings import settings
 from ...exceptions import PathProtectionError
+from ...provider.schema import ToolCallRequest
 from ...utils.helper import dynamic_import, resolve_path_without_symlinks
 from ...utils.security import sandbox
 from ..skills.skill import BUILTIN_SKILLS_DIR
@@ -126,6 +127,7 @@ class ToolModelInfo:
     has_channel: bool
     has_session_id: bool
     has_tool_executor: bool
+    has_tool_call: bool
 
 
 INJECTED_TOOL_PARAMETERS = frozenset({
@@ -143,10 +145,11 @@ def get_tool_model_cls(func: Callable) -> ToolModelInfo:
     has_channel = "channel" in sig.parameters
     has_session_id = "session_id" in sig.parameters
     has_tool_executor = "tool_executor" in sig.parameters
+    has_tool_call = hints.get("tool_call") is ToolCallRequest
     params = [
         param
         for param in sig.parameters.values()
-        if param.name not in INJECTED_TOOL_PARAMETERS
+        if param.name not in INJECTED_TOOL_PARAMETERS and not (has_tool_call and param.name == "tool_call")
     ]
     if len(params) == 1:
         param = params[0]
@@ -169,6 +172,7 @@ def get_tool_model_cls(func: Callable) -> ToolModelInfo:
             has_channel,
             has_session_id,
             has_tool_executor,
+            has_tool_call,
         )
     elif len(params) == 0:
         return ToolModelInfo(
@@ -180,11 +184,12 @@ def get_tool_model_cls(func: Callable) -> ToolModelInfo:
             has_channel,
             has_session_id,
             has_tool_executor,
+            has_tool_call,
         )
     raise ValueError(
         f"Function '{func.__name__}' must accept either 0 parameters "
         f"or exactly 1 parameter annotated with a BaseModel subclass, "
-        f"optionally with session_metadata, user_id, sender_name, channel, session_id, and tool_executor"
+        f"optionally with session_metadata, user_id, sender_name, channel, session_id, tool_executor, and tool_call"
     )
 
 
@@ -193,7 +198,8 @@ def as_tool(func: Callable[Type[BaseModel] | None, str | dict], name_suffix: str
     将函数转换为 OpenAI Tool Schema。
 
     支持无参数函数或一个 BaseModel 参数，两者均可额外声明
-    session_metadata、user_id、sender_name、channel、session_id 和 tool_executor。这些参数由运行时注入，
+    session_metadata、user_id、sender_name、channel、session_id、tool_executor 和 tool_call: ToolCallRequest。
+    这些参数由运行时注入，
     不包含在工具 schema 中。
     """
     # 名称：函数名 + 后缀

@@ -187,13 +187,16 @@ async def test_noninteractive_turn_returns_interaction_errors_and_still_sends_fi
     async def ask():
         return QuestionRequest(question='{"fields":[]}')
 
+    execute = AsyncMock()
+
     async def confirm():
-        return ExecutionRequest()
+        return ExecutionRequest(
+            tool_name="confirm", arguments={EXECUTION_DESCRIPTION: "确认执行"}, execution_function=execute,
+        )
 
     async def send():
         return SendFileRequest(source="report.pdf")
 
-    confirm.execution_function = AsyncMock()
     functions = {"ask": ask, "confirm": confirm, "send": send}
     agent.chat.side_effect = [
         response(*(
@@ -215,7 +218,7 @@ async def test_noninteractive_turn_returns_interaction_errors_and_still_sends_fi
     assert "非交互模式下无法获取用户确认" in results["confirm"]
     assert any(event["event"] == "send_file" and event["context"] == "report.pdf" for event in events)
     assert any(event["event"] == "assistant" and event["context"] == "done" for event in events)
-    confirm.execution_function.assert_not_awaited()
+    execute.assert_not_awaited()
     assert (message.user_id, message.session_id) not in AgentLoop.SESSION_QUESTION_EVENT
 
 
@@ -231,9 +234,12 @@ async def test_closing_or_cancelling_question_clears_waiter_immediately(turn, co
         return "done"
 
     async def ask():
-        return ExecutionRequest() if confirmation else QuestionRequest(question='{"fields":[]}')
+        if confirmation:
+            return ExecutionRequest(
+                tool_name="ask", arguments={EXECUTION_DESCRIPTION: "确认执行"}, execution_function=execute,
+            )
+        return QuestionRequest(question='{"fields":[]}')
 
-    ask.execution_function = execute
     agent.tool_executor = ToolExecutor(
         workspace=agent.workspace, max_result_chars=1000,
     )
