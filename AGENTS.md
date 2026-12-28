@@ -882,7 +882,9 @@ url = "https://mcp.example.com/mcp"
 
 每次发起新授权时优先向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
 
-重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「MCP 授权成功」后重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。凭据到期前由令牌服务串行刷新。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
+授权服务在 `scopes_supported` 中声明 `offline_access`，且 `grant_types_supported` 包含 `refresh_token` 或省略该字段时，Xpeech 自动将 `offline_access` 加入本次授权范围。动态注册、授权码和设备码流程共用这个范围。授权码链接同时携带 `prompt=consent`，请用户确认离线访问权限。服务商签发刷新令牌后，令牌服务会在访问令牌到期前自动续期。
+
+重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「MCP 授权成功」后重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
 授权码流程使用 `[tool.mcp]` 中的 `token_manager_url` 生成回调地址。例如，配置 `https://tokens.example.org` 后，服务 `auto_crm` 的回调地址为 `https://tokens.example.org/mcp/oauth2/callback/auto-crm`。预注册客户端需在服务商处登记完整回调地址。直接使用宿主机端口时，对外地址中的端口应与 `.env` 的 `MCP_TOKEN_MANAGER_PORT` 一致。通过反向代理访问时，填写代理的对外地址。令牌接口仍使用内部 JWT 鉴权。
 

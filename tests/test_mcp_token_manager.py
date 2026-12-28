@@ -122,7 +122,7 @@ async def discovered_provider(monkeypatch, request, sse_auth_on_post):
     events = []
     issuer = "https://auth.example.org/tenant"
     token_url = "https://token.example.org/exchange"
-    pkce = getattr(request, "param", {"code_challenge_methods_supported": ["S256"]})
+    metadata = getattr(request, "param", {"code_challenge_methods_supported": ["S256"]})
     messages = asyncio.Queue()
 
     class EventStream(httpx.AsyncByteStream):
@@ -170,16 +170,17 @@ async def discovered_provider(monkeypatch, request, sse_auth_on_post):
             return httpx.Response(200, json={
                 "issuer": "https://device.example.org", "device_authorization_endpoint": "https://device.example.org/authorize",
                 "token_endpoint": "https://device.example.org/token", "grant_types_supported": [discovery.DEVICE_GRANT, "refresh_token"],
-                "token_endpoint_auth_methods_supported": ["none"],
+                "token_endpoint_auth_methods_supported": ["none"], "scopes_supported": ["read", "offline_access"],
             })
         if host == "auth.example.org" and path == "/tenant/.well-known/openid-configuration":
             return httpx.Response(200, json={
                 "issuer": issuer, "authorization_endpoint": "https://auth.example.org/authorize",
                 "token_endpoint": token_url, "registration_endpoint": "https://auth.example.org/register",
-                "authorization_response_iss_parameter_supported": True, **pkce,
+                "authorization_response_iss_parameter_supported": True,
                 "device_authorization_endpoint": "https://auth.example.org/device",
                 "grant_types_supported": ["authorization_code", discovery.DEVICE_GRANT, "refresh_token"],
                 "token_endpoint_auth_methods_supported": ["none", "client_secret_basic"],
+                **metadata,
             })
         if host == "auth.example.org" and path == "/register":
             if "fallback-scope" in payload["scope"]:
@@ -326,6 +327,50 @@ async def test_discovery_falls_back_to_configured_client_and_well_known_metadata
     response = await client.post("/v1/token/resolve", headers=auth(), json={"mcp_name": "fixed", "start_authorization": True})
     query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
     assert query["scope"] == ["fallback-scope extra"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovered_provider", [
+    {"scopes_supported": ["read", "offline_access"], "authorization_endpoint": "https://auth.example.org/authorize?prompt=none"},
+], indirect=True)
+@pytest.mark.parametrize("configured_scopes", [[], ["read"], ["read", "offline_access"]])
+async def test_advertised_offline_access_is_requested_once(service, discovered_provider, configured_scopes):
+    client, service_manager, _ = service
+    _, events, issuer = discovered_provider
+    service_manager.servers["auto_only"].oauth2.scopes = configured_scopes
+    response = await client.post("/v1/token/resolve", headers=auth(), json={
+        "mcp_name": "auto_only", "start_authorization": True,
+    })
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    expected = "read offline_access" if configured_scopes else "read challenge offline_access"
+    assert query["scope"] == [expected]
+    assert query["prompt"] == ["consent"]
+    registration = next(event[4] for event in events if event[2] == "/register")
+    assert registration["scope"] == expected
+    assert registration["grant_types"] == ["authorization_code", "refresh_token"]
+    callback = await client.get(urlsplit(query["redirect_uri"][0]).path, params={
+        "state": query["state"][0], "code": "browser", "iss": issuer,
+    })
+    assert callback.status_code == 200
+    exchange = next(event[4] for event in events if event[0] == "form")
+    assert exchange["scope"] == [expected]
+    token, _ = service_manager.store.load_token(("auto_only", "alice"))
+    assert token.refresh_token == "refresh-browser"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("discovered_provider", [
+    {"scopes_supported": ["read", "offline_access"], "grant_types_supported": ["authorization_code"]},
+    {"scopes_supported": ["read"], "grant_types_supported": ["authorization_code", "refresh_token"]},
+], indirect=True)
+async def test_no_offline_access_without_refresh_and_scope_support(service, discovered_provider):
+    client, _, _ = service
+    response = await client.post("/v1/token/resolve", headers=auth(), json={
+        "mcp_name": "auto_only", "start_authorization": True,
+    })
+    query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
+    assert query["scope"] == ["read challenge"]
+    assert "prompt" not in query
 
 
 @pytest.mark.asyncio
@@ -630,13 +675,14 @@ async def test_device_poll_and_rotation(service, discovered_provider, monkeypatc
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.status_code == 428
     assert response.json() == {"detail": {"type": "authorization_required"}}
-    assert calls == [{"client_id": ["client"], "scope": ["read"], "resource": ["https://mcp.example.org/device"]}]
+    assert calls == [{"client_id": ["client"], "scope": ["read offline_access"], "resource": ["https://mcp.example.org/device"]}]
     clock.now += 5
     await service_manager.process_due(key)
     assert service_manager.device_grants[key].next_poll_at == clock.now + 10
     clock.now += 10
     await service_manager.process_due(key)
     assert calls[2]["device_code"] == ["private"]
+    assert calls[2]["scope"] == ["read offline_access"]
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.json()["access_token"] == "first"
     assert not any(event[3] == "Bearer first" for event in events)

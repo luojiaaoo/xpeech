@@ -7,7 +7,7 @@ from pydantic import SecretStr
 
 from . import common
 from .common import TokenResponse, parse_token_response
-from .discovery import ClientRegistration
+from .discovery import OFFLINE_ACCESS, ClientRegistration
 
 _MANAGED_PARAMS = {
     "client_id", "client_secret", "response_type", "response_mode", "redirect_uri", "scope", "state",
@@ -25,6 +25,9 @@ def authorization_url(
         (key, value) for key, value in parse_qsl(endpoint.query, keep_blank_values=True)
         if key not in _MANAGED_PARAMS
     ]
+    if OFFLINE_ACCESS in scopes:
+        params = [(key, value) for key, value in params if key != "prompt"]
+        params.append(("prompt", "consent"))
     client = OAuth2Client(
         session=None, client_id=client_id, redirect_uri=redirect_uri, scope=scopes,
         code_challenge_method="S256" if code_verifier else None,
@@ -41,6 +44,6 @@ async def request_token(
     async with common.oauth_client(registration, configured_secret, redirect_uri=registration.redirect_uri) as client:
         response = await client.fetch_token(
             registration.token_url, grant_type="authorization_code", code=code,
-            code_verifier=code_verifier, resource=registration.resource,
+            code_verifier=code_verifier, resource=registration.resource, scope=registration.token_request_scope,
         )
     return parse_token_response(200, response, default_ttl=3600)

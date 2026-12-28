@@ -59,5 +59,6 @@ async def poll(registration: ClientRegistration, configured_secret: SecretStr | 
     async with oauth_client(registration, configured_secret) as client:
         response = await client.fetch_token(
             registration.token_url, grant_type=DEVICE_GRANT, device_code=device_code, resource=registration.resource,
+            scope=registration.token_request_scope,
         )
     return parse_token_response(200, response, default_ttl=3600)

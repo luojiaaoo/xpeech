@@ -227,7 +227,7 @@ tool_timeout = 120
 # [tool.mcp_servers.crm.oauth2]
 # client_id = "your-client-id" # 动态注册无法获得 client_id 时的预注册值
 # client_secret = "your-client-secret" # 仅用于预注册的机密客户端
-# scopes = ["crm:read"] # 显式指定授权范围，省略时使用服务发现的 scope
+# scopes = ["crm:read"] # 省略时使用服务发现的 scope，授权服务支持时自动追加 offline_access
 
 [feishu]
 app_id = "cli_aa8fcbaccae41cba"

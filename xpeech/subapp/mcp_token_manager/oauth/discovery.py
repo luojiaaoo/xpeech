@@ -21,6 +21,7 @@ from . import common
 from .common import OAuthError
 
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
+OFFLINE_ACCESS = "offline_access"
 
 
 class ServerMetadata(OAuthMetadata):
@@ -28,6 +29,11 @@ class ServerMetadata(OAuthMetadata):
 
     authorization_endpoint: AnyHttpUrl | None = None
     device_authorization_endpoint: AnyHttpUrl | None = None
+
+    @property
+    def supports_refresh(self) -> bool:
+        """保留未公布授权类型时的动态注册行为。"""
+        return self.grant_types_supported is None or "refresh_token" in self.grant_types_supported
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,11 @@ class ClientRegistration(common.TokenClient):
     device_url: str | None
     scopes: list[str]
     require_issuer: bool
+
+    @property
+    def token_request_scope(self) -> str | None:
+        """申请离线访问时，兑换令牌沿用本次授权的完整权限范围。"""
+        return " ".join(self.scopes) if OFFLINE_ACCESS in self.scopes else None
 
 
 async def _resource_metadata(
@@ -135,6 +146,8 @@ async def _discover_provider(
             return None
     except (ValueError, OSError, TimeoutError):
         return None
+    if metadata.supports_refresh and OFFLINE_ACCESS in (metadata.scopes_supported or []) and OFFLINE_ACCESS not in scopes:
+        scopes = [*scopes, OFFLINE_ACCESS]
     return Provider(
         resource, issuer, metadata, scopes, raw.get("authorization_response_iss_parameter_supported") is True, device_url,
     )
@@ -181,7 +194,7 @@ async def _register_client(provider: Provider, redirect_uri: str | None) -> dict
     methods = metadata.token_endpoint_auth_methods_supported
     method = _auth_method(methods, confidential=methods is not None and "none" not in methods)
     grants = [DEVICE_GRANT] if provider.device_url else ["authorization_code"]
-    if metadata.grant_types_supported is None or "refresh_token" in metadata.grant_types_supported:
+    if metadata.supports_refresh:
         grants.append("refresh_token")
     client_metadata = OAuthClientMetadata(
         client_name="Xpeech", redirect_uris=[redirect_uri] if redirect_uri else None, token_endpoint_auth_method=method,
