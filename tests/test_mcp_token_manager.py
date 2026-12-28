@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
 from pydantic import SecretStr, ValidationError
+from sqlalchemy import inspect
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
 
@@ -249,7 +250,7 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert (await client.post("/v1/token/resolve", headers=auth(), json=start)).status_code == 428
         assert sum(
             event[2] == "/register" and event[4]["scope"] == token.scope for event in events
-        ) == 1
+        ) == 2
     finally:
         await asyncio.gather(public.aclose(), protected.aclose(), bob.aclose())
 
@@ -359,63 +360,104 @@ async def test_oauth_outbound_transport_blocks_any_private_dns_result(monkeypatc
 def test_postgres_restart_removes_only_unconfigured_servers(postgres_database):
     store = dao.TokenStore(get_database_engine())
     store.initialize({"crm", "orders"})
-    pending = oauth.Pending(
-        device_code="private", link={"authorization_url": "https://auth.example.org/device", "user_code": "ABCD"},
-        expires_at=1200, interval=5,
+    assert inspect(store.engine).get_table_names() == ["mcp_oauth_tokens"]
+    token = oauth.Token(
+        resource="https://mcp.example.org/mcp", configured_client_id="app",
+        access_token="access", refresh_token=None, expires_at=1300, refresh_expires_at=None, scope="read",
     )
-    store.save_device_grant(("crm", "alice"), pending, 1005)
-    store.save_device_grant(("orders", "alice"), pending, 1005)
+    store.save_token(("crm", "alice"), token, 1300)
+    store.save_token(("orders", "alice"), token, 1300)
     restarted = dao.TokenStore(get_database_engine())
     restarted.initialize({"orders"})
-    assert restarted.load_device_grant(("crm", "alice")) is None
-    assert restarted.load_device_grant(("orders", "alice")) == (pending, 1005)
-    assert restarted.due(1005) == ([("orders", "alice")], None)
+    assert restarted.load_token(("crm", "alice")) is None
+    assert restarted.load_token(("orders", "alice")) == (token, 1300)
+    assert restarted.due(1300) == ([("orders", "alice")], None)
     restarted.initialize(set())
-    assert restarted.due(1005) == ([], None)
+    assert restarted.due(1300) == ([], None)
 
 
-def test_postgres_restores_oauth_state_and_clears_removed_services(postgres_database):
-    engine = get_database_engine()
-    store = dao.TokenStore(engine)
-    store.initialize({"device", "crm"})
+@pytest.mark.asyncio
+async def test_restart_restores_only_issued_tokens_and_refresh_credentials(service):
+    _, service_manager, _ = service
+    store = service_manager.store
     key = ("crm", "alice")
-    registration = discovery.ClientRegistration(
-        client_id="app", resource="https://mcp.example.org/mcp", issuer="https://auth.example.org",
-        token_url="https://auth.example.org/token", redirect_uri="http://127.0.0.1:7884/mcp/oauth2/callback/crm",
-        scopes=["read"], registration_url="https://auth.example.org/register", require_issuer=True,
-        token_auth_method="client_secret_basic", client_secret=SecretStr("private-secret"),
+    client = common.TokenClient(
+        client_id="app", resource="https://mcp.example.org/mcp", token_url="https://auth.example.org/token",
+        dynamic=True, token_auth_method="client_secret_basic", client_secret=SecretStr("private-secret"),
     )
-    attempt = dao.AuthorizationAttempt(
-        authorization_url="https://auth.example.org/authorize?state=private-state",
-        code_verifier="private-verifier", expires_at=1200,
+    token = oauth.Token(
+        resource=client.resource, configured_client_id=None, refresh_client=client,
+        access_token="access", refresh_token="refresh", expires_at=1300, refresh_expires_at=2000, scope="read",
     )
-    store.save_authorization(key, registration, "private-state", attempt)
-    with Session(engine) as session:
-        client = session.get_one(dao.OAuthClient, key)
-        stored = session.get_one(dao.CodeAttempt, key)
-        assert client.client_secret_ciphertext != "private-secret"
-        assert stored.state_hash != "private-state"
-        assert stored.code_verifier_ciphertext != attempt.code_verifier
-        assert stored.authorization_url_ciphertext != attempt.authorization_url
+    store.save_token(key, token, 1200)
+    with Session(store.engine) as session:
+        row = session.get_one(dao.StoredToken, key)
+        assert "private-secret" not in row.refresh_client_ciphertext
+        assert "private-secret" not in repr(row)
+    restarted = dao.TokenStore(store.engine)
+    assert restarted.load_token(key) == (token, 1200)
+    assert restarted.due(1100) == ([], 1200)
 
-    restarted = dao.TokenStore(engine)
-    restarted.initialize({"device", "crm"})
-    assert restarted.load_registration(key) == registration
-    assert restarted.authorization_user("crm", "private-state") == "alice"
-    assert restarted.load_authorization(key, "private-state") == attempt
-    assert not restarted.consume_authorization(key, "wrong-state")
-    assert restarted.consume_authorization(key, "private-state")
-    assert not restarted.consume_authorization(key, "private-state")
-    token = oauth.Token(access_token="access", refresh_token=None, expires_at=1300, refresh_expires_at=None, scope="read", grant_type="authorization_code")
-    restarted.save_token(key, token, 1300)
-    restarted.save_token(("device", "alice"), token.model_copy(update={"grant_type": "device_code"}), 1300)
-    restarted.save_authorization(("crm", "bob"), registration, "bob-state", attempt)
-    assert restarted.due(1200) == ([], 1300)
-    restarted.initialize(set())
-    assert restarted.load_registration(key) is None
-    assert restarted.load_authorization(("crm", "bob")) is None
-    assert restarted.load_token(key) is None
-    assert restarted.load_token(("device", "alice")) is None
+
+@pytest.mark.asyncio
+async def test_pending_login_is_memory_only(service, discovered_provider, monkeypatch):
+    _, service_manager, clock = service
+    pending = oauth.Pending(
+        device_code="private", link={"authorization_url": "https://auth.example.org/device"},
+        expires_at=clock.now + 300, interval=5,
+    )
+    monkeypatch.setattr(oauth.device_code, "start", AsyncMock(return_value=pending))
+    attempt = await service_manager.resolve(("auto_crm", "alice"), start_authorization=True)
+    await service_manager.resolve(("crm", "alice"), start_authorization=True)
+    await service_manager.resolve(("fixed", "alice"), start_authorization=True)
+    assert "fixed" in service_manager.confidential_endpoints
+    store = service_manager.store
+    assert inspect(store.engine).get_table_names() == ["mcp_oauth_tokens"]
+    assert store.due(clock.now + 3600) == ([], None)
+    restarted = manager.TokenManager(dao.TokenStore(store.engine), service_manager.servers)
+    assert not await restarted.complete_authorization("auto-crm", attempt.state, "code")
+    assert not restarted.device_grants
+    assert not restarted.attempts
+    assert not restarted.confidential_endpoints
+
+
+@pytest.mark.asyncio
+async def test_failed_link_renewal_preserves_original_callback(service, discovered_provider, monkeypatch):
+    _, service_manager, clock = service
+    key = ("auto_crm", "alice")
+    attempt = await service_manager.resolve(key, start_authorization=True)
+    clock.now = attempt.expires_at - 60
+    monkeypatch.setattr(discovery, "register", AsyncMock(side_effect=oauth.OAuthError("temporary_failure")))
+    with pytest.raises(oauth.OAuthError, match="temporary_failure"):
+        await service_manager.resolve(key, start_authorization=True)
+
+    assert await service_manager.complete_authorization(
+        "auto-crm", attempt.state, "alice", issuer=attempt.registration.issuer,
+    )
+    assert attempt.state not in service_manager.states
+
+
+@pytest.mark.asyncio
+async def test_failed_device_renewal_preserves_polling(service, discovered_provider, monkeypatch):
+    _, service_manager, clock = service
+    key = ("crm", "alice")
+    pending = oauth.Pending(
+        device_code="original", link={"authorization_url": "https://auth.example.org/device"},
+        expires_at=clock.now + 60, interval=5,
+    )
+    start = AsyncMock(side_effect=[pending, oauth.OAuthError("temporary_failure")])
+    poll = AsyncMock(side_effect=oauth.OAuthError("authorization_pending"))
+    monkeypatch.setattr(oauth.device_code, "start", start)
+    monkeypatch.setattr(oauth.device_code, "poll", poll)
+    await service_manager.resolve(key, start_authorization=True)
+    grant = service_manager.device_grants[key]
+    with pytest.raises(oauth.OAuthError, match="temporary_failure"):
+        await service_manager.resolve(key, start_authorization=True)
+
+    clock.now += pending.interval
+    await service_manager.process_due(key)
+    poll.assert_awaited_once_with(grant.registration, None, pending.device_code)
+    assert service_manager.device_grants[key].next_poll_at == clock.now + pending.interval
 
 
 @pytest.mark.asyncio
@@ -479,6 +521,8 @@ async def test_resolve_isolates_users_and_services(service, discovered_provider)
         for row in rows:
             assert row.access_token_ciphertext != f"access-{row.mcp_name}-{row.user_id}"
             assert row.refresh_token_ciphertext != f"refresh-{row.mcp_name}-{row.user_id}"
+            credentials = json.loads(store._unseal(row.refresh_client_ciphertext))
+            assert set(credentials) == {"token_url", "client_id", "dynamic", "token_auth_method"}
             token, _ = store.load_token((row.mcp_name, row.user_id))
             assert token.access_token == f"access-{row.mcp_name}-{row.user_id}"
             assert token.refresh_token == f"refresh-{row.mcp_name}-{row.user_id}"
@@ -523,7 +567,7 @@ async def test_device_poll_and_rotation(service, discovered_provider, monkeypatc
     assert response.status_code == 428
     assert response.json() == {"detail": {"type": "authorization_required"}}
     assert not calls
-    assert service_manager.store.load_device_grant(key) is None
+    assert key not in service_manager.device_grants
     start = {"mcp_name": key[0], "start_authorization": True}
     requests = [client.post("/v1/token/resolve", headers=auth(), json=start) for _ in range(2)]
     for response in await asyncio.gather(*requests):
@@ -537,12 +581,13 @@ async def test_device_poll_and_rotation(service, discovered_provider, monkeypatc
     assert calls == [{"client_id": ["client"], "scope": ["read"], "resource": ["https://mcp.example.org/device"]}]
     clock.now += 5
     await service_manager.process_due(key)
-    assert service_manager.store.load_device_grant(key)[1] == clock.now + 10
+    assert service_manager.device_grants[key].next_poll_at == clock.now + 10
     clock.now += 10
     await service_manager.process_due(key)
     assert calls[2]["device_code"] == ["private"]
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.json()["access_token"] == "first"
+    service_manager = manager.TokenManager(dao.TokenStore(service_manager.store.engine), service_manager.servers)
     clock.now += 60
     await asyncio.gather(service_manager.process_due(key), service_manager.resolve(key, start_authorization=False))
     assert calls[3]["refresh_token"] == ["old"]
@@ -583,5 +628,7 @@ async def test_renew_pending_link_when_only_one_minute_remains(service, discover
     for response in await asyncio.gather(*requests):
         assert response.status_code == 428
         assert response.json()["detail"]["authorization_url"] == new.link["authorization_url"]
-    start.assert_awaited_once_with(service_manager.store.load_registration(key), None)
-    assert service_manager.store.load_device_grant(key) == (new, clock.now + new.interval)
+    grant = service_manager.device_grants[key]
+    start.assert_awaited_once_with(grant.registration, None)
+    assert grant.pending == new
+    assert grant.next_poll_at == clock.now + new.interval

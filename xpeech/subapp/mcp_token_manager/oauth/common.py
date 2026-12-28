@@ -7,7 +7,6 @@ import json
 import time
 from collections.abc import AsyncIterator
 from contextlib import aclosing, asynccontextmanager
-from typing import TYPE_CHECKING
 
 import httpx
 import httpx2
@@ -18,9 +17,6 @@ from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 
 from ....utils.security.network import check_oauth_target
-
-if TYPE_CHECKING:
-    from .discovery import ClientRegistration
 
 MAX_JSON_BYTES = 128 * 1024
 
@@ -60,6 +56,18 @@ class TokenResponse(BaseModel):
         return value
 
 
+class TokenClient(BaseModel):
+    """兑换和刷新令牌所需的客户端凭据。预注册密钥从配置读取。"""
+
+    resource: str
+    token_url: str
+    client_id: str
+    dynamic: bool
+    token_auth_method: str
+    client_secret: SecretStr | None = None
+    client_secret_expires_at: int | None = None
+
+
 class Token(BaseModel):
     """管理器使用的令牌和绝对过期时间，时间单位为 Unix 秒。"""
 
@@ -68,7 +76,9 @@ class Token(BaseModel):
     refresh_token: str | None = Field(repr=False)
     refresh_expires_at: int | None
     scope: str
-    grant_type: str
+    resource: str
+    configured_client_id: str | None
+    refresh_client: TokenClient | None = Field(default=None, repr=False)
 
 
 def parse_token_response(status: int, body: dict | None, *, default_ttl: int | None = None) -> TokenResponse:
@@ -149,9 +159,12 @@ class _GuardedTokenTransport(httpx2.AsyncBaseTransport):
 
 
 @asynccontextmanager
-async def oauth_client(registration: ClientRegistration, configured_secret: SecretStr | None) -> AsyncIterator[AsyncOAuth2Client]:
+async def oauth_client(
+    registration: TokenClient, configured_secret: SecretStr | None,
+    *, redirect_uri: str | None = None,
+) -> AsyncIterator[AsyncOAuth2Client]:
     """动态注册使用服务商签发的密钥，预注册使用配置密钥。统一转换 Authlib 异常。"""
-    secret = registration.client_secret if registration.registration_url else configured_secret
+    secret = registration.client_secret if registration.dynamic else configured_secret
     if registration.token_auth_method != "none" and (
         not secret or registration.client_secret_expires_at and registration.client_secret_expires_at <= time.time()
     ):
@@ -159,7 +172,7 @@ async def oauth_client(registration: ClientRegistration, configured_secret: Secr
     try:
         async with AsyncOAuth2Client(
             client_id=registration.client_id, client_secret=secret.get_secret_value() if secret else None,
-            token_endpoint_auth_method=registration.token_auth_method, redirect_uri=registration.redirect_uri,
+            token_endpoint_auth_method=registration.token_auth_method, redirect_uri=redirect_uri,
             transport=_GuardedTokenTransport(registration.resource), trust_env=False,
         ) as client:
             yield client
@@ -169,7 +182,7 @@ async def oauth_client(registration: ClientRegistration, configured_secret: Secr
         raise OAuthError("invalid_response") from None
 
 
-async def refresh_token(registration: ClientRegistration, configured_secret: SecretStr | None, token: str) -> TokenResponse:
+async def refresh_token(registration: TokenClient, configured_secret: SecretStr | None, token: str) -> TokenResponse:
     """为同一 MCP 资源刷新令牌，交由管理器持久化轮换结果。"""
     async with oauth_client(registration, configured_secret) as client:
         response = await client.refresh_token(registration.token_url, refresh_token=token, resource=registration.resource)

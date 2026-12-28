@@ -21,7 +21,7 @@ class DeviceResponse(BaseModel):
 
 
 class Pending(BaseModel):
-    """可恢复的设备授权状态，包含用户可见的链接和后台轮询参数。"""
+    """等待确认的设备授权状态，包含用户可见的链接和后台轮询参数。"""
 
     device_code: str = Field(repr=False)
     link: dict[str, str] = Field(repr=False)

@@ -38,7 +38,7 @@ async def request_token(
     registration: ClientRegistration, configured_secret: SecretStr | None, *, code: str, code_verifier: str | None,
 ) -> TokenResponse:
     """凭授权码换取令牌。仅在发起授权时使用了 PKCE 的情况下提交验证值。"""
-    async with common.oauth_client(registration, configured_secret) as client:
+    async with common.oauth_client(registration, configured_secret, redirect_uri=registration.redirect_uri) as client:
         response = await client.fetch_token(
             registration.token_url, grant_type="authorization_code", code=code,
             code_verifier=code_verifier, resource=registration.resource,

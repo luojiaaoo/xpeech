@@ -15,8 +15,8 @@ from starlette.datastructures import QueryParams
 from ...config.settings import settings
 from ...utils.database import get_database_engine
 from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
-from .dao import AuthorizationAttempt, Key, TokenStore
-from .manager import MCP_OAUTH2_CALLBACK_PREFIX, Anonymous, TokenManager
+from .dao import Key, TokenStore
+from .manager import MCP_OAUTH2_CALLBACK_PREFIX, Anonymous, AuthorizationAttempt, TokenManager
 from .oauth import OAuthError, Pending
 
 

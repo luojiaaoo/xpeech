@@ -1,6 +1,5 @@
 """MCP protected resource discovery and OAuth client registration."""
 
-import time
 from contextlib import suppress
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -17,7 +16,7 @@ from mcp.client.auth.utils import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, ProtectedResourceMetadata
 from mcp.types import LATEST_PROTOCOL_VERSION
-from pydantic import AnyHttpUrl, BaseModel, Field, SecretStr, ValidationError
+from pydantic import AnyHttpUrl, ValidationError
 
 from ....config.settings import MCPOAuth2Config
 from ....utils.security.network import check_oauth_target, https_url
@@ -46,22 +45,14 @@ class Provider:
     device_url: str | None
 
 
-class ClientRegistration(BaseModel):
-    """可跨重启复用的客户端身份和资源绑定。额外权限来自服务端的权限不足提示。"""
+class ClientRegistration(common.TokenClient):
+    """本次授权发现的端点和用户确认授权所需的参数。"""
 
-    client_id: str
-    resource: str
     issuer: str
-    token_url: str
     redirect_uri: str | None
-    device_url: str | None = None
+    device_url: str | None
     scopes: list[str]
-    registration_url: str | None
     require_issuer: bool
-    token_auth_method: str
-    client_secret: SecretStr | None = None
-    client_secret_expires_at: int | None = None
-    additional_scopes: list[str] = Field(default_factory=list)
 
 
 async def _initialize(client: httpx.AsyncClient, url: str) -> httpx.Response:
@@ -156,41 +147,29 @@ async def _discover_provider(
 
 
 async def register(
-    provider: Provider, config: MCPOAuth2Config, redirect_uri: str | None, previous: ClientRegistration | None,
+    provider: Provider, config: MCPOAuth2Config, redirect_uri: str | None,
 ) -> ClientRegistration:
-    """优先复用匹配的动态注册，其次申请新客户端，无法动态注册时使用配置中的客户端。"""
+    """每次新授权都申请动态注册，无法动态注册时使用配置中的客户端。"""
     metadata = provider.metadata
-    registration_url = str(metadata.registration_endpoint) if metadata.registration_endpoint else None
     methods = metadata.token_endpoint_auth_methods_supported
     common = {
         "resource": provider.resource, "issuer": provider.issuer, "token_url": str(metadata.token_endpoint),
         "redirect_uri": redirect_uri, "device_url": provider.device_url, "scopes": provider.scopes,
         "require_issuer": provider.require_issuer,
     }
-    if registration_url:
+    if metadata.registration_endpoint:
         try:
-            if previous and previous.registration_url == registration_url and previous.issuer == provider.issuer and (
-                previous.resource == provider.resource and previous.redirect_uri == redirect_uri
-                and previous.token_url == common["token_url"] and set(provider.scopes).issubset(previous.scopes)
-                and (methods is None or previous.token_auth_method in methods)
-                and (not previous.client_secret_expires_at or previous.client_secret_expires_at > time.time())
-            ):
-                return previous.model_copy(update=common)
             credentials = await _register_client(provider, redirect_uri)
         except OAuthError:
             if not config.client_id:
                 raise
         else:
-            return ClientRegistration(**common, registration_url=registration_url, **credentials)
+            return ClientRegistration(**common, dynamic=True, **credentials)
 
     if not config.client_id:
         raise OAuthError("client_registration_required")
     method = _auth_method(methods, confidential=config.client_secret is not None)
-    if config.client_secret and previous and not previous.registration_url and (
-        previous.issuer != provider.issuer or previous.token_url != common["token_url"]
-    ):
-        raise OAuthError("client_issuer_changed")
-    return ClientRegistration(**common, registration_url=None, client_id=config.client_id, token_auth_method=method)
+    return ClientRegistration(**common, dynamic=False, client_id=config.client_id, token_auth_method=method)
 
 
 def _auth_method(methods: list[str] | None, *, confidential: bool) -> str:

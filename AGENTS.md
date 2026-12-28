@@ -874,7 +874,7 @@ url = "https://mcp.example.com/mcp"
 # scopes = ["crm:read"]
 ```
 
-支持动态注册的服务可省略 `.oauth2`。如需调整凭据或 scope，在 `.oauth2` 子表配置。声明 `.oauth2` 的服务必须是远程 HTTP MCP，并禁止使用 stdio、`command_authorization_token_template` 和 `headers`。令牌服务收到 HTTP 401 后，根据挑战响应和 well-known 元数据发现 OAuth 服务。它优先复用动态注册或向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。OAuth scope 优先取服务的挑战值，缺省时使用受保护资源元数据，再与配置中的 `scopes` 合并去重。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+支持动态注册的服务可省略 `.oauth2`。如需调整凭据或 scope，在 `.oauth2` 子表配置。声明 `.oauth2` 的服务必须是远程 HTTP MCP，并禁止使用 stdio、`command_authorization_token_template` 和 `headers`。令牌服务收到 HTTP 401 后，根据挑战响应和 well-known 元数据发现 OAuth 服务。每次发起新授权时优先向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。OAuth scope 优先取服务的挑战值，缺省时使用受保护资源元数据，再与配置中的 `scopes` 合并去重。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
 
 重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。取得令牌后，令牌服务使用 Bearer 令牌执行初始化和 `tools/list`。看到「MCP 授权成功」后重新发送原消息，backend 就会以当前用户身份连接。凭据到期前由令牌服务串行刷新。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
@@ -886,22 +886,9 @@ url = "https://mcp.example.com/mcp"
 
 #### MCP OAuth 数据表
 
-令牌服务启动时在 PostgreSQL 中创建以下四张表。每张表的主键都是 `(mcp_name, user_id)`，时间字段使用 Unix 秒。
+令牌服务启动时在 PostgreSQL 中创建 `mcp_oauth_tokens` 表，主键为 `(mcp_name, user_id)`。授权成功并验证工具列表后，保存资源地址、已授予权限、加密令牌、有效期和下次维护时间。时间字段使用 Unix 秒。预注册客户端 ID 用于核对服务配置，密钥从配置读取。只有存在刷新令牌时，才会加密保存刷新所需的令牌端点、客户端身份、认证方式及动态密钥。刷新时原子更新令牌和刷新凭据。服务启动时清理已移除或关闭 OAuth2 的服务记录，令牌过期且无法刷新时删除对应记录。
 
-| 表 | 保存内容 | 生命周期 |
-| --- | --- | --- |
-| `mcp_oauth_tokens` | 授权方式、令牌密文、有效期、已授予权限和下次维护时间 | 刷新时一起更新两种令牌。过期且无法刷新时删除 |
-| `mcp_oauth_device_grants` | 设备码、用户码、链接密文、轮询间隔和下次轮询时间 | 授权成功时与写入令牌在同一事务中删除。拒绝或过期时停止轮询 |
-| `mcp_oauth_clients` | 资源、颁发者、令牌端点、回调地址或设备授权端点、客户端身份和权限 | 用户重新授权时可复用。只有动态注册的密钥会加密入库 |
-| `mcp_oauth_code_attempts` | 唯一的 state 摘要、可选的 PKCE 验证值和链接密文、过期时间 | 回调换取令牌前删除，超时后由后台清理 |
-
-已有 `mcp_oauth_code_attempts` 表的部署需要允许 PKCE 验证值为空。在 PostgreSQL 中执行以下语句即可保留原有记录。
-
-```sql
-ALTER TABLE mcp_oauth_code_attempts ALTER COLUMN code_verifier_ciphertext DROP NOT NULL;
-```
-
-服务启动时清理已移除服务的记录。已使用旧版 `mcp_oauth_clients` 表的部署需在升级前重建 MCP 授权表。旧版的 `mcp_token_sessions`、`mcp_authorization_attempts` 和 `mcp_oauth_client_registrations` 不会自动迁移。升级后需重新发送 `/mcp-auth`，确认新授权可用后可删除旧表。
+待确认的授权链接、一次性 `state`、PKCE 验证值、设备码、轮询计划和追加权限请求保存在令牌服务内存中。重新获取链接失败时，原链接和设备码轮询在有效期内继续可用。重启后已签发的令牌仍可使用，未完成的授权需要重新发送 `/mcp-auth`。预注册机密客户端的颁发者和令牌端点仅在本次运行中绑定，重启后发起新授权时重新发现。
 
 stdio Server 示例：
 
