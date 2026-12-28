@@ -3,7 +3,7 @@ from itertools import takewhile
 from typing import Any
 
 USER_MESSAGE_TYPE = "user_message_type"
-_INTERNAL_FIELDS = {"timestamp", USER_MESSAGE_TYPE, "context_scope"}
+_INTERNAL_FIELDS = {"timestamp", USER_MESSAGE_TYPE}
 
 
 class UserMessageType(StrEnum):
@@ -24,8 +24,7 @@ def build_user_message(content: str | list[dict[str, Any]], message_type: UserMe
 
 def get_turn_start_timestamp(message: dict[str, Any]) -> float | None:
     """返回新回合首条用户请求的时间戳，其他消息返回 None。"""
-    # 旧版历史只给用户原始请求写入时间戳。
-    if message.get("role") == "user" and message.get(USER_MESSAGE_TYPE, UserMessageType.REQUEST) == UserMessageType.REQUEST:
+    if message.get("role") == "user" and message.get(USER_MESSAGE_TYPE) == UserMessageType.REQUEST:
         return message.get("timestamp")
     return None
 
@@ -39,10 +38,7 @@ def is_dynamic_system_message(message: dict[str, Any]) -> bool:
     """识别每轮重建的动态提醒。"""
     return (
         message.get("role") == "user"
-        and (
-            message.get(USER_MESSAGE_TYPE) == UserMessageType.RUNTIME_CONTEXT_REMINDER
-            or message.get("context_scope") == "turn"
-        )
+        and message.get(USER_MESSAGE_TYPE) == UserMessageType.RUNTIME_CONTEXT_REMINDER
     )
 
 

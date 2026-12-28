@@ -20,6 +20,9 @@ def make_response(content: str) -> LLMResponse:
 
 
 class TestMessageUtils:
+    def test_untagged_message_is_not_a_turn_start(self):
+        assert get_turn_start_timestamp({"role": "user", "timestamp": 123.0, "content": "hello"}) is None
+
     def test_guidance_does_not_split_a_turn(self):
         messages = [
             {"role": "user", "user_message_type": "request", "timestamp": 0.0, "content": "first"},
@@ -33,7 +36,7 @@ class TestMessageUtils:
     def test_strip_internal_metadata_does_not_mutate_history(self):
         messages = [
             {"role": "system", "content": "system"},
-            {"role": "user", "timestamp": 123.0, "content": "hello"},
+            {"role": "user", "user_message_type": "request", "timestamp": 123.0, "content": "hello"},
             {"role": "user", "content": "generated"},
             build_system_reminder("turn note", message_type=UserMessageType.RUNTIME_CONTEXT_REMINDER),
             build_system_reminder("conversation note", message_type=UserMessageType.REPEATED_TOOL_CALL_REMINDER),
@@ -50,9 +53,9 @@ class TestMessageUtils:
 
     def test_keep_messages_for_days_returns_historical_and_recent_segments(self):
         messages = [
-            {"role": "user", "timestamp": 1.0, "content": "old"},
+            {"role": "user", "user_message_type": "request", "timestamp": 1.0, "content": "old"},
             {"role": "assistant", "content": "old reply"},
-            {"role": "user", "timestamp": 10 * 24 * 60 * 60, "content": "recent"},
+            {"role": "user", "user_message_type": "request", "timestamp": 10 * 24 * 60 * 60, "content": "recent"},
             {"role": "assistant", "content": "recent reply"},
         ]
 
@@ -105,9 +108,9 @@ class TestConversationCompressor:
         )
         messages = [
             {"role": "system", "content": "s"},
-            {"role": "user", "timestamp": 1.0, "content": "old1"},
+            {"role": "user", "user_message_type": "request", "timestamp": 1.0, "content": "old1"},
             {"role": "assistant", "content": "old2"},
-            {"role": "user", "timestamp": 2.0, "content": "new1"},
+            {"role": "user", "user_message_type": "request", "timestamp": 2.0, "content": "new1"},
             {"role": "assistant", "content": "new2"},
         ]
 
@@ -145,9 +148,9 @@ class TestConversationCompressor:
         now = 1_000_000.0
         messages = [
             {"role": "system", "content": "s"},
-            {"role": "user", "timestamp": now - 8 * 24 * 60 * 60, "content": "old"},
+            {"role": "user", "user_message_type": "request", "timestamp": now - 8 * 24 * 60 * 60, "content": "old"},
             {"role": "assistant", "content": "old"},
-            {"role": "user", "timestamp": now, "content": "new"},
+            {"role": "user", "user_message_type": "request", "timestamp": now, "content": "new"},
             {"role": "assistant", "content": "a"},
         ]
 
@@ -156,7 +159,7 @@ class TestConversationCompressor:
         assert compressed == [
             {"role": "system", "content": "s"},
             {"role": "assistant", "content": "x"},
-            {"role": "user", "timestamp": now, "content": "new"},
+            {"role": "user", "user_message_type": "request", "timestamp": now, "content": "new"},
             {"role": "assistant", "content": "a"},
         ]
         assert summarize_calls == 1
@@ -185,9 +188,9 @@ class TestConversationCompressor:
         )
         messages = [
             {"role": "system", "content": "s"},
-            {"role": "user", "timestamp": 1.0, "content": "old1"},
+            {"role": "user", "user_message_type": "request", "timestamp": 1.0, "content": "old1"},
             {"role": "assistant", "content": "old2"},
-            {"role": "user", "timestamp": 2.0, "content": "new1"},
+            {"role": "user", "user_message_type": "request", "timestamp": 2.0, "content": "new1"},
             {"role": "assistant", "content": "new2"},
         ]
 
@@ -196,7 +199,7 @@ class TestConversationCompressor:
         assert compressed == [
             {"role": "system", "content": "s"},
             {"role": "assistant", "content": "summary"},
-            {"role": "user", "timestamp": 2.0, "content": "new1"},
+            {"role": "user", "user_message_type": "request", "timestamp": 2.0, "content": "new1"},
             {"role": "assistant", "content": "new2"},
         ]
         assert summarize_calls == 1
@@ -219,10 +222,10 @@ class TestConversationCompressor:
         )
         messages = [
             {"role": "system", "content": "s"},
-            {"role": "user", "timestamp": 1.0, "content": "old"},
+            {"role": "user", "user_message_type": "request", "timestamp": 1.0, "content": "old"},
             {"role": "assistant", "content": "", "tool_calls": [{"id": "call-1"}]},
             {"role": "tool", "tool_call_id": "call-1", "content": "tool"},
-            {"role": "user", "timestamp": 2.0, "content": "new"},
+            {"role": "user", "user_message_type": "request", "timestamp": 2.0, "content": "new"},
             {"role": "assistant", "content": "ok"},
         ]
 
@@ -231,7 +234,7 @@ class TestConversationCompressor:
         assert compressed == [
             {"role": "system", "content": "s"},
             {"role": "assistant", "content": "summary"},
-            {"role": "user", "timestamp": 2.0, "content": "new"},
+            {"role": "user", "user_message_type": "request", "timestamp": 2.0, "content": "new"},
             {"role": "assistant", "content": "ok"},
         ]
         assert not any(message["role"] == "tool" for message in compressed)
@@ -264,7 +267,7 @@ class TestConversationCompressor:
         messages = [
             {"role": "system", "content": "s"},
             reminder,
-            {"role": "user", "timestamp": 1.0, "content": latest_content},
+            {"role": "user", "user_message_type": "request", "timestamp": 1.0, "content": latest_content},
             notice,
         ]
         compressed = await compressor.compress(messages)

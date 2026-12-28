@@ -397,8 +397,8 @@ async def test_chat_delegates_stream_defaults_to_retry_client():
     provider._retry_client = RetryClient()
 
     messages = [
-        {"role": "user", "content": "hello", "timestamp": 123.0},
-        {"role": "user", "content": "<system-reminder>current context</system-reminder>", "context_scope": "turn"},
+        {"role": "user", "user_message_type": "request", "content": "hello", "timestamp": 123.0},
+        {"role": "user", "content": "<system-reminder>current context</system-reminder>", "user_message_type": "runtime_context_reminder"},
     ]
     response = await provider.chat(
         messages=messages,
@@ -412,7 +412,7 @@ async def test_chat_delegates_stream_defaults_to_retry_client():
         {"role": "user", "content": "<system-reminder>current context</system-reminder>"},
     ]
     assert messages[0]["timestamp"] == 123.0
-    assert messages[1]["context_scope"] == "turn"
+    assert messages[1]["user_message_type"] == "runtime_context_reminder"
     assert "stream" not in captured_kwargs
     assert "stream_options" not in captured_kwargs
     assert captured_kwargs["max_tokens"] == 1024
