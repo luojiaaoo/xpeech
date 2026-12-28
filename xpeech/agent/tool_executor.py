@@ -145,8 +145,8 @@ class ToolExecutor:
             kwargs["channel"] = channel
         if model_info.has_session_id:
             kwargs["session_id"] = session_id
-        if model_info.has_tool_call:
-            kwargs["tool_call"] = tool_call
+        if model_info.has_tool_call_request:
+            kwargs["tool_call_request"] = tool_call
         if not model_info.has_pydantic_param:
             return await tool_call_func(**kwargs)
         return await tool_call_func(model_info.model_cls(**tool_call.arguments), **kwargs)

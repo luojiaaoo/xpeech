@@ -72,14 +72,14 @@ class ExecutionConfirmationContext(ExecutionConfirmation):
     interaction_id: str = Field(min_length=1)
 
 
-def build_execution_confirmation(tool_call: ToolCallRequest) -> ExecutionConfirmation:
+def build_execution_confirmation(tool_call_request: ToolCallRequest) -> ExecutionConfirmation:
     """从工具调用提取确认文案和原工具参数。"""
-    arguments = tool_call.arguments
+    arguments = tool_call_request.arguments
     return ExecutionConfirmation(
         title=arguments.get(EXECUTION_TITLE) or DEFAULT_EXECUTION_TITLE,
         description=arguments[EXECUTION_DESCRIPTION],
-        tool_call_id=tool_call.id,
-        tool_name=tool_call.name,
+        tool_call_id=tool_call_request.id,
+        tool_name=tool_call_request.name,
         arguments={key: value for key, value in arguments.items() if key not in EXECUTION_PARAMETERS},
         timeout_seconds=ceil(USER_TIMEOUT),
     )

@@ -1017,7 +1017,7 @@ Web、飞书等通道可通过 `extra_data` 表单字段附带 JSON 对象字符
 
 内置工具和 MCP 工具统一通过 `xpeech/agent/tools/wrappers/__init__.py` 的 `register_tool` 注册。
 `register_tool(provider, tool)` 直接注册原函数，传入 `requires_confirmation=ExecutionConfirmationParam()` 时
-包装函数根据执行器注入的 `tool_call` 构建确认表单，连同确认后要调用的函数一起返回。两者分别是 `ExecutionRequest` 的必填字段 `confirmation` 和 `execution_function`。
+包装函数根据执行器注入的 `tool_call_request` 构建确认表单，连同确认后要调用的函数一起返回。两者分别是 `ExecutionRequest` 的必填字段 `confirmation` 和 `execution_function`。
 `tool_batch.py` 中的 `ToolCallBatch` 在请求携带的表单中加入本次交互 ID，生成交互事件，交由 `AgentLoop.tool_call` 转发。
 执行确认使用 `execution_confirmation` 事件，追问使用 `question` 事件。
 用户确认后，`ToolCallBatch` 使用表单中的 `arguments` 调用请求携带的 `execution_function`。

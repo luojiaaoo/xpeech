@@ -92,7 +92,7 @@ async def test_register_tool_combines_background_and_confirmation():
     assert set(model.model_fields) == {"yield_time_ms", "execution_description", "execution_title"}
     args = model(execution_description="查询", yield_time_ms=1000)
     call = ToolCallRequest(id="lookup-1", name="lookup", arguments=args.model_dump(exclude_unset=True))
-    request = await wrapped(args, tool_call=call)
+    request = await wrapped(args, tool_call_request=call)
     assert isinstance(request, ExecutionRequest)
     assert request.confirmation.arguments == {"yield_time_ms": 1000}
     assert request.confirmation.tool_call_id == call.id
@@ -283,7 +283,7 @@ async def test_register_tool_preserves_mcp_business_wait_parameter():
     [(registered, wrapped)] = provider.mcp_tools
     assert wrapped.mcp_original_name == "lookup"
     call = ToolCallRequest(id="lookup", name=tool.__name__, arguments={"execution_description": "查询"})
-    request = await wrapped(get_tool_model_cls(wrapped).model_cls(**call.arguments), tool_call=call)
+    request = await wrapped(get_tool_model_cls(wrapped).model_cls(**call.arguments), tool_call_request=call)
     assert request.execution_function is tool
     fields = registered["function"]["parameters"]["properties"]
     assert fields["yield_time_ms"] == {"type": "string"}

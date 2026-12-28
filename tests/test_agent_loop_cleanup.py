@@ -259,9 +259,9 @@ async def test_pending_answer_does_not_block_parallel_results(turn, confirmation
     key = message.user_id, message.session_id
     prompted, finish = asyncio.Event(), asyncio.Event()
 
-    async def ask(*, tool_call):
+    async def ask(*, tool_call_request):
         if confirmation:
-            return ExecutionRequest(build_execution_confirmation(tool_call), AsyncMock())
+            return ExecutionRequest(build_execution_confirmation(tool_call_request), AsyncMock())
         return ask_user_question(QUESTION_FORM)
 
     async def export():
@@ -408,9 +408,9 @@ async def test_inserted_chat_and_interaction_share_one_loop_and_record(
     provider_started, show_question, question_received = (asyncio.Event() for _ in range(3))
     contexts, executions, emitted = [], [], []
 
-    async def ask(*, tool_call):
+    async def ask(*, tool_call_request):
         if confirmation:
-            return ExecutionRequest(build_execution_confirmation(tool_call), execute_confirmed)
+            return ExecutionRequest(build_execution_confirmation(tool_call_request), execute_confirmed)
         return ask_user_question(QUESTION_FORM)
 
     async def execute_confirmed():
@@ -960,10 +960,10 @@ async def test_closing_or_cancelling_interaction_clears_waiter_immediately(turn,
         executions.append("executed")
         return "done"
 
-    async def ask(*, tool_call):
+    async def ask(*, tool_call_request):
         await sibling_started.wait()
         if confirmation:
-            return ExecutionRequest(build_execution_confirmation(tool_call), execute)
+            return ExecutionRequest(build_execution_confirmation(tool_call_request), execute)
         return ask_user_question(QUESTION_FORM)
 
     agent.chat.return_value = response(
