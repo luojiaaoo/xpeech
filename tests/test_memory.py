@@ -21,12 +21,12 @@ def make_response(
     async def chunks():
         if content is not None:
             yield "content", content
-        for index, tool_call in enumerate(tool_calls or []):
+        for index, tool_call_request in enumerate(tool_calls or []):
             yield "tool_calls", ToolCallChunk(
                 index=index,
-                id=tool_call.id,
-                name=tool_call.name,
-                arguments=json.dumps(tool_call.arguments, ensure_ascii=False),
+                id=tool_call_request.id,
+                name=tool_call_request.name,
+                arguments=json.dumps(tool_call_request.arguments, ensure_ascii=False),
             )
 
     response = LLMResponse(
@@ -81,7 +81,7 @@ class TestMemoryConsolidator:
 
     @pytest.mark.asyncio
     async def test_success_requires_save_memory_tool_to_succeed(self, tmp_path: Path):
-        tool_call = ToolCallRequest(
+        tool_call_request = ToolCallRequest(
             id="call-1",
             name="save_memory",
             arguments={"history_entry": "entry", "memory_update": "memory"},
@@ -94,16 +94,16 @@ class TestMemoryConsolidator:
             chat_kwargs = kwargs
             return make_response(
                 tool_call_funcs={},
-                tool_calls=[tool_call],
+                tool_calls=[tool_call_request],
             )
 
         async def execute_tools(tool_calls, *, tool_call_funcs, not_interactive, allow_background):
-            assert tool_calls == [tool_call]
+            assert tool_calls == [tool_call_request]
             assert tool_call_funcs == {}
             assert not_interactive is True
             assert allow_background is False
             yield ToolExecutionResult(
-                call=tool_call,
+                call=tool_call_request,
                 value="saved",
                 succeeded=True,
                 duration_seconds=0.1,

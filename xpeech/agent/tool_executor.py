@@ -43,12 +43,12 @@ class ToolExecutor:
         self._max_result_chars = max_result_chars
         self._max_tool_timeout = max_tool_timeout
 
-    async def _limit_text(self, tool_call: ToolCallRequest, text: str, max_chars: int) -> str:
+    async def _limit_text(self, tool_call_request: ToolCallRequest, text: str, max_chars: int) -> str:
         if len(text) <= max_chars:
             return text
         result_directory = self._workspace / TOOL_RESULT_DIRECTORY / format_now()
         await ensure_path_async(result_directory)
-        result_path = result_directory / f"{tool_call.name}-{uuid4().hex[:12]}.txt"
+        result_path = result_directory / f"{tool_call_request.name}-{uuid4().hex[:12]}.txt"
         await LockedFile(result_path).write_text(text)
         saved_path = result_path.relative_to(self._workspace).as_posix()
         return (
@@ -58,7 +58,7 @@ class ToolExecutor:
 
     async def execute_one(
         self,
-        tool_call: ToolCallRequest,
+        tool_call_request: ToolCallRequest,
         *,
         tool_call_funcs: dict[str, ToolFunc],
         not_interactive: bool,
@@ -70,14 +70,14 @@ class ToolExecutor:
         session_id: str | None = None,
     ) -> ToolExecutionResult:
         """执行单个工具调用，并将异常转换为模型可读的结果。"""
-        tool_call_func = tool_call_funcs.get(tool_call.name)
+        tool_call_func = tool_call_funcs.get(tool_call_request.name)
 
         async def invoke() -> Any:
             if tool_call_func is None:
-                raise ValueError(f"Tool is not registered for this request: {tool_call.name}")
+                raise ValueError(f"Tool is not registered for this request: {tool_call_request.name}")
             return await self._call_tool_function(
                 tool_call_func,
-                tool_call,
+                tool_call_request,
                 session_metadata=session_metadata,
                 user_id=user_id,
                 sender_name=sender_name,
@@ -85,11 +85,11 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        return await self.run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=not_interactive)
+        return await self.run_tool_call(tool_call_request, invoke, loop_count=loop_count, not_interactive=not_interactive)
 
     async def execute_function(
         self,
-        tool_call: ToolCallRequest,
+        tool_call_request: ToolCallRequest,
         execution_function: Callable[..., Awaitable[Any]],
         arguments: dict[str, Any],
         *,
@@ -105,7 +105,7 @@ class ToolExecutor:
         async def invoke() -> Any:
             return await self._call_tool_function(
                 execution_function,
-                tool_call.model_copy(update={"arguments": arguments}),
+                tool_call_request.model_copy(update={"arguments": arguments}),
                 session_metadata=session_metadata,
                 user_id=user_id,
                 sender_name=sender_name,
@@ -113,8 +113,8 @@ class ToolExecutor:
                 session_id=session_id,
             )
 
-        execution = self.run_tool_call(tool_call, invoke, loop_count=loop_count, not_interactive=False)
-        task, response = start_tool_call(tool_call, execution)
+        execution = self.run_tool_call(tool_call_request, invoke, loop_count=loop_count, not_interactive=False)
+        task, response = start_tool_call(tool_call_request, execution)
         try:
             return await response
         except asyncio.CancelledError:
@@ -124,7 +124,7 @@ class ToolExecutor:
     async def _call_tool_function(
         self,
         tool_call_func: Callable[..., Awaitable[Any]],
-        tool_call: ToolCallRequest,
+        tool_call_request: ToolCallRequest,
         *,
         session_metadata: dict[str, str] | None = None,
         user_id: str | None = None,
@@ -146,14 +146,14 @@ class ToolExecutor:
         if model_info.has_session_id:
             kwargs["session_id"] = session_id
         if model_info.has_tool_call_request:
-            kwargs["tool_call_request"] = tool_call
+            kwargs["tool_call_request"] = tool_call_request
         if not model_info.has_pydantic_param:
             return await tool_call_func(**kwargs)
-        return await tool_call_func(model_info.model_cls(**tool_call.arguments), **kwargs)
+        return await tool_call_func(model_info.model_cls(**tool_call_request.arguments), **kwargs)
 
     async def run_tool_call(
         self,
-        tool_call: ToolCallRequest,
+        tool_call_request: ToolCallRequest,
         invoke: Callable[[], Awaitable[Any]],
         *,
         loop_count: int | None = None,
@@ -165,8 +165,8 @@ class ToolExecutor:
         logger.info(
             "Tool call started loop_count={} tool_name={} args={}",
             loop_count,
-            tool_call.name,
-            tool_call.arguments,
+            tool_call_request.name,
+            tool_call_request.arguments,
         )
         timeout_scope = asyncio.timeout(self._max_tool_timeout)
         try:
@@ -174,8 +174,8 @@ class ToolExecutor:
                 value = await invoke()
                 if not_interactive:
                     check_noninteractive_result(value)
-                if isinstance(value, str) and tool_call.name not in TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS:
-                    value = await self._limit_text(tool_call, value, self._max_result_chars)
+                if isinstance(value, str) and tool_call_request.name not in TOOL_RESULT_OFFLOAD_EXEMPT_TOOLS:
+                    value = await self._limit_text(tool_call_request, value, self._max_result_chars)
         except Exception as exc:  # noqa: BLE001 - tool failures are returned to the model
             duration = time.perf_counter() - start_time
             if isinstance(exc, ToolTaskError):
@@ -185,8 +185,8 @@ class ToolExecutor:
                 logger.warning(
                     "Tool call timed out loop_count={} tool_name={} args={} timeout={}s duration={:.2f}s",
                     loop_count,
-                    tool_call.name,
-                    tool_call.arguments,
+                    tool_call_request.name,
+                    tool_call_request.arguments,
                     self._max_tool_timeout,
                     duration,
                 )
@@ -196,8 +196,8 @@ class ToolExecutor:
                     logger.warning(
                         "Tool call failed loop_count={} tool_name={} args={} exception={} duration={:.2f}s",
                         loop_count,
-                        tool_call.name,
-                        tool_call.arguments,
+                        tool_call_request.name,
+                        tool_call_request.arguments,
                         error,
                         duration,
                     )
@@ -205,12 +205,12 @@ class ToolExecutor:
                     logger.exception(
                         "Tool call failed loop_count={} tool_name={} args={} duration={:.2f}s",
                         loop_count,
-                        tool_call.name,
-                        tool_call.arguments,
+                        tool_call_request.name,
+                        tool_call_request.arguments,
                         duration,
                     )
             return ToolExecutionResult(
-                call=tool_call,
+                call=tool_call_request,
                 value=error,
                 succeeded=False,
                 duration_seconds=duration,
@@ -221,11 +221,11 @@ class ToolExecutor:
             logger.info(
                 "Tool call successfully loop_count={} tool_name={} duration={:.2f}s",
                 loop_count,
-                tool_call.name,
+                tool_call_request.name,
                 duration,
             )
             return ToolExecutionResult(
-                call=tool_call,
+                call=tool_call_request,
                 value=value,
                 succeeded=True,
                 duration_seconds=duration,

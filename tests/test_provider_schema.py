@@ -8,7 +8,7 @@ from xpeech.provider.schema import LLMResponse, ToolCallChunk, ToolCallRequest
 
 @pytest.mark.asyncio
 async def test_response_exposes_aggregates_only_after_stream_finishes():
-    tool_call = ToolCallRequest(id="call-1", name="search", arguments={"query": "xpeech"})
+    tool_call_request = ToolCallRequest(id="call-1", name="search", arguments={"query": "xpeech"})
 
     async def chunks():
         yield "reasoning", "think "
@@ -17,9 +17,9 @@ async def test_response_exposes_aggregates_only_after_stream_finishes():
         yield "content", "world"
         yield "tool_calls", ToolCallChunk(
             index=0,
-            id=tool_call.id,
-            name=tool_call.name,
-            arguments=json.dumps(tool_call.arguments, ensure_ascii=False),
+            id=tool_call_request.id,
+            name=tool_call_request.name,
+            arguments=json.dumps(tool_call_request.arguments, ensure_ascii=False),
         )
 
     response = LLMResponse(tool_call_funcs={}, iter_mix_chunks=chunks())
@@ -55,7 +55,7 @@ async def test_response_exposes_aggregates_only_after_stream_finishes():
     ]
     assert response.content == "hello world"
     assert response.reasoning == "think again"
-    assert response.tool_calls == [tool_call]
+    assert response.tool_calls == [tool_call_request]
     assert response.has_tool_calls
 
 
