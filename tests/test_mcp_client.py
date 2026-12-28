@@ -42,17 +42,17 @@ def sandbox_user_context(tmp_path, monkeypatch):
 @pytest.mark.parametrize("name", ["", "a" * 33, "crm.ops", "客户服务", "crm ops", "crm\n", "--__-", "-", "_"])
 def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_path, name):
     with pytest.raises(ValueError, match="MCP server name"):
-        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {name: {"url": "https://example.test/mcp"}}})
+        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {name: {"transport": "streamable-http", "url": "https://example.test/mcp"}}})
     with pytest.raises(ValueError, match="MCP server name"):
         mcp_client.create_mcp_registration(
-            server_name=name, url="https://example.test/mcp", workspace=tmp_path,
+            server_name=name, transport="streamable-http", url="https://example.test/mcp", workspace=tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
 
 
 def test_mcp_server_names_must_be_unique_after_normalization():
     with pytest.raises(ValueError, match="both normalize to 'crm-ops'"):
-        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {"crm-ops": {}, "_crm_ops--": {}}})
+        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {"crm-ops": {"transport": "stdio", "command": "demo"}, "_crm_ops--": {"transport": "stdio", "command": "demo"}}})
 
 
 def test_mcp_public_tool_names_preserve_valid_names_and_hash_rewritten_names():
@@ -87,7 +87,7 @@ def test_mcp_tool_name_preserves_underscores_at_hash_boundary():
 @pytest.mark.asyncio
 async def test_mcp_rejects_duplicate_public_tool_names(tmp_path):
     registration = mcp_client.create_mcp_registration(
-        server_name="sales", url="https://example.test/mcp", workspace=tmp_path,
+        server_name="sales", transport="streamable-http", url="https://example.test/mcp", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     tools = [{"name": "ops.list"}, {"name": "ops_list_99c371e396cc"}]
@@ -108,7 +108,7 @@ async def test_mcp_rejects_duplicate_public_tool_names(tmp_path):
 ])
 async def test_mcp_failures_reach_executor_as_failed_results(tmp_path, monkeypatch, behavior, expected):
     registration = mcp_client.create_mcp_registration(
-        server_name="errors", url="https://example.test/mcp", workspace=tmp_path,
+        server_name="errors", transport="streamable-http", url="https://example.test/mcp", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"), tool_timeout=0.01,
     )
 
@@ -160,7 +160,7 @@ async def test_mcp_caller_cancellation_still_propagates_and_releases_call(tmp_pa
         await asyncio.Event().wait()
 
     registration = mcp_client.create_mcp_registration(
-        server_name="cancel", url="https://example.test/mcp", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        server_name="cancel", transport="streamable-http", url="https://example.test/mcp", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     registration._session = SimpleNamespace(call_tool=remote_call)
     task = asyncio.create_task(registration.call_tool("echo", {}))
@@ -243,7 +243,7 @@ async def test_stdio_rebuilds_when_wrapped_command_changes(tmp_path, stdio_trans
     if change == "remove_skill":
         add_skill()
     registration = mcp_client.create_mcp_registration(
-        server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     try:
         await registration._get_tool_bindings()
@@ -277,7 +277,7 @@ async def test_stdio_rebuild_waits_for_active_calls_without_serializing_unchange
 ):
     state = stdio_transport
     registration = mcp_client.create_mcp_registration(
-        server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     pending = asyncio.create_task(registration.call_tool("wait", {}))
     rebuilding = None
@@ -315,7 +315,7 @@ async def test_stdio_rebuild_waits_for_active_calls_without_serializing_unchange
 @pytest.mark.asyncio
 async def test_stdio_discovery_refreshes_sandbox_and_tool_schemas(tmp_path, stdio_transport):
     registration = mcp_client.create_mcp_registration(
-        server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     try:
         first = await registration.start_tool_discovery()
@@ -343,7 +343,7 @@ def test_registration_normalizes_workspace_without_expanding_home(tmp_path, monk
 
     for supplied_workspace in (Path("~/workspace"), alias):
         registration = mcp_client.create_mcp_registration(
-            server_name="demo", command="demo", workspace=supplied_workspace,
+            server_name="demo", transport="stdio", command="demo", workspace=supplied_workspace,
             skills_loader=SkillsLoader(supplied_workspace, channel="web_client", user_id="test-user"),
         )
         assert registration.config.workspace == workspace
@@ -377,7 +377,7 @@ async def test_enabled_tools_match_original_names_with_globs(tmp_path, patterns,
             ])
 
     registration = mcp_client.create_mcp_registration(
-        server_name="demo", command="demo", enabled_tools=patterns, workspace=tmp_path,
+        server_name="demo", transport="stdio", command="demo", enabled_tools=patterns, workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     registration._session = Session()
@@ -390,9 +390,8 @@ async def test_enabled_tools_match_original_names_with_globs(tmp_path, patterns,
 
 def test_supports_the_three_mcp_transports(tmp_path):
     cases = [
-        ({"command": "server"}, "stdio"),
-        ({"url": "https://example.test/sse"}, "sse"),
-        ({"url": "https://example.test/mcp"}, "streamable-http"),
+        ({"command": "server", "transport": "stdio"}, "stdio"),
+        ({"url": "https://example.test/sse", "transport": "streamable-http"}, "streamable-http"),
         ({"url": "https://example.test/events", "transport": "sse"}, "sse"),
         ({"url": "https://example.test/mcp", "transport": "streamable-http"}, "streamable-http"),
     ]
@@ -400,6 +399,17 @@ def test_supports_the_three_mcp_transports(tmp_path):
     for kwargs, expected in cases:
         registration = mcp_client.create_mcp_registration(server_name="test", **kwargs, workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
         assert registration.config.transport == expected
+
+
+@pytest.mark.parametrize("config", [
+    {"command": "demo"},
+    {"url": "https://example.test/sse"},
+    {"url": "https://example.test/mcp", "transport": None},
+    {"url": "https://example.test/mcp", "transport": ""},
+])
+def test_mcp_transport_is_required(config):
+    with pytest.raises(ValueError, match="transport"):
+        MCPServerSettings.model_validate(config)
 
 
 @pytest.mark.parametrize("transport", ["streamable_http", "http-stream", "http"])
@@ -421,7 +431,7 @@ def test_tls_verification_can_be_disabled_from_config(tmp_path):
             "mcp_servers": {
                 "test": {
                     "description": "查询客户资料和订单",
-                    "url": "https://example.test/mcp",
+                    "transport": "streamable-http", "url": "https://example.test/mcp",
                     "command_authorization_token_template": "token-helper --user $user_id",
                     "headers": {"Authorization": "Bearer ${authorization_token}"},
                     "verify_tls": False,
@@ -446,7 +456,7 @@ def test_tls_verification_can_be_disabled_from_config(tmp_path):
 
 
 def test_user_scoped_is_loaded_from_config(tmp_path):
-    config = MCPServerSettings(command="server", user_scoped=True)
+    config = MCPServerSettings(transport="stdio", command="server", user_scoped=True)
     registration = mcp_client.create_mcp_registration_from_config("test", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     assert registration.config.user_scoped is True
 
@@ -454,7 +464,7 @@ def test_user_scoped_is_loaded_from_config(tmp_path):
 def test_stdio_env_is_loaded_from_server_config(tmp_path):
     config = ToolConfig.model_validate({
         "mcp": {"token_manager_url": "http://manager:7884"},
-        "mcp_servers": {"local": {"command": "server", "env": {"API_KEY": "test-key"}}},
+        "mcp_servers": {"local": {"transport": "stdio", "command": "server", "env": {"API_KEY": "test-key"}}},
     })
 
     registration = mcp_client.create_mcp_registration_from_config(
@@ -466,10 +476,10 @@ def test_stdio_env_is_loaded_from_server_config(tmp_path):
 
 
 @pytest.mark.parametrize(("config", "message"), [
-    ({"command": "server", "env": {"PATH": "/custom/bin"}}, "cannot configure PATH"),
-    ({"command": "server", "env": {"HOME": "/custom/home"}}, "cannot configure HOME"),
-    ({"url": "https://example.test/mcp", "env": {"API_KEY": "test-key"}}, "only supported for stdio"),
-    ({"url": "https://example.test/sse", "env": {}}, "only supported for stdio"),
+    ({"transport": "stdio", "command": "server", "env": {"PATH": "/custom/bin"}}, "cannot configure PATH"),
+    ({"transport": "stdio", "command": "server", "env": {"HOME": "/custom/home"}}, "cannot configure HOME"),
+    ({"transport": "streamable-http", "url": "https://example.test/mcp", "env": {"API_KEY": "test-key"}}, "only supported for stdio"),
+    ({"transport": "sse", "url": "https://example.test/sse", "env": {}}, "only supported for stdio"),
 ])
 def test_env_restrictions_apply_to_config_and_direct_registration(tmp_path, config, message):
     with pytest.raises(ValueError, match=message):
@@ -558,7 +568,7 @@ def test_authorization_token_command_requires_remote_mcp(tmp_path):
     with pytest.raises(ValueError, match="requires a remote URL"):
         mcp_client.create_mcp_registration(
             server_name="test",
-            command="fake-server",
+            transport="stdio", command="fake-server",
             command_authorization_token_template="token-helper $user_id",
             workspace=tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
@@ -614,7 +624,7 @@ async def test_stdio_uses_workspace_home_and_passes_arguments_through(tmp_path, 
         workspace = tmp_path / user
         workspace.mkdir()
         registration = mcp_client.create_mcp_registration(
-            server_name="test", command="fake-server", args=["--config", "~/server-config", "literal ; $(touch injected)"],
+            server_name="test", transport="stdio", command="fake-server", args=["--config", "~/server-config", "literal ; $(touch injected)"],
             workspace=workspace, env=configured_env,
             skills_loader=SkillsLoader(workspace, channel="web_client", user_id="test-user"),
         )
@@ -675,7 +685,7 @@ async def test_stdio_refuses_to_launch_without_sandbox(tmp_path, monkeypatch, sy
     monkeypatch.setattr(mcp_client.shutil, "which", lambda _name: bwrap)
     monkeypatch.setattr(stdio, "stdio_client", unexpected_transport)
     registration = mcp_client.create_mcp_registration(
-        server_name="test", command="fake-server", workspace=tmp_path,
+        server_name="test", transport="stdio", command="fake-server", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     ready = asyncio.get_running_loop().create_future()
@@ -699,7 +709,7 @@ async def test_stdio_refuses_to_launch_without_required_executable(tmp_path, mon
     monkeypatch.setattr(mcp_client.shutil, "which", lambda name: None if name == missing else f"/usr/bin/{name}")
     monkeypatch.setattr(stdio, "stdio_client", unexpected_transport)
     registration = mcp_client.create_mcp_registration(
-        server_name="test", command="fake-server", workspace=tmp_path,
+        server_name="test", transport="stdio", command="fake-server", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     ready = asyncio.get_running_loop().create_future()
@@ -801,7 +811,7 @@ for line in sys.stdin:
 ''')
     literal = "spaces ; $(touch injected) 'quotes'"
     registration = mcp_client.create_mcp_registration(
-        server_name="sandbox-test", command=shutil.which("python3", path="/usr/bin:/bin"),
+        server_name="sandbox-test", transport="stdio", command=shutil.which("python3", path="/usr/bin:/bin"),
         args=["-u", str(server), str(other_file), literal], workspace=workspace,
         env={"CUSTOM_SETTING": "configured"},
         skills_loader=SkillsLoader(workspace, channel="web_client", user_id="test-user"),
@@ -887,7 +897,7 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
 
     monkeypatch.setattr(streamable_http, "streamable_http_client", connect)
     monkeypatch.setattr(mcp, "ClientSession", session)
-    config = MCPServerSettings(url="https://example.test/mcp")
+    config = MCPServerSettings(transport="streamable-http", url="https://example.test/mcp", oauth2={})
     registration = await mcp_client.get_session_mcp_registration_from_config(
         "alice", "crm", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="alice"),
     )
@@ -963,7 +973,7 @@ async def test_streamable_http_passes_tls_setting_to_httpx(tmp_path, monkeypatch
 
     registration = mcp_client.create_mcp_registration(
         server_name="test",
-        url="https://example.test/mcp",
+        transport="streamable-http", url="https://example.test/mcp",
         headers={"X-User-ID": "$user_id"},
         verify_tls=False,
         connect_timeout=45,
@@ -1030,7 +1040,7 @@ async def test_connection_error_is_passed_through_exit_stack(tmp_path, monkeypat
 
     registration = mcp_client.create_mcp_registration(
         server_name="test",
-        url="https://example.test/mcp",
+        transport="streamable-http", url="https://example.test/mcp",
         verify_tls=False,
         workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
@@ -1050,7 +1060,7 @@ async def test_connection_error_is_passed_through_exit_stack(tmp_path, monkeypat
 async def test_collect_mcp_tool_does_not_swallow_cancellation_groups(tmp_path, monkeypatch: pytest.MonkeyPatch):
     registration = mcp_client.create_mcp_registration(
         server_name="test",
-        command="fake-server", workspace=tmp_path,
+        transport="stdio", command="fake-server", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
 
@@ -1067,7 +1077,7 @@ async def test_collect_mcp_tool_does_not_swallow_cancellation_groups(tmp_path, m
 async def test_collect_mcp_tool_skips_unavailable_server(tmp_path, monkeypatch: pytest.MonkeyPatch):
     registration = mcp_client.create_mcp_registration(
         server_name="test",
-        command="fake-server", workspace=tmp_path,
+        transport="stdio", command="fake-server", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
 
@@ -1120,7 +1130,7 @@ async def test_connections_are_reused_and_expire(tmp_path, mock_builtin_skill_di
     )
     server_options = {"command": "fake-server"} if transport == "stdio" else {"url": "https://example.test/mcp"}
     config = MCPServerSettings(**server_options, transport=transport, user_scoped=user_scoped)
-    isolated_by_user = transport in {"stdio", "streamable-http"} or user_scoped
+    isolated_by_user = transport == "stdio" or user_scoped
 
     first = await mcp_client.get_session_mcp_registration_from_config("session-1", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     reused = await mcp_client.get_session_mcp_registration_from_config("session-1", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
@@ -1192,7 +1202,7 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
     async def acquire():
         return await mcp_client.get_session_mcp_registration_from_config(
             "alice", "demo",
-            MCPServerSettings(url="https://demo.test/mcp", user_scoped=True, defer_loading=defer_loading),
+            MCPServerSettings(transport="streamable-http", url="https://demo.test/mcp", user_scoped=True, defer_loading=defer_loading),
             tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="alice"),
         )
 
@@ -1247,21 +1257,21 @@ async def test_idle_expiry_during_call_and_concurrent_reuse(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("options, user_scoped", [
-    ({}, True),
-    ({"user_scoped": False}, True),
+    ({}, False),
+    ({"user_scoped": False}, False),
+    ({"oauth2": {}, "user_scoped": False}, True),
     ({"headers": {"X-Test": "shared"}}, False),
     ({"user_scoped": True}, True),
     ({"command_authorization_token_template": "token-helper $user_id"}, True),
     ({"command_authorization_token_template": "token-helper $user_id", "user_scoped": False}, True),
     ({"command_authorization_token_template": "token-helper $user_id", "user_scoped": True}, True),
-    ({"command": "demo"}, True),
-    ({"command": "demo", "user_scoped": False}, True),
-    ({"command": "demo", "user_scoped": True}, True),
-    ({"command": "demo", "transport": "stdio", "user_scoped": False}, True),
+    ({"transport": "stdio", "command": "demo"}, True),
+    ({"transport": "stdio", "command": "demo", "user_scoped": False}, True),
+    ({"transport": "stdio", "command": "demo", "user_scoped": True}, True),
 ])
 async def test_connection_scope_and_cleanup(tmp_path, options, user_scoped):
     await mcp_client.close_all_mcp_connections()
-    config = MCPServerSettings(**(options if "command" in options else {"url": "https://example.test/mcp", **options}))
+    config = MCPServerSettings(**(options if "command" in options else {"transport": "streamable-http", "url": "https://example.test/mcp", **options}))
     try:
         first, reused, other = await asyncio.gather(*(
             mcp_client.get_session_mcp_registration_from_config(user_id, "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
@@ -1296,7 +1306,7 @@ async def test_connection_scope_and_cleanup(tmp_path, options, user_scoped):
 async def test_stdio_cache_separates_skill_visibility(tmp_path, stdio, access, monkeypatch):
     await mcp_client.close_all_mcp_connections()
     monkeypatch.setattr(mcp_client.settings.path, "cache_path", tmp_path / "cache")
-    config = MCPServerSettings(**({"command": "demo"} if stdio else {"url": "https://example.test/mcp"}))
+    config = MCPServerSettings(**({"transport": "stdio", "command": "demo"} if stdio else {"transport": "streamable-http", "url": "https://example.test/mcp"}))
     try:
         first = await mcp_client.get_session_mcp_registration_from_config(
             "alice", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
@@ -1317,11 +1327,11 @@ async def test_stdio_cache_separates_skill_visibility(tmp_path, stdio, access, m
 async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tmp_path, monkeypatch):
     await mcp_client.close_all_mcp_connections()
     monkeypatch.setattr(mcp_client.settings.path, "cache_path", tmp_path / "cache")
-    config = MCPServerSettings(url="https://example.test/mcp", headers={"X-Test": "shared"})
+    config = MCPServerSettings(transport="streamable-http", url="https://example.test/mcp", headers={"X-Test": "shared"})
     try:
         first = await mcp_client.get_session_mcp_registration_from_config("user-1", "demo", config, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
         changed_config = await mcp_client.get_session_mcp_registration_from_config(
-            "user-2", "demo", MCPServerSettings(url=config.url, headers={"X-Test": "other"}), tmp_path,
+            "user-2", "demo", MCPServerSettings(transport="streamable-http", url=config.url, headers={"X-Test": "other"}), tmp_path,
             skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
         )
         defer_config = config.model_copy(update={"defer_loading": True})
@@ -1351,7 +1361,7 @@ async def test_shared_connections_ignore_user_workspaces_but_separate_configs(tm
 
 @pytest.mark.asyncio
 async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_path):
-    config = MCPServerSettings(url="https://example.test/mcp", headers={"X-Test": "shared"}, enabled_tools=["ping"])
+    config = MCPServerSettings(transport="streamable-http", url="https://example.test/mcp", headers={"X-Test": "shared"}, enabled_tools=["ping"])
     skills_loader = SkillsLoader(tmp_path, channel="web_client", user_id="test-user")
     server_names = ("crm-api", "crm_ops", "_CRM")
 
@@ -1377,12 +1387,12 @@ async def test_shared_servers_use_raw_names_for_distinct_roots_and_tools(tmp_pat
 @pytest.mark.parametrize("options", [
     {"user_scoped": True},
     {"command_authorization_token_template": "token-helper $user_id"},
-    {"command": "demo", "user_scoped": False},
+    {"transport": "stdio", "command": "demo", "user_scoped": False},
     {"command": "demo", "transport": "stdio"},
 ])
 async def test_user_workspaces_have_independent_cache_expiry_and_cleanup(tmp_path, options):
     await mcp_client.close_all_mcp_connections()
-    config = MCPServerSettings(**(options if "command" in options else {"url": "https://example.test/mcp", **options}))
+    config = MCPServerSettings(**(options if "command" in options else {"transport": "streamable-http", "url": "https://example.test/mcp", **options}))
     workspace = tmp_path / "first"
     other_workspace = tmp_path / "second"
     workspace.mkdir()
@@ -1442,7 +1452,7 @@ async def test_failed_connection_is_retried_immediately_by_next_request(tmp_path
         "_run_connection",
         run_slow_connection,
     )
-    config = MCPServerSettings(url="https://example.test/mcp", connect_timeout=0.02)
+    config = MCPServerSettings(transport="streamable-http", url="https://example.test/mcp", connect_timeout=0.02)
     registration = await mcp_client.get_session_mcp_registration_from_config(
         "session-1",
         "unreachable",
@@ -1487,7 +1497,7 @@ async def test_terminated_connection_reconnects_on_next_call_without_replaying_f
 
     registration = mcp_client.create_mcp_registration(
         server_name="test",
-        command="fake-server", workspace=tmp_path,
+        transport="stdio", command="fake-server", workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     registration._session = TerminatedSession()
@@ -1513,7 +1523,7 @@ async def test_terminated_connection_reconnects_on_next_call_without_replaying_f
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phase", ["connecting", "discovering"])
 async def test_background_discovery_reports_failure_and_retries_immediately(tmp_path, monkeypatch, phase):
-    registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
+    registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     attempts = 0
 
     class Session:
@@ -1587,7 +1597,7 @@ async def test_new_discovery_waits_for_failed_connection_cleanup_without_being_c
             if registration._session is session:
                 registration._session = None
 
-    registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
+    registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     registration._session = OldSession()
     registration._owner_task = asyncio.create_task(old_owner())
     registration._close_event = old_close
@@ -1653,7 +1663,7 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 ''', encoding="utf-8")
     registration = mcp_client.create_mcp_registration(
-        server_name="reconnect", command=shutil.which("python3", path="/usr/bin:/bin"),
+        server_name="reconnect", transport="stdio", command=shutil.which("python3", path="/usr/bin:/bin"),
         args=["-u", str(server)], workspace=workspace,
         skills_loader=SkillsLoader(workspace, channel="web_client", user_id="test-user"),
     )
@@ -1695,7 +1705,7 @@ async def test_closing_session_cancels_background_discovery(tmp_path, monkeypatc
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
     registration = await mcp_client.get_session_mcp_registration_from_config(
-        "closing-test", "demo", MCPServerSettings(command="demo", user_scoped=True), workspace=tmp_path,
+        "closing-test", "demo", MCPServerSettings(transport="stdio", command="demo", user_scoped=True), workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     task = registration.start_tool_discovery()
@@ -1725,7 +1735,7 @@ async def test_late_failure_from_old_session_does_not_close_new_session(tmp_path
             await fail.wait()
             raise ConnectionError("old connection closed")
 
-    registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
+    registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     registration._session = OldSession()
     call = asyncio.create_task(registration.call_tool("echo", {}))
     await asyncio.wait_for(started.wait(), timeout=1)
@@ -1763,7 +1773,7 @@ async def test_discovery_after_tool_reconnect_uses_new_session_schemas(tmp_path,
                 registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
+    registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     try:
         first = await registration.start_tool_discovery()
         assert [binding.func.__name__ for binding in first] == ["mcp__demo__version_1"]

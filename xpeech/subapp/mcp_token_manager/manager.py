@@ -5,7 +5,6 @@ import hmac
 import secrets
 import time
 from dataclasses import dataclass, field
-from enum import Enum
 from weakref import WeakValueDictionary
 
 from loguru import logger
@@ -24,12 +23,6 @@ RETRY_INTERVAL = 60
 MIN_LINK_VALIDITY_SECONDS = 60
 AUTHORIZATION_ATTEMPT_SECONDS = 300
 MCP_OAUTH2_CALLBACK_PREFIX = "/mcp/oauth2/callback/"
-
-
-class Anonymous(Enum):
-    """MCP 服务接受匿名连接，调用方可以直接使用工具。"""
-
-    ALLOWED = "anonymous"
 
 
 @dataclass
@@ -133,7 +126,7 @@ class TokenManager:
 
     async def resolve(
         self, key: Key, *, start_authorization: bool,
-    ) -> Token | Pending | AuthorizationAttempt | Anonymous | None:
+    ) -> Token | Pending | AuthorizationAttempt | None:
         """优先返回有效令牌。后台查询缺少令牌时返回 None，主动授权才会生成链接。"""
         async with self._lock(key):
             row = self.store.load_token(key)
@@ -152,7 +145,7 @@ class TokenManager:
                 return None
             return await self._start_discovery(key)
 
-    async def _start_discovery(self, key: Key) -> AuthorizationAttempt | Pending | Anonymous:
+    async def _start_discovery(self, key: Key) -> AuthorizationAttempt | Pending:
         """复用待确认链接，或从远端发现授权方式并发起新请求。调用方已持锁。"""
         name = key[0]
         server = self.servers[name]
@@ -174,9 +167,6 @@ class TokenManager:
                 provider = await discovery.discover(
                     server.url, scopes=[*config.scopes, *additional_scopes],
                 )
-                if provider is None:
-                    self._discard_pending(key)
-                    return Anonymous.ALLOWED
                 registration = await discovery.register(
                     provider, config, None if provider.device_url else redirect_uri,
                 )
@@ -210,7 +200,7 @@ class TokenManager:
     async def complete_authorization(
         self, callback_name: str, state: str, code: str | None, *, issuer: str | None = None,
     ) -> bool:
-        """根据回调路径和 state 确认服务及发起人，校验颁发者后换取令牌并验证工具列表。"""
+        """根据回调路径和 state 确认服务及发起人，校验颁发者后换取并保存令牌。"""
         key = self.states.get(state)
         if key is None or self.callback_servers.get(callback_name) != key[0]:
             return False
@@ -231,7 +221,6 @@ class TokenManager:
             token = await authorization_code.request_token(
                 registration, self.servers[key[0]].oauth2.client_secret, code=code, code_verifier=attempt.code_verifier,
             )
-            await common.verify_connection(registration.resource, token.access_token)
             self._save_token(key, token, registration, " ".join(registration.scopes))
             return True
 
@@ -260,9 +249,7 @@ class TokenManager:
                 return
             self._schedule_poll(key, pending, registration)
         else:
-            # 设备码已兑换，验证连接失败时也不能再次轮询。
             self.device_grants.pop(key)
-            await common.verify_connection(registration.resource, result.access_token)
             self._save_token(key, result, registration, " ".join(registration.scopes))
 
     async def _refresh(self, key: Key, token: Token) -> Token | None:

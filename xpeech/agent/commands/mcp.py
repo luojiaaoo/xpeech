@@ -17,10 +17,10 @@ if TYPE_CHECKING:
 
 
 async def _resolve(client: httpx.AsyncClient, name: str) -> str | None:
-    """为单个服务生成授权提示。已授权或可匿名访问时省略该服务。"""
+    """为单个服务生成授权提示。已有有效令牌时省略该服务。"""
     try:
         result = await resolve_mcp_token(client, name, start_authorization=True)
-        if "access_token" in result or result.get("anonymous") is True:
+        if "access_token" in result:
             # The access token belongs to the backend and must never enter a chat event.
             return None
         link = authorization_link(f"授权 {name}", result)
@@ -49,5 +49,5 @@ async def authorize_mcp(loop: "AgentLoop", message: InboundMessage) -> CommandRe
         results = await asyncio.gather(*(_resolve(client, name) for name in names))
     lines = [line for line in results if line is not None]
     if not lines:
-        return CommandReply(type="raw", content="当前可用的 OAuth2 MCP 服务均已授权或支持匿名访问。")
+        return CommandReply(type="raw", content="当前可用的 OAuth2 MCP 服务均已授权。")
     return CommandReply(type="markdown", content="\n\n".join(lines))

@@ -163,10 +163,10 @@ async def test_skills_and_always_prompt_filter_by_organization(monkeypatch, mock
 @pytest.mark.parametrize("user_organization", [None, "公司/研发/平台", "公司/销售/"])
 async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, tmp_path, user_organization):
     config = ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {
-        "public": {"command": "demo"},
-        "engineering": {"command": "demo", "filter": 'org("公司/研发/")'},
-        "sales": {"command": "demo", "filter": 'org("公司/销售/")'},
-        "other-channel": {"command": "demo", "filter": 'channel("other")'},
+        "public": {"transport": "stdio", "command": "demo"},
+        "engineering": {"transport": "stdio", "command": "demo", "filter": 'org("公司/研发/")'},
+        "sales": {"transport": "stdio", "command": "demo", "filter": 'org("公司/销售/")'},
+        "other-channel": {"transport": "stdio", "command": "demo", "filter": 'channel("other")'},
     }})
     requested = []
     discovered = []
@@ -208,11 +208,11 @@ async def test_mcp_filters_before_connections_status_and_discovery(monkeypatch, 
 
 def test_mcp_filter_is_preserved_in_cache_key(tmp_path):
     public = mcp_client.create_mcp_registration_from_config(
-        "demo", MCPServerSettings(command="demo"), workspace=tmp_path,
+        "demo", MCPServerSettings(transport="stdio", command="demo"), workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     private = mcp_client.create_mcp_registration_from_config(
-        "demo", MCPServerSettings(command="demo", filter='org("公司/")'), workspace=tmp_path,
+        "demo", MCPServerSettings(transport="stdio", command="demo", filter='org("公司/")'), workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     assert private.config.filter == 'org("公司/")'

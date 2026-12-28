@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import time
 from collections.abc import AsyncIterator
@@ -12,8 +11,6 @@ import httpx
 import httpx2
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.integrations.httpx_client import OAuthError as AuthlibOAuthError
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
 from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 
 from ....utils.security.network import check_oauth_target
@@ -187,18 +184,3 @@ async def refresh_token(registration: TokenClient, configured_secret: SecretStr 
     async with oauth_client(registration, configured_secret) as client:
         response = await client.refresh_token(registration.token_url, refresh_token=token, resource=registration.resource)
     return parse_token_response(200, response, default_ttl=3600)
-
-
-async def verify_connection(url: str, token: str) -> None:
-    """保存令牌前用它执行 MCP 初始化和 tools/list，确认用户可以发现工具。"""
-    try:
-        async with asyncio.timeout(12), http_client(url) as client:
-            client.headers["Authorization"] = f"Bearer {token}"
-            async with (
-                streamable_http_client(url, http_client=client) as (read, write, _),
-                ClientSession(read, write) as session,
-            ):
-                await session.initialize()
-                await session.list_tools()
-    except Exception:  # noqa: BLE001 - MCP SDK errors may contain upstream response text.
-        raise OAuthError("mcp_verification_failed") from None

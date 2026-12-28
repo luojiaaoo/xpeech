@@ -144,7 +144,7 @@ def test_config_surfaces_validate_identically(source):
             with pytest.raises(ValueError):
                 SkillMetadata(name="demo", description="Demo", filter=source)
             with pytest.raises(ValueError):
-                MCPServerSettings(command="demo", filter=source)
+                MCPServerSettings(transport="stdio", command="demo", filter=source)
             return
     assert SkillMetadata(name="demo", description="Demo", filter=source).filter == source
-    assert MCPServerSettings(command="demo", filter=source).filter == source
+    assert MCPServerSettings(transport="stdio", command="demo", filter=source).filter == source

@@ -322,12 +322,12 @@ async def test_mcp_only_registers_public_and_matching_servers(
         {
             "mcp": {"token_manager_url": "http://manager:7884"},
             "mcp_servers": {
-                "public": {"command": "demo"},
-                "crm": {"command": "demo", "filter": 'channel("crm")'},
-                "erp": {"command": "demo", "filter": 'channel("erp")'},
-                "shared": {"command": "demo", "filter": 'channel("crm", "erp")'},
-                "other-user": {"command": "demo", "filter": 'user_id("other-user")'},
-                "my-server": {"command": "demo", "filter": 'user_id("tag-user", "alice")'},
+                "public": {"transport": "stdio", "command": "demo"},
+                "crm": {"transport": "stdio", "command": "demo", "filter": 'channel("crm")'},
+                "erp": {"transport": "stdio", "command": "demo", "filter": 'channel("erp")'},
+                "shared": {"transport": "stdio", "command": "demo", "filter": 'channel("crm", "erp")'},
+                "other-user": {"transport": "stdio", "command": "demo", "filter": 'user_id("other-user")'},
+                "my-server": {"transport": "stdio", "command": "demo", "filter": 'user_id("tag-user", "alice")'},
             }
         }
     )
@@ -414,12 +414,12 @@ async def test_user_id_skill_filter_in_list_and_context(monkeypatch, mock_builti
 
 def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
     public = mcp_client.create_mcp_registration_from_config(
-        "demo", MCPServerSettings(command="demo"), workspace=tmp_path,
+        "demo", MCPServerSettings(transport="stdio", command="demo"), workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     dedicated = mcp_client.create_mcp_registration_from_config(
         "demo",
-        MCPServerSettings(command="demo", filter='channel("crm")'),
+        MCPServerSettings(transport="stdio", command="demo", filter='channel("crm")'),
         workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )

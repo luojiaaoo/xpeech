@@ -142,6 +142,7 @@ filter: channel("crm") or org("公司/研发/", "公司/平台/") or user_id("al
 
 ```toml
 [tool.mcp_servers.crm-api]
+transport = "streamable-http"
 url = "https://crm.example.com/mcp"
 filter = 'channel("crm") and not org("公司/销售/")'
 ```
@@ -856,7 +857,7 @@ Agent 可调用无参数的 `list_deferred_or_unready_mcp_servers` 工具，查�
 
 查询只读取本地状态，不等待连接或探测远端。普通服务在工具已就绪（`ready`）、已重连但尚未重新发现工具（`connected`）或连接因空闲被回收（`idle`）时省略。延迟加载的服务始终列出。
 `idle` 时无需等待，已注册的工具可照常搜索和调用，调用时自动重连。
-未配置 HTTP 请求头或令牌命令的远程 HTTPS Streamable HTTP MCP 默认支持 OAuth 自动发现。可匿名连接的服务直接加载工具。需要授权时，状态为 `authorization_required`，用户发送 `/mcp-auth` 获取链接。
+仅显式配置 `oauth2` 的 MCP 服务参与 OAuth2 发现和 `/mcp-auth`。匿名服务配置 `transport` 和 `url` 即可直接加载工具。启用 OAuth2 的服务需要授权时，状态为 `authorization_required`，用户发送 `/mcp-auth` 获取链接。
 MCP 令牌服务的 `POST /v1/token/resolve` 接收 `mcp_name` 和 `start_authorization`。后台发现传 `false`，`/mcp-auth` 传 `true`。
 其他状态包括正在连接或发现工具（`connecting`）、上次连接或发现失败（`unavailable`）和未连接（`disconnected`）。连接失败后，下次对话会立即在后台重新连接，无需等待固定冷却时间。并发会话共享正在进行的连接和工具发现任务。
 
@@ -866,6 +867,7 @@ MCP 令牌服务的 `POST /v1/token/resolve` 接收 `mcp_name` 和 `start_author
 
 ```toml
 [tool.mcp_servers.crm]
+transport = "streamable-http"
 url = "https://mcp.example.com/mcp"
 
 [tool.mcp_servers.crm.oauth2]
@@ -874,21 +876,25 @@ url = "https://mcp.example.com/mcp"
 # scopes = ["crm:read"]
 ```
 
-支持动态注册的服务可省略 `.oauth2`。如需调整凭据或 scope，在 `.oauth2` 子表配置。声明 `.oauth2` 的服务必须是远程 HTTP MCP，并禁止使用 stdio、`command_authorization_token_template` 和 `headers`。令牌服务收到 HTTP 401 后，根据挑战响应和 well-known 元数据发现 OAuth 服务。每次发起新授权时优先向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。OAuth scope 优先取服务的挑战值，缺省时使用受保护资源元数据，再与配置中的 `scopes` 合并去重。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+需要 OAuth2 时，在服务配置中写 `oauth2 = {}` 或声明上面的空子表。支持动态注册时空表即可，预注册凭据和额外 scope 填在子表内。服务须使用 `streamable-http` 或 `sse`，通过 HTTPS 连接并校验 TLS 证书，且不能同时配置 `command_authorization_token_template` 或 `headers`。SSE 使用 GET 建立事件流，向服务端公布的同源地址 POST 消息。两类请求均携带授权后的 Bearer 令牌。
 
-重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。取得令牌后，令牌服务使用 Bearer 令牌执行初始化和 `tools/list`。看到「MCP 授权成功」后重新发送原消息，backend 就会以当前用户身份连接。凭据到期前由令牌服务串行刷新。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
+令牌服务对 MCP 地址发出一次 GET 请求，只读取响应头。收到 `401` 时优先使用 `WWW-Authenticate` 中的同源 `resource_metadata` 地址。没有可用地址时依次查找服务路径和根路径下的 well-known 资源元数据。未发布资源元数据时，直接查询该地址的授权服务元数据。明确配置的 `scopes` 优先，其次使用挑战头的 `scope`，最后使用资源元数据中的 `scopes_supported`。
+
+每次发起新授权时优先向服务请求客户端 ID，无法动态取得 ID 时使用 `client_id`。机密客户端还需要 `client_secret`。授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+
+重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「MCP 授权成功」后重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。凭据到期前由令牌服务串行刷新。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
 授权码流程使用 `[tool.mcp]` 中的 `token_manager_url` 生成回调地址。例如，配置 `https://tokens.example.org` 后，服务 `auto_crm` 的回调地址为 `https://tokens.example.org/mcp/oauth2/callback/auto-crm`。预注册客户端需在服务商处登记完整回调地址。直接使用宿主机端口时，对外地址中的端口应与 `.env` 的 `MCP_TOKEN_MANAGER_PORT` 一致。通过反向代理访问时，填写代理的对外地址。令牌接口仍使用内部 JWT 鉴权。
 
 升级 Compose 部署时，删除 `[tool]` 下的旧字段 `mcp_token_manager_url`。在 `[tool.mcp]` 中将原来的 Docker 内网地址填入 `token_manager_internal_url`，并在 `token_manager_url` 中填写浏览器可访问的地址。
 
-内网和公网 HTTPS MCP 均自动发现 OAuth。MCP 域名的所有解析地址均为内网地址时，允许使用独立的内网授权服务。公网 MCP 的元数据、授权端点和重定向必须指向公网。两种情况都只需配置 MCP URL。
+内网和公网 HTTPS MCP 均可显式启用 OAuth2 自动发现。MCP 域名的所有解析地址均为内网地址时，允许使用独立的内网授权服务。公网 MCP 的元数据、授权端点和重定向必须指向公网。
 
 授权及凭据以已鉴权用户 ID 和 MCP 服务名为键。使用现有静态 `Authorization` 配置可显式接入共享账号。
 
 #### MCP OAuth 数据表
 
-令牌服务启动时在 PostgreSQL 中创建 `mcp_oauth_tokens` 表，主键为 `(mcp_name, user_id)`。授权成功并验证工具列表后，保存资源地址、已授予权限、令牌、有效期和下次维护时间。时间字段使用 Unix 秒。预注册客户端 ID 用于核对服务配置，密钥从配置读取。只有存在刷新令牌时，才会在 `refresh_client` JSON 列保存刷新所需的令牌端点、客户端身份、认证方式及动态密钥。访问令牌、刷新令牌和动态密钥均以明文保存，请限制数据库和备份的访问权限。刷新时原子更新令牌和刷新凭据。服务启动时清理已移除或关闭 OAuth2 的服务记录，令牌过期且无法刷新时删除对应记录。
+令牌服务启动时在 PostgreSQL 中创建 `mcp_oauth_tokens` 表，主键为 `(mcp_name, user_id)`。成功取得令牌后，保存资源地址、已授予权限、令牌、有效期和下次维护时间。时间字段使用 Unix 秒。预注册客户端 ID 用于核对服务配置，密钥从配置读取。只有存在刷新令牌时，才会在 `refresh_client` JSON 列保存刷新所需的令牌端点、客户端身份、认证方式及动态密钥。访问令牌、刷新令牌和动态密钥均以明文保存，请限制数据库和备份的访问权限。刷新时原子更新令牌和刷新凭据。服务启动时清理已移除或关闭 OAuth2 的服务记录，令牌过期且无法刷新时删除对应记录。
 
 待确认的授权链接、一次性 `state`、PKCE 验证值、设备码、轮询计划和追加权限请求保存在令牌服务内存中。重新获取链接失败时，原链接和设备码轮询在有效期内继续可用。重启后已签发的令牌仍可使用，未完成的授权需要重新发送 `/mcp-auth`。预注册机密客户端的颁发者和令牌端点仅在本次运行中绑定，重启后发起新授权时重新发现。
 
@@ -896,6 +902,7 @@ stdio Server 示例：
 
 ```toml
 [tool.mcp_servers.filesystem]
+transport = "stdio"
 description = "读写工作区文件；任务需要本地文件操作时可等待此服务就绪"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
@@ -948,8 +955,8 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 
 - `description`：可选的服务用途说明，默认空字符串。供模型在连接完成前判断当前任务是否需要等待此服务。
 - `command` / `args`：启动 stdio MCP Server 的命令和参数。
-- `url`：连接远程 MCP Server。`/sse` 结尾的地址使用 SSE transport，其他地址默认使用 streamable HTTP。
-- `transport`：可选，显式指定 `stdio`、`sse` 或 `streamable-http`。省略时按 `command` 或 URL 自动判断。
+- `transport`：必填，取值为 `stdio`、`sse` 或 `streamable-http`。升级时需为每个 MCP 服务补上对应的传输方式。
+- `url`：远程 MCP Server 的连接地址，使用 `sse` 或 `streamable-http` 时必填。
 - `env`：仅用于 stdio Server 的环境变量，例如 `env = { API_KEY = "your-key" }`；HTTP/SSE 不允许配置。禁止设置 `PATH` 和 `HOME`，两者统一由沙盒管理。
 - `command_authorization_token_template`：连接远程 MCP Server 前执行的取 token 命令，stdout 作为 `authorization_token`。
 - `user_scoped`：是否按用户隔离远程 MCP 连接，默认 `false`；stdio 始终按用户隔离，远程 MCP 配置 `command_authorization_token_template` 时也强制隔离。
@@ -970,7 +977,7 @@ stdio MCP、内置文件工具和 Shell 的相对路径基准保持一致。远�
 `${authorization_token}`。后两者由 `command_authorization_token_template` 的 stdout 提供。其他 MCP 配置不做
 运行时字符串替换。仅使用用户 ID 请求头而不配置取 token 命令时，需设置 `user_scoped = true`。
 
-stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离。远程 MCP 启用 OAuth2（含自动发现）、配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
+stdio MCP 始终按 `(user_id, workspace)` 缓存和隔离。远程 MCP 启用 OAuth2、配置 `command_authorization_token_template` 或 `user_scoped = true` 时同样隔离，
 各工作区独立续期和回收。其余远程 MCP 由不同用户共享配置相同的连接，使用 `<cache_path>/mcp/server__<sha256>` 作为 MCP roots。
 需要访问用户工作区的远程 MCP 应设置 `user_scoped = true`。两种模式均在最后一次成功连接、工具发现或
 MCP 工具调用后续期 20 分钟。空闲超时后自动关闭连接，正在连接、发现工具或执行调用时推迟回收。

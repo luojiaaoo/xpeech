@@ -1,8 +1,7 @@
 """MCP protected resource discovery and OAuth client registration."""
 
-from contextlib import suppress
 from dataclasses import dataclass
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 from mcp.client.auth.utils import (
@@ -12,10 +11,8 @@ from mcp.client.auth.utils import (
     create_oauth_metadata_request,
     extract_resource_metadata_from_www_auth,
     extract_scope_from_www_auth,
-    get_client_metadata_scopes,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, ProtectedResourceMetadata
-from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import AnyHttpUrl, ValidationError
 
 from ....config.settings import MCPOAuth2Config
@@ -55,42 +52,39 @@ class ClientRegistration(common.TokenClient):
     require_issuer: bool
 
 
-async def _initialize(client: httpx.AsyncClient, url: str) -> httpx.Response:
-    """匿名发送 MCP 初始化请求以获取授权挑战，成功建立的临时会话会立即关闭。"""
-    request_headers = {"Accept": "application/json, text/event-stream"}
-    async with client.stream("POST", url, headers=request_headers, follow_redirects=False, json={
-        "jsonrpc": "2.0", "method": "initialize", "id": 1,
-        "params": {"protocolVersion": LATEST_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": {"name": "Xpeech", "version": "1"}},
-    }) as response:
-        session_id = response.headers.get("Mcp-Session-Id") if response.is_success else None
-    if session_id:
-        with suppress(httpx.HTTPError):
-            async with client.stream("DELETE", url, headers={
-                **request_headers, "Mcp-Session-Id": session_id, "MCP-Protocol-Version": LATEST_PROTOCOL_VERSION,
-            }, follow_redirects=False):
-                pass
-    return response
+async def _resource_metadata(
+    client: httpx.AsyncClient, resource: str,
+) -> tuple[list[str], list[str]]:
+    """读取 GET 挑战头，优先使用同源的资源元数据地址，再尝试 well-known 路径。"""
+    async with client.stream("GET", resource, headers={"MCP-Protocol-Version": "2024-11-05"}) as response:
+        pointer = extract_resource_metadata_from_www_auth(response)
+        scope = extract_scope_from_www_auth(response) if response.status_code == 401 else None
+        metadata_url = None
+        if pointer:
+            target = response.url.join(pointer)
+            if (target.scheme, target.host, target.port) == (response.url.scheme, response.url.host, response.url.port):
+                metadata_url = str(target)
+    urls = build_protected_resource_metadata_discovery_urls(metadata_url, resource)
+    path = urlsplit(resource).path.rstrip("/")
+    if path:
+        urls.insert(-1, urljoin(resource, f"{path}/.well-known/oauth-protected-resource"))
+    try:
+        prm, raw = await _discover_document(client, urls, ProtectedResourceMetadata, "resource", resource)
+    except OAuthError as error:
+        if error.code != "invalid_metadata":
+            raise
+        return [resource], (scope or "").split()
+    return raw["authorization_servers"], (scope or "").split() or prm.scopes_supported or []
 
 
-async def discover(url: str, *, scopes: list[str] | None = None) -> Provider | None:
-    """匿名访问成功时返回 None。收到 401 后发现授权服务，合并挑战范围和配置范围。"""
+async def discover(url: str, *, scopes: list[str] | None = None) -> Provider:
+    """优先发现受保护资源声明的授权服务，未发布资源元数据时尝试直接发现授权服务。"""
     try:
         resource = str(https_url(url))
         async with common.http_client(resource) as client:
-            challenge = await _initialize(client, resource)
-            if challenge.status_code == 200 and challenge.headers.get("content-type", "").split(";", 1)[0] in {
-                "application/json", "text/event-stream",
-            }:
-                return None
-            if challenge.status_code != 401:
-                raise OAuthError("invalid_mcp_response")
-            prm_urls = build_protected_resource_metadata_discovery_urls(
-                extract_resource_metadata_from_www_auth(challenge), resource,
-            )
-            prm, raw = await _discover_document(client, prm_urls, ProtectedResourceMetadata, "resource", resource)
-            scope = get_client_metadata_scopes(extract_scope_from_www_auth(challenge), prm)
-            scopes = list(dict.fromkeys([*(scope or "").split(), *(scopes or [])]))
-            for issuer in raw["authorization_servers"]:
+            issuers, discovered_scopes = await _resource_metadata(client, resource)
+            scopes = list(dict.fromkeys(scopes or discovered_scopes))
+            for issuer in issuers:
                 provider = await _discover_provider(client, resource, issuer, scopes)
                 if provider is not None:
                     return provider

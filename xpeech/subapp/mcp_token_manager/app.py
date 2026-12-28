@@ -16,7 +16,7 @@ from ...config.settings import settings
 from ...utils.database import get_database_engine
 from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
 from .dao import Key, TokenStore
-from .manager import MCP_OAUTH2_CALLBACK_PREFIX, Anonymous, AuthorizationAttempt, TokenManager
+from .manager import MCP_OAUTH2_CALLBACK_PREFIX, AuthorizationAttempt, TokenManager
 from .oauth import OAuthError, Pending
 
 
@@ -98,7 +98,7 @@ async def health() -> dict[str, bool]:
 
 @app.post("/v1/token/resolve")
 async def token_resolve(payload: ResolveRequest, user_id: ManagerUser, request: Request, response: Response):
-    """返回可用令牌或匿名访问标记。需要用户授权时返回 HTTP 428 和可用的授权信息。"""
+    """返回可用令牌。需要用户授权时返回 HTTP 428 和可用的授权信息。"""
     manager: TokenManager = request.app.state.manager
     key = _key(manager, payload.mcp_name, user_id)
     try:
@@ -109,8 +109,6 @@ async def token_resolve(payload: ResolveRequest, user_id: ManagerUser, request: 
                                 headers={"Cache-Control": "no-store"}) from None
         raise HTTPException(502, "MCP OAuth2 provider request failed") from None
     response.headers["Cache-Control"] = "no-store"
-    if state is Anonymous.ALLOWED:
-        return {"anonymous": True}
     if state is None or isinstance(state, (Pending, AuthorizationAttempt)):
         detail = {"type": "authorization_required"}
         if state is not None:

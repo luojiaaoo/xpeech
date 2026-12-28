@@ -30,10 +30,15 @@ def public_url():
     return "https://tokens.example.org"
 
 
+@pytest.fixture
+def crm_transport():
+    return "streamable-http"
+
+
 @pytest_asyncio.fixture
-async def service(monkeypatch, public_url):
+async def service(monkeypatch, public_url, crm_transport):
     config = {
-        "url": "https://mcp.example.org/device",
+        "transport": "streamable-http", "url": "https://mcp.example.org/device",
         "oauth2": {"client_id": "client", "scopes": ["read"]},
     }
     tool = ToolConfig(mcp={
@@ -42,15 +47,15 @@ async def service(monkeypatch, public_url):
     }, mcp_servers={
         "crm": config, "orders": config,
         "auto_crm": {
-            "url": "https://mcp.example.org/protected",
+            "transport": crm_transport, "url": "https://mcp.example.org/protected",
             "oauth2": {"client_id": "fallback-id", "client_secret": "configured-secret", "scopes": ["read", "configured"]},
         },
-        "auto_only": {"url": "https://mcp.example.org/protected"},
+        "auto_only": {"transport": "streamable-http", "url": "https://mcp.example.org/protected", "oauth2": {}},
         "fixed": {
-            "url": "https://mcp.example.org/fixed",
+            "transport": "streamable-http", "url": "https://mcp.example.org/fixed",
             "oauth2": {"client_id": "fixed-id", "client_secret": "configured-secret"},
         },
-        "public": {"url": "https://mcp.example.org/public"},
+        "public": {"transport": "streamable-http", "url": "https://mcp.example.org/public"},
     })
     assert tool.mcp_servers["crm"].user_scoped
     monkeypatch.setattr(settings, "tool", tool)
@@ -77,50 +82,66 @@ def auth(user="alice"):
 ])
 def test_explicit_oauth2_rejects_conflicting_mcp_config(option, value):
     with pytest.raises(ValidationError, match="stdio" if option in {"transport", "command"} else option):
-        MCPServerSettings.model_validate({"url": "https://mcp.example.org/mcp", "oauth2": {}, option: value})
+        MCPServerSettings.model_validate({"transport": "streamable-http", "url": "https://mcp.example.org/mcp", "oauth2": {}, option: value})
 
 
 def test_discovery_oauth2_fields_belong_to_the_oauth2_subtable():
     url = "https://mcp.example.org/mcp"
-    assert MCPServerSettings(url=url).oauth2 is not None
-    assert MCPServerSettings(url=url, oauth2={}).oauth2 is not None
+    public = MCPServerSettings(transport="streamable-http", url=url)
+    assert public.oauth2 is None and not public.user_scoped
+    protected = MCPServerSettings(transport="streamable-http", url=url, oauth2={})
+    assert protected.oauth2 is not None and protected.user_scoped
     with pytest.raises(ValidationError, match="enabled"):
-        MCPServerSettings(url=url, oauth2={"enabled": False})
+        MCPServerSettings(transport="streamable-http", url=url, oauth2={"enabled": False})
     headers = {"X-Workspace": "crm"}
-    ordinary = MCPServerSettings(url=url, headers=headers)
+    ordinary = MCPServerSettings(transport="streamable-http", url=url, headers=headers)
     assert ordinary.headers == headers and ordinary.oauth2 is None
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        MCPServerSettings.model_validate({"url": url, "client_id": "misplaced", "scopes": ["read"]})
+        MCPServerSettings.model_validate({"transport": "streamable-http", "url": url, "client_id": "misplaced", "scopes": ["read"]})
 
 
 @pytest.mark.parametrize("config", [
-    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"token_url": "https://auth.example.org"}}}},
-    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"device_code": {}}}}},
+    {"mcp_servers": {"crm": {"transport": "streamable-http", "url": "https://mcp.example.org", "oauth2": {"token_url": "https://auth.example.org"}}}},
+    {"mcp_servers": {"crm": {"transport": "streamable-http", "url": "https://mcp.example.org", "oauth2": {"device_code": {}}}}},
     {"mcpServers": {"crm": {}}},
-    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"client-id": "client"}}}},
-    {"mcp_servers": {"crm": {"url": "https://mcp.example.org", "oauth2": {"client-secret": "secret"}}}},
+    {"mcp_servers": {"crm": {"transport": "streamable-http", "url": "https://mcp.example.org", "oauth2": {"client-id": "client"}}}},
+    {"mcp_servers": {"crm": {"transport": "streamable-http", "url": "https://mcp.example.org", "oauth2": {"client-secret": "secret"}}}},
 ])
 def test_mcp_config_rejects_legacy_keys(config):
     with pytest.raises(ValidationError):
         ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, **config})
 
 
+@pytest.fixture
+def sse_auth_on_post():
+    return False
+
+
 @pytest_asyncio.fixture
-async def discovered_provider(monkeypatch, request):
+async def discovered_provider(monkeypatch, request, sse_auth_on_post):
     events = []
     issuer = "https://auth.example.org/tenant"
     token_url = "https://token.example.org/exchange"
     pkce = getattr(request, "param", {"code_challenge_methods_supported": ["S256"]})
+    messages = asyncio.Queue()
+
+    class EventStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"event: endpoint\ndata: /messages\n\n"
+            while True:
+                yield b"event: message\ndata: " + await messages.get() + b"\n\n"
 
     def respond(request):
         host, path = request.url.host, request.url.path
         authorization = request.headers.get("authorization")
         payload = json.loads(request.content) if request.headers.get("content-type") == "application/json" else None
         events.append((request.method, host, path, authorization, payload))
-        if host == "mcp.example.org" and path in {"/protected", "/fixed", "/public", "/device"}:
+        if host == "mcp.example.org" and path in {"/protected", "/fixed", "/public", "/device", "/messages"}:
+            if request.method == "GET" and (authorization or sse_auth_on_post):
+                return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=EventStream())
             if path != "/public" and not authorization:
                 challenge = 'Bearer resource_metadata="https://mcp.example.org/metadata", scope="read challenge"'
-                return httpx.Response(401, headers={"WWW-Authenticate": challenge if path == "/protected" else "Bearer"})
+                return httpx.Response(401, headers={"WWW-Authenticate": challenge if path in {"/protected", "/messages"} else "Bearer"})
             if payload["method"] == "initialize":
                 result = {"protocolVersion": payload["params"]["protocolVersion"], "capabilities": {"tools": {}},
                           "serverInfo": {"name": "example", "version": "1"}}
@@ -128,12 +149,18 @@ async def discovered_provider(monkeypatch, request):
                 result = {"tools": [{"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}}]}
             else:
                 return httpx.Response(202)
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result})
-        if host == "mcp.example.org" and path in {"/metadata", "/.well-known/oauth-protected-resource/fixed"}:
-            resource = "protected" if path == "/metadata" else "fixed"
+            reply = {"jsonrpc": "2.0", "id": payload["id"], "result": result}
+            if path == "/messages":
+                messages.put_nowait(json.dumps(reply).encode())
+                return httpx.Response(202)
+            return httpx.Response(200, json=reply)
+        if host == "mcp.example.org" and path in {
+            "/metadata", "/.well-known/oauth-protected-resource/fixed", "/.well-known/oauth-protected-resource/protected",
+        }:
+            resource = "fixed" if path.endswith("/fixed") else "protected"
             return httpx.Response(200, json={
                 "resource": f"https://mcp.example.org/{resource}", "authorization_servers": [issuer],
-                "scopes_supported": ["fallback-scope"],
+                "scopes_supported": ["fallback-scope"] if resource == "fixed" else ["read", "write"],
             })
         if host == "mcp.example.org" and path == "/.well-known/oauth-protected-resource/device":
             return httpx.Response(200, json={
@@ -179,9 +206,12 @@ async def discovered_provider(monkeypatch, request):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("crm_transport", "sse_auth_on_post"), [
+    ("streamable-http", False), ("sse", False), ("sse", True),
+])
 @pytest.mark.parametrize("public_url", ["https://tokens.example.org", "http://tokens.example.org:18884/"])
 async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
-    service, discovered_provider, monkeypatch, tmp_path, public_url,
+    service, discovered_provider, monkeypatch, tmp_path, public_url, crm_transport, sse_auth_on_post,
 ):
     client, service_manager, clock = service
     _, events, issuer = discovered_provider
@@ -204,29 +234,29 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
     protected = await get_registration("auto_crm")
     bob = await get_registration("auto_crm", "bob")
     try:
+        assert "public" not in service_manager.servers
         assert len(await public.start_tool_discovery()) == 1
         assert not await protected.start_tool_discovery()
         assert protected.get_status()["status"] == "authorization_required"
-        assert (await client.post("/v1/token/resolve", headers=auth(), json={
-            "mcp_name": "public", "start_authorization": True,
-        })).json() == {"anonymous": True}
+        events.clear()
         start = {"mcp_name": "auto_crm", "start_authorization": True}
         message = InboundMessage(
             user_id="alice", channel="web_client", session_id="session", sender_name="Alice",
             content=[{"text": "/mcp-auth"}], files=[], session_metadata={},
         )
         reply = await mcp.authorize_mcp(SimpleNamespace(user_organization=None), message)
+        assert all(event[0] == "GET" for event in events if event[1] == "mcp.example.org")
+        assert any(event[2] == "/.well-known/oauth-protected-resource/protected" for event in events) == sse_auth_on_post
         assert reply.type == "markdown"
         link = next(line for line in reply.content.splitlines() if line.startswith("[授权 auto_crm]("))
         query = parse_qs(urlsplit(link.removeprefix("[授权 auto_crm](").removesuffix(")")).query)
         assert query["client_id"] == ["dynamic-id"]
-        assert query["scope"] == ["read challenge configured"]
+        assert query["scope"] == ["read configured"]
         assert query["resource"] == ["https://mcp.example.org/protected"]
         assert query["code_challenge_method"] == ["S256"]
         assert query["redirect_uri"] == [f"{public_url.rstrip('/')}/mcp/oauth2/callback/auto-crm"]
         callback = query["redirect_uri"][0]
-        registration = next(event[4] for event in events if event[2] == "/register")
-        assert registration["redirect_uris"] == [callback]
+        assert any(event[2] == "/register" and event[4]["redirect_uris"] == [callback] for event in events)
         good = {"state": query["state"][0], "code": "alice", "iss": issuer}
         invalid = [{**good, "state": "wrong"}, {**good, "iss": "https://wrong.example.org"}, {**good, "iss": ""}]
         for params in invalid:
@@ -241,13 +271,19 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert exchange["redirect_uri"] == query["redirect_uri"]
         assert "client_secret" not in exchange
         assert create_s256_code_challenge(exchange["code_verifier"][0]) == query["code_challenge"][0]
-        assert any(event[3] == "Bearer access-alice" and event[4]["method"] == "tools/list" for event in events if event[4])
+        assert not any(event[3] == "Bearer access-alice" for event in events)
+        assert all(event[0] == "GET" for event in events if event[1] == "mcp.example.org")
         assert len(await protected.start_tool_discovery()) == 1
+        assert any(event[3] == "Bearer access-alice" and event[4]["method"] == "tools/list" for event in events if event[4])
+        if crm_transport == "sse":
+            assert sum(event[:4] == ("GET", "mcp.example.org", "/protected", "Bearer access-alice")
+                       for event in events) == 1
+            assert all(event[3] == "Bearer access-alice" for event in events if event[2] == "/messages" and event[3])
         assert not await bob.start_tool_discovery()
         assert bob.get_status()["status"] == "authorization_required"
         key = ("auto_crm", "alice")
         token, next_action = service_manager.store.load_token(key)
-        assert token.scope == "read challenge configured"
+        assert token.scope == "read configured"
         clock.now = next_action
         await asyncio.gather(service_manager.process_due(key), service_manager.process_due(key))
         refreshes = [event[4] for event in events if event[0] == "form" and event[4]["grant_type"] == ["refresh_token"]]
@@ -296,7 +332,7 @@ async def test_discovery_falls_back_to_configured_client_and_well_known_metadata
 @pytest.mark.parametrize(("discovered_provider", "use_pkce"), [
     ({"code_challenge_methods_supported": ["S256"]}, True), ({}, False),
 ], indirect=["discovered_provider"], ids=["s256", "no-pkce-declaration"])
-async def test_url_only_dynamic_registration_and_one_time_browser_callback(service, discovered_provider, use_pkce):
+async def test_empty_oauth2_dynamic_registration_and_one_time_browser_callback(service, discovered_provider, use_pkce):
     client, _, _ = service
     _, events, issuer = discovered_provider
     response = await client.post("/v1/token/resolve", headers=auth(), json={
@@ -305,6 +341,7 @@ async def test_url_only_dynamic_registration_and_one_time_browser_callback(servi
     assert response.status_code == 428
     query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
     assert query["client_id"] == ["dynamic-id"]
+    assert query["scope"] == ["read challenge"]
     params = {"code": "browser", "state": query["state"][0], "iss": issuer}
     assert (await client.get("/mcp/oauth2/callback/auto-crm", params=params)).status_code == 400
     callback = urlsplit(query["redirect_uri"][0]).path
@@ -321,7 +358,7 @@ async def test_url_only_dynamic_registration_and_one_time_browser_callback(servi
 
 @pytest.mark.asyncio
 async def test_private_mcp_and_separate_sso(service, discovered_provider, monkeypatch):
-    client, _, _ = service
+    client, service_manager, _ = service
     _, events, issuer = discovered_provider
 
     async def resolve(host, port, **kwargs):
@@ -338,8 +375,8 @@ async def test_private_mcp_and_separate_sso(service, discovered_provider, monkey
         "state": query["state"][0], "code": "private", "iss": issuer,
     })
     assert callback.status_code == 200
-    assert any(event[3] == "Bearer access-private" and event[4]["method"] == "tools/list"
-               for event in events if event[4])
+    assert not any(event[3] == "Bearer access-private" for event in events)
+    assert service_manager.store.load_token(("auto_only", "alice"))[0].access_token == "access-private"
 
 
 @pytest.mark.asyncio
@@ -566,7 +603,7 @@ async def test_device_poll_and_rotation(service, discovered_provider, monkeypatc
         (200, {"access_token": "third", "expires_in": 120}),
     ])
 
-    transport, _, _ = discovered_provider
+    transport, events, _ = discovered_provider
 
     async def provider(request):
         if request.url.host != "device.example.org" or request.method != "POST":
@@ -602,6 +639,7 @@ async def test_device_poll_and_rotation(service, discovered_provider, monkeypatc
     assert calls[2]["device_code"] == ["private"]
     response = await client.post("/v1/token/resolve", headers=auth(), json=lookup)
     assert response.json()["access_token"] == "first"
+    assert not any(event[3] == "Bearer first" for event in events)
     service_manager = manager.TokenManager(dao.TokenStore(service_manager.store.engine), service_manager.servers)
     clock.now += 60
     await asyncio.gather(service_manager.process_due(key), service_manager.resolve(key, start_authorization=False))

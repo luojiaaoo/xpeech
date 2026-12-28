@@ -169,6 +169,7 @@ token_manager_url = "https://mcp-token.example.com"
 token_manager_internal_url = "http://mcp-token-manager:7884"
 
 # [tool.mcp_servers.filesystem]
+# transport = "stdio"
 # description = "读写工作区文件；任务需要本地文件操作时可等待此服务就绪"
 # command = "npx"
 # stdio 始终按 (user_id, workspace) 隔离，不受 user_scoped 设置影响。
@@ -184,6 +185,7 @@ token_manager_internal_url = "http://mcp-token-manager:7884"
 
 # Docker 镜像内置 Lightpanda，stdio MCP 按用户隔离，lightpanda 技能说明工具用法。
 [tool.mcp_servers.lightpanda]
+transport = "stdio"
 description = "打开网页、读取动态内容并与页面交互"
 command = "/usr/local/bin/lightpanda"
 args = ["mcp"]
@@ -204,9 +206,9 @@ tool_timeout = 120
 # defer_loading = true # 用 tool_search 查询工具定义，用 tool_call 调用；默认 false
 # filter = 'channel("crm") or org("company/engineering/") or user_id("alice", "bob")' # 省略表示公共 MCP；表达式求值为真才连接并注册，语法见 README。
 # url = "https://mcp.example.com/sse"
-# transport = "sse" # stdio / sse / streamable-http
+# transport = "sse" # 必填，远程服务使用 sse 或 streamable-http
 # command_authorization_token_template = "curl --fail --silent 'https://auth.example.com/token?user_id=${user_id}'"
-# user_scoped = false # 自动 OAuth、令牌命令及 true 按用户隔离；连接空闲 20 分钟回收。
+# user_scoped = false # 配置 oauth2、令牌命令或设为 true 时按用户隔离；连接空闲 20 分钟回收。
 # headers = { Authorization = "Bearer ${authorization_token}", X-User-ID = "$user_id" }
 # verify_tls = false # 仅用于自签名证书；生产环境优先安装并信任内部 CA
 # enabled_tools = ["*"]
@@ -215,15 +217,17 @@ tool_timeout = 120
 # connect_timeout = 30
 # tool_timeout = 120
 
-# 远程 HTTPS Streamable HTTP MCP。需要登录时，用户发送 /mcp-auth。
+# 远程 HTTPS MCP。按服务协议填写 transport，匿名服务省略 oauth2。
 # [tool.mcp_servers.crm]
+# transport = "streamable-http" # 或 "sse"
 # url = "https://mcp.example.com/mcp"
 
-# 声明 .oauth2 后，该服务不能使用 stdio、command_authorization_token_template 或 headers。
+# 需要 OAuth2 时取消下一行的注释。空表启用自动发现和动态注册，用户发送 /mcp-auth 获取授权链接。
+# 启用 OAuth2 时须校验 TLS，且不能使用 command_authorization_token_template 或 headers。
 # [tool.mcp_servers.crm.oauth2]
 # client_id = "your-client-id" # 动态注册无法获得 client_id 时的预注册值
 # client_secret = "your-client-secret" # 仅用于预注册的机密客户端
-# scopes = ["crm:read"] # 与服务发现得到的 scope 合并去重
+# scopes = ["crm:read"] # 显式指定授权范围，省略时使用服务发现的 scope
 
 [feishu]
 app_id = "cli_aa8fcbaccae41cba"

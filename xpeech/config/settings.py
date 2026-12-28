@@ -175,6 +175,9 @@ class ToolConfig(BaseModel):
         return servers
 
 
+MCPTransport = Literal["stdio", "sse", "streamable-http"]
+
+
 class MCPServerSettings(BaseModel):
     """MCP 服务的连接、授权和工具注册设置。"""
 
@@ -185,10 +188,10 @@ class MCPServerSettings(BaseModel):
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] | None = Field(default=None, description="stdio MCP 环境变量；PATH 和 HOME 由沙盒管理，不允许配置")
     url: str | None = None
-    transport: Literal["stdio", "sse", "streamable-http"] | None = None
+    transport: MCPTransport
     command_authorization_token_template: str | None = None
     oauth2: "MCPOAuth2Config | None" = None
-    user_scoped: bool = Field(default=False, description="按用户隔离远程 MCP 连接；stdio 或配置 command_authorization_token_template 时强制隔离")
+    user_scoped: bool = Field(default=False, description="按用户隔离远程 MCP 连接；stdio、OAuth2 或令牌命令强制隔离")
     headers: dict[str, str] | None = None
     verify_tls: bool = True
     enabled_tools: list[str] = Field(default_factory=lambda: ["*"])
@@ -208,7 +211,7 @@ class MCPServerSettings(BaseModel):
 
     @model_validator(mode="after")
     def validate_transport_settings(self) -> "MCPServerSettings":
-        """检查传输方式与认证配置，为支持自动发现的服务启用用户隔离。"""
+        """检查传输方式与认证配置，为显式启用 OAuth2 的服务启用用户隔离。"""
         if self.oauth2 is not None:
             if self.command is not None or self.transport == "stdio" or not self.url:
                 raise ValueError("MCP oauth2 requires a remote HTTP server and cannot use stdio")
@@ -217,22 +220,17 @@ class MCPServerSettings(BaseModel):
             if self.headers is not None:
                 raise ValueError("MCP oauth2 cannot be combined with headers")
 
-        # 只有可安全探测的远程连接默认启用 OAuth2。具体授权方式由远端元数据决定。
-        can_discover = (
-            self.command is None and self.verify_tls and self.url
-            and urlsplit(self.url).scheme == "https"
-            and self.transport in {None, "streamable-http"}
-            and (self.transport == "streamable-http" or not self.url.rstrip("/").endswith("/sse"))
-            and self.command_authorization_token_template is None and self.headers is None
-        )
-        if can_discover:
+            if not self.verify_tls:
+                raise ValueError("MCP OAuth2 requires TLS certificate verification")
             https_url(self.url)
-            self.oauth2 = self.oauth2 or MCPOAuth2Config()
             self.user_scoped = True
-        elif self.oauth2 is not None:
-            raise ValueError("MCP OAuth2 discovery requires a verified HTTPS Streamable HTTP server")
+        if self.transport == "stdio":
+            if not self.command or self.url is not None:
+                raise ValueError("MCP stdio requires command and cannot use url")
+        elif not self.url or self.command is not None:
+            raise ValueError("MCP sse and streamable-http require url and cannot use command")
         if self.env is not None:
-            if not self.command or self.transport not in (None, "stdio"):
+            if self.transport != "stdio":
                 raise ValueError("MCP env is only supported for stdio servers")
             for name in ("PATH", "HOME"):
                 if name in self.env:

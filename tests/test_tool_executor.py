@@ -197,7 +197,7 @@ class TestToolExecutor:
         assert ToolConfig(mcp={"token_manager_url": "http://manager:7884"}).max_result_chars == 10_000
         assert ToolConfig(mcp={"token_manager_url": "http://manager:7884"}).max_tool_timeout == 300
         with pytest.raises(ValidationError, match="max_result_chars"):
-            MCPServerSettings(command="mcp-server", max_result_chars=1_000)
+            MCPServerSettings(transport="stdio", command="mcp-server", max_result_chars=1_000)
         with pytest.raises(ValidationError, match="max_tool_timeout"):
             ToolConfig(mcp={"token_manager_url": "http://manager:7884"}, max_tool_timeout=0)
 

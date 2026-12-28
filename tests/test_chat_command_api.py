@@ -63,14 +63,14 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
 ])
 def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monkeypatch, channel, state):
     client, _, _ = chat_command_client
-    server = {"url": "https://mcp.example.test"}
+    server = {"transport": "streamable-http", "url": "https://mcp.example.test", "oauth2": {}}
     servers = {
         "crm": {**server, "filter": f'channel("{channel}") and org("研发/") and user_id("alice")'},
         "orders": server,
         "authorized": server,
         "failed": server,
         "hidden": {**server, "filter": 'user_id("bob")'},
-        "public": {"url": "https://public.example.test"},
+        "public": {"transport": "streamable-http", "url": "https://public.example.test"},
     }
     monkeypatch.setattr(settings, "tool", ToolConfig(
         mcp={"token_manager_url": "https://tokens.example.org", "token_manager_internal_url": "http://manager:7884/"},
@@ -88,8 +88,6 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         assert payload["start_authorization"] is True
         name = payload["mcp_name"]
         calls.append(name)
-        if name == "public":
-            return httpx.Response(200, json={"anonymous": True})
         if state == "authorized" or name == "authorized":
             return httpx.Response(200, json={"access_token": "secret"})
         if name == "failed":
@@ -115,9 +113,9 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         assert not calls
         assert json.loads(command["context"]) == {"type": "raw", "content": "当前没有可用的 OAuth2 MCP 服务。"}
         return
-    assert sorted(calls) == ["authorized", "crm", "failed", "orders", "public"]
+    assert sorted(calls) == ["authorized", "crm", "failed", "orders"]
     if state == "authorized":
-        assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权或支持匿名访问。"}
+        assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权。"}
         return
     content = (
         "[授权 crm](https://auth.example.test/device?code=%28ABCD%29)\n\n"
