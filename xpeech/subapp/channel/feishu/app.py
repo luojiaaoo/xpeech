@@ -8,8 +8,7 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
-from ....agent.server.auth import require_internal_jwt
-from ....agent.server.dependencies import internal_user_id
+from ....agent.server.auth import require_feishu_schedule_user
 from ....agent.tools.schedule.schema import (
     FeishuScheduleCreateRequest,
     ScheduleCancelResponse,
@@ -55,7 +54,8 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
-router = APIRouter(dependencies=[Depends(require_internal_jwt)])
+router = APIRouter()
+ScheduleUser = Annotated[str, Depends(require_feishu_schedule_user)]
 
 
 @app.get("/health", include_in_schema=False)
@@ -70,7 +70,7 @@ async def health():
 @router.post("/schedules", response_model=ScheduleResponse)
 async def create_schedule(
     request: FeishuScheduleCreateRequest,
-    user_id: Annotated[str, Depends(internal_user_id)],
+    user_id: ScheduleUser,
 ):
     def create():
         job = schedule_feishu_task(user_id=user_id, **request.model_dump())
@@ -83,12 +83,12 @@ async def create_schedule(
 
 
 @router.get("/schedules", response_model=ScheduleListResponse)
-async def list_schedules(user_id: Annotated[str, Depends(internal_user_id)]):
+async def list_schedules(user_id: ScheduleUser):
     return ScheduleListResponse(tasks=await ensure_async(list_scheduled_tasks)(user_id))
 
 
 @router.delete("/schedules/{job_id}", response_model=ScheduleCancelResponse)
-async def delete_schedule(job_id: str, user_id: Annotated[str, Depends(internal_user_id)]):
+async def delete_schedule(job_id: str, user_id: ScheduleUser):
     try:
         await ensure_async(cancel_scheduled_task)(user_id=user_id, job_id=job_id)
     except ValueError as exc:

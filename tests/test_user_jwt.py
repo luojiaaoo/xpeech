@@ -10,7 +10,12 @@ from xpeech.agent.loop import AgentLoop, PendingAnswer
 from xpeech.agent.server.api import app
 from xpeech.config.settings import settings
 from xpeech.utils.jwt_auth import (
-    ChannelToken, InternalToken, VerifyChannelToken, create_token, verify_token,
+    FEISHU_SCHEDULE_AUDIENCE,
+    ChannelToken,
+    InternalUserToken,
+    VerifyChannelToken,
+    create_token,
+    verify_token,
 )
 
 
@@ -161,8 +166,7 @@ def test_external_openapi_has_no_user_identity_parameters():
         assert names.isdisjoint({"user_id", "x-user-id"})
 
 
-@pytest.mark.parametrize("user_id", ["alice", "", "trusted/internal-user"])
-def test_internal_user_parameters_are_used_directly(user_id, monkeypatch):
+def test_feishu_schedule_uses_only_signed_subject(monkeypatch):
     from xpeech.subapp.channel.feishu import app as feishu_service
 
     observed = []
@@ -172,9 +176,9 @@ def test_internal_user_parameters_are_used_directly(user_id, monkeypatch):
         return []
 
     monkeypatch.setattr(feishu_service, "list_scheduled_tasks", list_tasks)
-    token = create_token(InternalToken())
+    token = create_token(InternalUserToken("alice", FEISHU_SCHEDULE_AUDIENCE))
     response = TestClient(feishu_service.app).get(
-        "/schedules", headers={"Authorization": f"Bearer {token}", "x-user-id": user_id},
+        "/schedules?user_id=bob", headers={"Authorization": f"Bearer {token}", "x-user-id": "bob"},
     )
     assert response.status_code == 200
-    assert observed == [user_id]
+    assert observed == ["alice"]

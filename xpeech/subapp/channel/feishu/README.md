@@ -48,7 +48,8 @@
 
 相关回归测试：`tests/test_feishu.py`、`tests/test_feishu_tool_delivery.py`、`tests/test_feishu_tool_formatting.py`、`tests/test_channel_helper.py`。
 
-任务管理 API 使用内部 JWT 和 `x-user-id`：`POST /schedules` 返回 `{"task": {...}}`，
+任务管理 API 要求内部 JWT 带有 `aud=xpeech:feishu-schedule`，从验签后的 `sub` 读取用户 ID，忽略 `x-user-id`。
+`POST /schedules` 返回 `{"task": {...}}`，
 `GET /schedules` 返回 `{"tasks": [...]}`，`DELETE /schedules/{job_id}` 返回
 `{"job_id": "...", "cancelled": true}`。飞书通道的交互聊天和非交互任务均可使用创建单次任务、创建周期任务、查看和取消任务这四个工具。
 

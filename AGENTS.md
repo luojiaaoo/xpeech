@@ -100,6 +100,7 @@ secret_key = "replace-with-a-different-feishu-random-value"
 聊天、追问、文件、技能接口必须使用同时带 channel `kid` 和用户 `sub` 的 JWT；
 对外接口忽略 `x-user-id` 请求头；
 `/statistics` 及其子接口、飞书任务管理 API 使用内部 JWT，通过 `jwt.secret_key` 验签。
+飞书任务管理 API 还要求 `aud=xpeech:feishu-schedule` 和用户 `sub`，仅从验签后的 `sub` 读取用户 ID。
 
 自定义系统接入可在 `jwt.channels` 下配置独立通道，通道名就是 JWT header 的 `kid`：
 
@@ -431,7 +432,7 @@ BACKEND_REPLICAS=8 BACKEND_PORT=8080 WEB_CLIENT_PORT=8081 docker compose up -d -
 Nginx 仅按 JWT `sub` 做普通哈希分流；没有 `sub` 时正常轮询，不使用 `x-user-id` 参与路由。
 JWT 验签由 backend 负责。
 `/chat`、`/answer`、文件和技能请求必须使用用户 JWT，且 `sub` 保持一致；对外接口忽略 `x-user-id` 请求头。
-内部 JWT 仅用于服务鉴权；飞书任务管理 API 通过 `x-user-id` 传递用户身份，该请求直接访问飞书进程。
+backend 直接访问飞书任务管理 API，用内部用户 JWT 的 `sub` 传递用户身份。升级时需一起更新 backend 和 feishu。
 调整副本数或替换 backend 容器可能改变用户的映射，操作前应先等待
 正在进行的 SSE 会话结束。
 
@@ -579,7 +580,7 @@ Web 客户端为新会话生成 UUIDv7，不提供默认会话；只有飞书桥
 Web 前端和飞书定时任务会在每次同步执行前自动生成新 ID。Web 代理校验并原样转发前端传入的 `x-session-id`。
 飞书通道的流式聊天和 `/chat_sync` 均向模型提供后台任务工具
 `feishu_schedule_cron`、`feishu_schedule_once`、`feishu_schedule_list` 和 `feishu_schedule_cancel`。
-对外用户身份只使用 JWT `sub`；飞书任务管理请求通过 `x-user-id` 传递用户。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
+对外接口和飞书任务管理接口都从 JWT `sub` 读取用户身份。代码字段使用 `user_id`，Shell 通过 `SHELL_USER_JWT` 携带身份，
 OAuth2 用户标识配置使用 `user_id_claim`。
 
 会话历史按用户 ID 编码后的子目录隔离，保存在 `session_history_path` 目录中，文件名固定为
@@ -785,7 +786,7 @@ ORDER BY next_run_time;
 backend 通过 `api --feishu-url` 管理任务，飞书通过 `feishu --chat-url` 调用 `/chat_sync` 执行。
 Compose 将后者设置为 Nginx 地址。
 
-任务管理接口只接受内部 JWT，使用 `x-user-id` 指定当前用户；请求响应是结构化 JSON 对象：
+任务管理接口只接受带 `aud=xpeech:feishu-schedule` 和用户 `sub` 的内部 JWT，忽略 `x-user-id`。请求和响应使用 JSON。
 
 | 接口 | 请求 / 响应 |
 | --- | --- |
