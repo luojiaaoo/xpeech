@@ -56,6 +56,19 @@ services:
       retries: 6
       start_period: 20s
 
+  mcp-token-manager:
+    <<: *xpeech-service
+    command: ["mcp_token_manager", "--host", "0.0.0.0", "--port", "7884"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:7884/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
   backend:
     <<: *xpeech-service
     command: ["api", "--host", "0.0.0.0", "--port", "8080", "--feishu-url", "http://feishu:8090"]
@@ -103,7 +116,20 @@ services:
   nginx:
     image: nginx:1.27.5-alpine
     depends_on:
-      backend:
+      mcp-token-manager:
+    <<: *xpeech-service
+    command: ["mcp_token_manager", "--host", "0.0.0.0", "--port", "7884"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:7884/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  backend:
         condition: service_healthy
     ports:
       - "${BACKEND_PORT:-7878}:${BACKEND_PORT:-7878}"
