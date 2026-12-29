@@ -6,6 +6,7 @@ import { Alert, Button, Flex, Popover, Tooltip, Typography, message } from 'antd
 import {
   CheckCircleOutlined,
   CloudUploadOutlined,
+  CodeOutlined,
   CopyOutlined,
   DashboardOutlined,
   DownloadOutlined,
@@ -47,7 +48,7 @@ const roles: ComponentProps<typeof Bubble.List>['role'] = {
   process: { placement: 'start', variant: 'borderless', rootClassName: 'chat-process' },
   tool: { placement: 'start', variant: 'borderless', rootClassName: 'chat-tool' },
   status: { placement: 'start', variant: 'borderless', rootClassName: 'chat-status' },
-  command: { placement: 'start', variant: 'borderless' },
+  command: { placement: 'start', variant: 'borderless', rootClassName: 'chat-command' },
   file: { placement: 'start', variant: 'borderless' },
   question: { placement: 'start', variant: 'borderless' },
   summary: { placement: 'start', variant: 'borderless', rootClassName: 'chat-summary' },
@@ -379,14 +380,17 @@ export default function ChatPage({
       } else if (item.role === 'status') {
         content = <div className="chat-status-text">{item.transient ? <LoadingOutlined spin /> : null}{item.content}</div>;
       } else if (item.role === 'command') {
-        const title = '[命令]';
-        const body = `\n\n${item.content}`;
-        const plainText = `${title}${body}`;
-        content = item.commandType === 'markdown' ? (
-          <Suspense fallback={<div className="markdown-content">{plainText}</div>}>
-            <MarkdownContent content={`**${title}**${body}`} config={{ breaks: true }} />
-          </Suspense>
-        ) : <div style={{ whiteSpace: 'pre-wrap' }}>{plainText}</div>;
+        const plainText = <div className="command-text">{item.content}</div>;
+        content = (
+          <div className="command-card">
+            <div className="command-title"><CodeOutlined />[命令]</div>
+            {item.commandType === 'markdown' ? (
+              <Suspense fallback={plainText}>
+                <MarkdownContent content={item.content} config={{ breaks: true }} />
+              </Suspense>
+            ) : plainText}
+          </div>
+        );
       } else if (item.role === 'error') {
         content = <Alert type="error" showIcon message="本次回复未能完成" description={item.content} />;
       } else if (item.role === 'summary') {

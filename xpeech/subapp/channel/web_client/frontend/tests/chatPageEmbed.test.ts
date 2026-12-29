@@ -40,7 +40,7 @@ test('dialog files notify the parent while sync files stay in the result, and no
     antd: { Alert: 'Alert', Button: 'Button', Flex: 'Flex', Popover: 'Popover', Tooltip: 'Tooltip', Typography: { Text: 'Text' }, message: { error() {} } },
     '@ant-design/icons': Object.fromEntries([
       'CheckCircleOutlined', 'CloudUploadOutlined', 'CopyOutlined', 'DashboardOutlined', 'DownloadOutlined', 'EllipsisOutlined',
-      'LoadingOutlined', 'PaperClipOutlined', 'DownOutlined', 'RobotOutlined',
+      'LoadingOutlined', 'PaperClipOutlined', 'DownOutlined', 'RobotOutlined', 'CodeOutlined',
     ].map(name => [name, name])),
     './uuidv7': { uuidv7: () => '018f0000-0000-7000-8000-00000000000' + (syncIds.length + 1) },
     './api': {

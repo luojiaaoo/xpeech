@@ -150,10 +150,12 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 }
 .chat-assistant .ant-bubble-body,
 .chat-process .ant-bubble-body,
+.chat-command .ant-bubble-body,
 .chat-thinking .ant-bubble-body,
 .chat-summary .ant-bubble-body { flex: 0 1 1080px; max-width: 100%; }
 .chat-assistant .ant-bubble-content,
 .chat-process .ant-bubble-content,
+.chat-command .ant-bubble-content,
 .chat-thinking .ant-bubble-content,
 .chat-tool .ant-bubble-content,
 .chat-summary .ant-bubble-content { width: 100%; max-width: 100%; padding: 0; }
@@ -206,6 +208,17 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 .process-panel > summary:hover { color: #333; }
 .process-content { display: flex; min-width: 0; flex-direction: column; gap: 12px; padding: 8px 0 8px 16px; border-inline-start: 1px solid #e8ecf2; }
 .process-entry { min-width: 0; }
+.command-card {
+  width: fit-content;
+  max-width: 100%;
+  padding: 10px 14px 14px;
+  border: 1px solid #dfe5ed;
+  border-radius: 9px;
+  color: #526074;
+  overflow-wrap: anywhere;
+}
+.command-title { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; font-weight: 600; }
+.command-text { white-space: pre-wrap; }
 .chat-thinking { padding-block: 3px !important; }
 .thinking-panel { width: 100%; color: #8993a1; font-size: 13px; }
 .thinking-panel summary {

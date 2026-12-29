@@ -148,13 +148,17 @@ export function chatDisplayItems(messages: ChatMessage[], running = false): Chat
     const visible = turn.filter((item) => !hidden.has(item));
     const user = visible[0]?.role === 'user' ? visible.shift() : undefined;
     if (user) items.push(user);
-    if (process.length || active) {
+    const hasCommand = visible.some((item) => item.role === 'command');
+    if (process.length || active || hasCommand) {
       items.push({
         key: `process_${turn[0].key}`, role: 'process', messages: process, running: active,
         tokenUsage: turn.findLast((item) => item.role === 'summary')?.tokenUsage,
       });
     }
-    items.push(...visible);
+    const commandOnly = hasCommand && !process.length
+      && visible.every((item) => item.role === 'command' || item.role === 'summary');
+    // Standalone commands show the elapsed time in the process header.
+    items.push(...(commandOnly ? visible.filter((item) => item.role !== 'summary') : visible));
     start = end;
   }
   return items;

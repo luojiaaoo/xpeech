@@ -63,7 +63,7 @@ async function chatPage(
     },
     '@ant-design/icons': Object.fromEntries([
       'CheckCircleOutlined', 'CloudUploadOutlined', 'CopyOutlined', 'DashboardOutlined', 'DownloadOutlined', 'EllipsisOutlined',
-      'LoadingOutlined', 'PaperClipOutlined', 'DownOutlined', 'RobotOutlined',
+      'LoadingOutlined', 'PaperClipOutlined', 'DownOutlined', 'RobotOutlined', 'CodeOutlined',
     ].map(name => [name, name])),
     './uuidv7': { uuidv7: () => '018f0000-0000-7000-8000-000000000001' },
     './api': {
@@ -199,14 +199,21 @@ test('shows raw and Markdown command replies under the command title', async () 
   stream.receive({ event: 'command', context: JSON.stringify({ type: 'markdown', content: table }) });
   stream.receive({ event: 'command', context: '旧版命令回复' });
   stream.receive({ event: 'command', context: JSON.stringify({ type: 'raw', content: '纯文本命令回复' }) });
+  stream.receive({ event: 'token_usage', context: '{"会话时长":"0秒"}' });
   stream.finish();
   await tick();
 
-  const commands = page.items().filter((item: any) => item.role === 'command');
-  assert.equal(commands.length, 2);
-  const [markdown, raw] = commands;
-  assert.equal(markdown.content.props.children.props.content, `**[命令]**\n\n${table}`);
-  assert.equal(raw.content.props.children, '[命令]\n\n纯文本命令回复');
+  const items = page.items();
+  assert.deepEqual(Array.from(items, (item: any) => item.role), ['user', 'process', 'command', 'command']);
+  assert.equal(items[1].content.props.running, false);
+  assert.equal(items[1].content.props.tokenUsage, '{"会话时长":"0秒"}');
+  const [, , markdown, raw] = items;
+  for (const command of [markdown, raw]) {
+    assert.equal(command.content.props.className, 'command-card');
+    assert.equal(command.content.props.children[0].props.children[1], '[命令]');
+  }
+  assert.equal(markdown.content.props.children[1].props.children.props.content, table);
+  assert.equal(raw.content.props.children[1].props.children, '纯文本命令回复');
   page.cleanupHistory();
 });
 
