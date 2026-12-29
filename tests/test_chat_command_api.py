@@ -132,20 +132,20 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
     orders_description = long_description[:59] + "…"
     if state == "authorized":
         content = header + (
-            f"| crm | 已授权 | {crm_description} |  |\n"
-            f"| orders | 已授权 | {orders_description} |  |\n"
             "| authorized | 已授权 | — |  |\n"
-            "| failed | 已授权 | — |  |"
+            f"| crm | 已授权 | {crm_description} |  |\n"
+            "| failed | 已授权 | — |  |\n"
+            f"| orders | 已授权 | {orders_description} |  |"
         )
     else:
         intranet = "" if callback_public else "✓"
         content = header + (
             "| crm | [去授权](https://auth.example.test/authorize?code=%28ABCD%29&scope=a%7Cb) "
             f"| {crm_description} | {intranet} |\n"
+            "| failed | 暂时无法获取授权链接，请稍后重试。 | — |  |\n"
             "| orders | [去授权](https://auth.example.test/device) 请在授权页面输入用户码 1234。 "
             f"| {orders_description} |  |\n"
-            "| authorized | 已授权 | — |  |\n"
-            "| failed | 暂时无法获取授权链接，请稍后重试。 | — |  |"
+            "| authorized | 已授权 | — |  |"
         )
     assert json.loads(command["context"]) == {"type": "markdown", "content": content}
     card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(command))

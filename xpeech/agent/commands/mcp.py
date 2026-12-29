@@ -19,13 +19,13 @@ if TYPE_CHECKING:
 _DESCRIPTION_LIMIT = 60
 
 
-async def _resolve(client: httpx.AsyncClient, name: str) -> tuple[str, bool]:
-    """返回授权链接或状态，以及打开该链接是否需要内网。"""
+async def _resolve(client: httpx.AsyncClient, name: str) -> tuple[str, bool] | None:
+    """返回待授权服务的链接或状态及内网要求，已授权时返回 None。"""
     try:
         result = await resolve_mcp_token(client, name, start_authorization=True)
         if "access_token" in result:
             # The access token belongs to the backend and must never enter a chat event.
-            return "已授权", False
+            return None
         link = authorization_link("去授权", result)
         if link:
             requires_intranet = (
@@ -62,7 +62,12 @@ async def authorize_mcp(loop: "AgentLoop", message: InboundMessage) -> CommandRe
         results = await asyncio.gather(*(_resolve(client, name) for name, _ in servers))
 
     lines = ["| MCP 名称 | 授权链接 | 描述 | 需要内网 |", "| --- | --- | --- | --- |"]
-    for (name, config), (authorization, requires_intranet) in zip(servers, results, strict=True):
+    rows = sorted(
+        zip(servers, results, strict=True),
+        key=lambda row: (row[1] is None, row[0][0].casefold()),
+    )
+    for (name, config), result in rows:
+        authorization, requires_intranet = result if result is not None else ("已授权", False)
         description = " ".join(config.description.split())
         if len(description) > _DESCRIPTION_LIMIT:
             description = description[:_DESCRIPTION_LIMIT - 1].rstrip() + "…"
