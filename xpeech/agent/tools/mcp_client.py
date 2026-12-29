@@ -25,7 +25,9 @@ from dataclasses import field as dataclass_field
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
+from time import monotonic
 from typing import Any
+from uuid import uuid4
 from weakref import WeakValueDictionary
 
 import httpx
@@ -38,6 +40,7 @@ from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filt
 from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, InternalUserToken, create_token
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
+from ..server.context import get_request_id
 from ..skills.skill import SkillsLoader
 from .wrappers import ExecutionConfirmationParam, register_tool
 
@@ -89,6 +92,14 @@ class MCPAuthorizationRequired(MCPToolError):
     """The user needs to authorize this server before it can connect."""
 
 
+class MCPTokenResponseError(ValueError):
+    """令牌服务响应异常，仅保留 HTTP 状态码，避免记录响应中的凭据。"""
+
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Invalid MCP token response (HTTP {status_code})")
+
+
 def mcp_token_client(user_id: str) -> httpx.AsyncClient:
     """使用部署提供的令牌服务地址，为当前用户签发内部 JWT。"""
     from ..server.server import app
@@ -106,21 +117,41 @@ async def resolve_mcp_token(
     client: httpx.AsyncClient, name: str, *, start_authorization: bool,
 ) -> dict[str, Any]:
     """获取令牌或待授权信息。只有主动执行授权命令时才请求生成链接。"""
-    response = await client.post(
-        "/v1/token/resolve", json={"mcp_name": name, "start_authorization": start_authorization},
-    )
+    request_id = get_request_id() or str(uuid4())
+    started = monotonic()
+    if start_authorization:
+        logger.info("MCP authorization started for {} request_id={} manager={}", name, request_id, client.base_url.host)
+    try:
+        response = await client.post(
+            "/v1/token/resolve", json={"mcp_name": name, "start_authorization": start_authorization},
+            headers={"X-Request-ID": request_id},
+        )
+    except httpx.HTTPError as error:
+        logger.warning(
+            "MCP token request failed for {} request_id={} elapsed_ms={} error={}",
+            name, request_id, round((monotonic() - started) * 1000), type(error).__name__,
+        )
+        raise
+    if start_authorization or response.status_code not in (200, 428):
+        logger.info(
+            "MCP token response for {} request_id={} HTTP {} elapsed_ms={}",
+            name, request_id, response.status_code, round((monotonic() - started) * 1000),
+        )
     if response.status_code not in (200, 428):
-        raise ValueError(f"Unexpected MCP token response ({response.status_code})")
-    body = response.json()
+        raise MCPTokenResponseError(response.status_code)
+    try:
+        body = response.json()
+    except ValueError:
+        raise MCPTokenResponseError(response.status_code) from None
     if not isinstance(body, dict):
-        raise ValueError("Invalid MCP token response")
+        raise MCPTokenResponseError(response.status_code)
     if response.status_code == 428:
         detail = body.get("detail")
         if isinstance(detail, dict) and detail.get("type") == "authorization_required":
             return detail
-        raise ValueError("Invalid MCP authorization response")
+        raise MCPTokenResponseError(response.status_code)
     if not isinstance(body.get("access_token"), str) or not body["access_token"]:
-        raise ValueError("Invalid MCP access token")
+        raise MCPTokenResponseError(response.status_code)
     return body
 
 
@@ -835,6 +866,9 @@ class MCPServerRegistration:
                         try:
                             async with mcp_token_client(self.user_id) as client:
                                 result = await resolve_mcp_token(client, cfg.server_name, start_authorization=False)
+                        except MCPTokenResponseError as exc:
+                            logger.warning("MCP token lookup failed for {} (HTTP {})", cfg.server_name, exc.status_code)
+                            result = {}
                         except (httpx.HTTPError, ValueError) as exc:
                             logger.warning("MCP token lookup failed for {} ({})", cfg.server_name, type(exc).__name__)
                             result = {}

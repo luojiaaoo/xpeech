@@ -9,7 +9,7 @@ from loguru import logger
 from ...config.settings import settings
 from ...utils.filter_expr import FilterContext
 from ..server.schema import CommandReply, InboundMessage
-from ..tools.mcp_client import iter_visible_mcp_servers, mcp_token_client, resolve_mcp_token
+from ..tools.mcp_client import MCPTokenResponseError, iter_visible_mcp_servers, mcp_token_client, resolve_mcp_token
 from .authorization import authorization_link
 
 if TYPE_CHECKING:
@@ -32,6 +32,8 @@ async def _resolve(client: httpx.AsyncClient, name: str) -> str | None:
             return f"{name} 的客户端认证方式与授权服务不匹配，请核对 `client_secret` 和服务支持的认证方式。"
         if result.get("reason") == "client_issuer_changed":
             return f"{name} 的授权服务已变更，请联系管理员核对服务配置。"
+    except MCPTokenResponseError as exc:
+        logger.warning("MCP authorization failed for {} (HTTP {})", name, exc.status_code)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         logger.warning("MCP authorization failed for {} ({})", name, type(exc).__name__)
     return f"{name} 暂时无法获取授权链接，请稍后重试。"

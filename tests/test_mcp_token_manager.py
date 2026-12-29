@@ -4,17 +4,20 @@ import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
+from uuid import uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
+from loguru import logger
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import inspect
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, create_engine, select
 
 from xpeech.agent.commands import mcp
+from xpeech.agent.server.context import request_id_var
 from xpeech.agent.server.schema import InboundMessage
 from xpeech.agent.skills.skill import SkillsLoader
 from xpeech.agent.tools import mcp_client
@@ -301,9 +304,51 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
 
 
 @pytest.mark.asyncio
-async def test_oauth_logs_discovery_and_dynamic_credentials(service, discovered_provider, monkeypatch):
+async def test_mcp_auth_reports_registration_failure_without_logging_credentials(service, discovered_provider, monkeypatch):
+    client, _, _ = service
+    transport, _, _ = discovered_provider
+    warning = Mock()
+    monkeypatch.setattr(mcp.logger, "warning", warning)
+    monkeypatch.setattr(mcp.logger, "info", warning)
+
+    async def register(request):
+        if request.url.path == "/register":
+            return httpx.Response(400, json={"error_description": "private-registration-response"})
+        return await transport.handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: register(request))
+    client.headers.update(auth())
+    reply = await mcp._resolve(client, "auto_only")
+    assert "暂时无法获取授权链接" in reply
+    logs = [call.args[0].format(*call.args[1:]) for call in warning.call_args_list]
+    assert any("registration" in line and "HTTP 400" in line for line in logs)
+    assert any("auto_only" in line and "registration_failed" in line for line in logs)
+    assert any("auto_only" in line and "HTTP 502" in line for line in logs)
+    assert "private-registration-response" not in str(logs)
+
+
+@pytest.mark.asyncio
+async def test_mcp_auth_reports_missing_server_in_token_manager(service):
+    client, _, _ = service
+    client.headers.update(auth())
+    request_id = str(uuid4())
+    records = []
+    sink = logger.add(lambda message: records.append(message.record))
+    token = request_id_var.set(request_id)
+    try:
+        assert "暂时无法获取授权链接" in await mcp._resolve(client, "missing")
+    finally:
+        request_id_var.reset(token)
+        logger.remove(sink)
+    assert any(record["extra"].get("mcp_name") == "missing" and record["extra"]["request_id"] == request_id
+               for record in records)
+    assert any("HTTP 404" in record["message"] and request_id in record["message"] for record in records)
+
+
+@pytest.mark.asyncio
+async def test_oauth_logs_discovery_without_dynamic_credentials(service, discovered_provider, monkeypatch):
     _, service_manager, _ = service
-    transport, _, issuer = discovered_provider
+    transport, _, _ = discovered_provider
     info = Mock()
     monkeypatch.setattr(discovery.logger, "info", info)
     issued = {
@@ -320,14 +365,13 @@ async def test_oauth_logs_discovery_and_dynamic_credentials(service, discovered_
     key = ("auto_only", "alice")
     attempt = await service_manager.resolve(key, start_authorization=True)
     assert await service_manager.resolve(key, start_authorization=True) is attempt
-    resource, metadata, registration = [json.loads(call.args[0].format(*call.args[1:])) for call in info.call_args_list]
-    assert resource == {
-        "resource": "https://mcp.example.org/protected", "authorization_servers": [issuer],
-        "scopes_supported": ["read", "write"],
-    }
-    assert metadata["issuer"] == issuer
-    assert metadata["token_endpoint"] == "https://token.example.org/exchange"
-    assert registration == issued
+    logs = "\n".join(call.args[0].format(*call.args[1:]) for call in info.call_args_list)
+    assert "resource metadata accepted" in logs
+    assert "issuer metadata accepted" in logs
+    assert "dynamic registration succeeded client_secret_present=True" in logs
+    assert "issued-secret" not in logs
+    assert "issued-id" not in logs
+    assert attempt.state not in logs
 
 
 @pytest.mark.asyncio
@@ -347,8 +391,8 @@ async def test_configured_client_overrides_registration_and_uses_well_known_meta
     message = warning.call_args.args[0].format(*warning.call_args.args[1:])
     assert "fixed" in message and "client_id, client_secret" in message
     assert "configured-secret" not in message and "fixed-id" not in message
-    assert info.call_count == 3
-    assert "dynamic-id" in str(info.call_args_list)
+    assert "dynamic registration succeeded" in str(info.call_args_list)
+    assert "dynamic-id" not in str(info.call_args_list)
     assert "configured-secret" not in str(info.call_args_list)
     assert query["scope"] == ["fallback-scope"]
     assert "configured-secret" not in response.text

@@ -1,6 +1,6 @@
 """MCP protected resource discovery and OAuth client registration."""
 
-import json
+import time
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
 
@@ -72,11 +72,16 @@ async def _resource_metadata(
     async with client.stream("GET", resource, headers={"MCP-Protocol-Version": "2024-11-05"}) as response:
         pointer = extract_resource_metadata_from_www_auth(response)
         scope = extract_scope_from_www_auth(response) if response.status_code == 401 else None
+        logger.info(
+            "MCP resource GET HTTP {} metadata_hint={} scope_hint={}", response.status_code, bool(pointer), bool(scope),
+        )
         metadata_url = None
         if pointer:
             target = response.url.join(pointer)
             if (target.scheme, target.host, target.port) == (response.url.scheme, response.url.host, response.url.port):
                 metadata_url = str(target)
+            else:
+                logger.warning("MCP ignoring cross-origin resource metadata hint")
     urls = build_protected_resource_metadata_discovery_urls(metadata_url, resource)
     path = urlsplit(resource).path.rstrip("/")
     if path:
@@ -86,6 +91,7 @@ async def _resource_metadata(
     except OAuthError as error:
         if error.code != "invalid_metadata":
             raise
+        logger.info("MCP resource metadata unavailable, trying resource as issuer")
         return [resource], (scope or "").split()
     return raw["authorization_servers"], (scope or "").split() or prm.scopes_supported or []
 
@@ -101,7 +107,8 @@ async def discover(url: str, *, scopes: list[str] | None = None) -> Provider:
                 provider = await _discover_provider(client, resource, issuer, scopes)
                 if provider is not None:
                     return provider
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError, TimeoutError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError, TimeoutError) as error:
+        logger.warning("MCP OAuth2 discovery failed ({})", type(error).__name__)
         raise OAuthError("temporary_failure") from None
     raise OAuthError("invalid_metadata")
 
@@ -111,13 +118,30 @@ async def _discover_document[Metadata: (ServerMetadata, ProtectedResourceMetadat
 ) -> tuple[Metadata, dict]:
     """依次尝试候选地址，只有资源或颁发者与预期完全一致时才接受元数据。"""
     for url in dict.fromkeys(urls):
+        started = time.monotonic()
         try:
-            _, body = await common.request_json(client, create_oauth_metadata_request(url), allow_redirects=True)
-            if body is not None and body.get(field) == expected:
-                document = model.model_validate(body)
-                logger.info("{}", json.dumps(body, ensure_ascii=False))
-                return document, body
-        except (OAuthError, ValidationError, httpx.InvalidURL):
+            status, body = await common.request_json(client, create_oauth_metadata_request(url), allow_redirects=True)
+            logger.info(
+                "MCP {} metadata host={} HTTP {} elapsed_ms={} json_object={}",
+                field, urlsplit(url).hostname, status, round((time.monotonic() - started) * 1000), body is not None,
+            )
+            if body is None:
+                continue
+            if body.get(field) != expected:
+                logger.warning("MCP metadata rejected: {} mismatch", field)
+                continue
+            document = model.model_validate(body)
+            logger.info("MCP {} metadata accepted", field)
+            return document, body
+        except OAuthError as error:
+            if error.code == "temporary_failure":
+                logger.warning("MCP OAuth2 {} metadata request failed", field)
+            continue
+        except ValidationError as error:
+            logger.warning("MCP {} metadata validation failed types={}", field, [item["type"] for item in error.errors()])
+            continue
+        except httpx.InvalidURL:
+            logger.warning("MCP {} metadata URL invalid", field)
             continue
     raise OAuthError("invalid_metadata")
 
@@ -133,7 +157,8 @@ async def _discover_provider(
         urls = build_oauth_authorization_server_metadata_discovery_urls(issuer, resource)
         metadata, raw = await _discover_document(client, urls, ServerMetadata, "issuer", issuer)
         await check_oauth_target(resource, str(metadata.token_endpoint))
-    except (OAuthError, ValueError, OSError, TimeoutError):
+    except (OAuthError, ValueError, OSError, TimeoutError) as error:
+        logger.warning("MCP issuer discovery failed ({})", type(error).__name__)
         return None
     grants = metadata.grant_types_supported
     supports_code = (
@@ -147,8 +172,10 @@ async def _discover_provider(
         elif metadata.device_authorization_endpoint and DEVICE_GRANT in (grants or []):
             device_url = str(https_url(str(metadata.device_authorization_endpoint)))
         else:
+            logger.warning("MCP issuer offers no supported authorization flow")
             return None
-    except (ValueError, OSError, TimeoutError):
+    except (ValueError, OSError, TimeoutError) as error:
+        logger.warning("MCP authorization endpoint check failed ({})", type(error).__name__)
         return None
     if metadata.supports_refresh and OFFLINE_ACCESS in (metadata.scopes_supported or []) and OFFLINE_ACCESS not in scopes:
         scopes = [*scopes, OFFLINE_ACCESS]
@@ -224,17 +251,29 @@ async def _register_client(
         grant_types=grants, scope=" ".join(scopes) or None,
     )
     request = create_client_registration_request(metadata, client_metadata, provider.issuer)
+    logger.info("MCP dynamic registration POST host={} auth_method={} grants={}", request.url.host, method, grants)
+    started = time.monotonic()
     async with common.http_client(provider.resource) as client:
         status, body = await common.request_json(client, request)
+    logger.info(
+        "MCP dynamic registration HTTP {} elapsed_ms={} json_object={}",
+        status, round((time.monotonic() - started) * 1000), body is not None,
+    )
+    if body and body.get("error") in (
+        "invalid_redirect_uri", "invalid_client_metadata", "invalid_scope", "invalid_client", "unauthorized_client",
+    ):
+        logger.warning("MCP dynamic registration rejected ({})", body["error"])
     if status in {401, 403}:
         raise OAuthError("client_registration_required")
     if status not in {200, 201} or not body:
         raise OAuthError("registration_failed")
     try:
         registered = OAuthClientInformationFull.model_validate({**client_metadata.model_dump(), **body})
-    except ValidationError:
+    except ValidationError as error:
+        logger.warning("MCP dynamic registration validation failed types={}", [item["type"] for item in error.errors()])
         raise OAuthError("registration_failed") from None
     if redirect_uri and redirect_uri not in [str(uri) for uri in registered.redirect_uris or []]:
+        logger.warning("MCP dynamic registration returned mismatched redirect_uri")
         raise OAuthError("registration_failed")
-    logger.info("{}", json.dumps(body, ensure_ascii=False))
+    logger.info("MCP dynamic registration succeeded client_secret_present={}", bool(registered.client_secret))
     return registered

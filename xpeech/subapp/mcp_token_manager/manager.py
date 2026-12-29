@@ -158,9 +158,11 @@ class TokenManager:
         now = time.time()
         grant = self.device_grants.get(key)
         if grant and grant.pending.expires_at - now > MIN_LINK_VALIDITY_SECONDS:
+            logger.info("MCP reusing pending device authorization")
             return grant.pending
         attempt = self.attempts.get(key)
         if attempt and attempt.expires_at - now > MIN_LINK_VALIDITY_SECONDS:
+            logger.info("MCP reusing pending browser authorization")
             return attempt
         # 新授权准备好后再替换，避免临时故障使仍有效的链接和轮询失效。
         overrides = [field for field in ("client_id", "client_secret", "scopes") if getattr(config, field) is not None]
@@ -168,10 +170,19 @@ class TokenManager:
             logger.warning("MCP server '{}' OAuth2 overrides: {}", name, ", ".join(overrides))
         try:
             async with asyncio.timeout(25):
+                logger.info("MCP OAuth2 discovery started host={}", https_url(server.url).host)
                 provider = await discovery.discover(server.url, scopes=self.additional_scopes.get(key))
+                logger.info(
+                    "MCP OAuth2 flow={} dynamic_registration={} auth_methods={} scope_count={} callback={}",
+                    "device_code" if provider.device_url else "authorization_code",
+                    bool(provider.metadata.registration_endpoint), provider.metadata.token_endpoint_auth_methods_supported,
+                    len(config.scopes if config.scopes is not None else provider.scopes),
+                    None if provider.device_url else redirect_uri,
+                )
                 registration = await discovery.register(
                     provider, config, None if provider.device_url else redirect_uri,
                 )
+                logger.info("MCP client ready dynamic={} auth_method={}", registration.dynamic, registration.token_auth_method)
                 if config.client_secret:
                     # 本次运行中，配置密钥只发给首次发现的颁发者和令牌端点。
                     endpoint = (registration.issuer, registration.token_url)
@@ -183,9 +194,11 @@ class TokenManager:
                     self._schedule_poll(key, pending, registration)
                     return pending
         except TimeoutError:
+            logger.warning("MCP OAuth2 authorization exceeded 25s timeout")
             raise OAuthError("temporary_failure") from None
         methods = provider.metadata.code_challenge_methods_supported or []
         verifier = secrets.token_urlsafe(64) if "S256" in methods else None
+        logger.info("MCP generating browser authorization link pkce_s256={}", verifier is not None)
         url, state = authorization_code.authorization_url(
             str(provider.metadata.authorization_endpoint), client_id=registration.client_id,
             redirect_uri=redirect_uri, resource=registration.resource, code_verifier=verifier, scopes=registration.scopes,

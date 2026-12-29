@@ -11,6 +11,7 @@ import httpx
 import httpx2
 from authlib.integrations.httpx_client import AsyncOAuth2Client
 from authlib.integrations.httpx_client import OAuthError as AuthlibOAuthError
+from loguru import logger
 from pydantic import BaseModel, Field, SecretStr, ValidationError, field_validator
 
 from ....utils.security.network import check_oauth_target
@@ -101,6 +102,7 @@ def http_client(resource: str) -> httpx.AsyncClient:
         try:
             await check_oauth_target(resource, str(request.url))
         except (ValueError, OSError) as error:
+            logger.warning("MCP OAuth2 target check failed host={} error={}", request.url.host, type(error).__name__)
             raise httpx.ConnectError("HTTPS destination unavailable", request=request) from error
 
     return httpx.AsyncClient(event_hooks={"request": [check]}, trust_env=False, timeout=5, max_redirects=3)
@@ -115,7 +117,8 @@ async def request_json(
         async with aclosing(response):
             read_body = response.is_success or request.method == "POST"
             return response.status_code, await _read_json(response) if read_body else None
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:
+        logger.warning("MCP OAuth2 request failed host={} error={}", request.url.host, type(error).__name__)
         raise OAuthError("temporary_failure") from None
 
 
