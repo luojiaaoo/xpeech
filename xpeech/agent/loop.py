@@ -19,10 +19,7 @@ from ..provider.schema import LLMResponse, ToolCallRequest
 from ..utils._model_messages import UserMessageType, build_user_message, remove_all_system_messages
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
-from ..utils.filter_expr import FilterContext
 from .commands.catalog import CHAT_COMMANDS
-from .commands.feishu import authorize_feishu
-from .commands.mcp import authorize_mcp
 from .compression import ConversationCompressor
 from .history import YamlHistoryRepository
 from .memory import MemoryConsolidator, MemoryStore
@@ -327,42 +324,21 @@ class AgentLoop:
             and (command := message.content[0].text.strip()).startswith("/")
         ):
             command_parts = command.split(maxsplit=1)
-            command_name = command_parts[0]
-            continuation = command_parts[1].strip() if len(command_parts) == 2 else ""
-            if command_name == "/help":
-                reply = CommandReply(
-                    type=CommandReplyType.RAW,
-                    content=(
-                        "/new -> 开始一个新会话\n"
-                        "/clear -> 清空上下文（不进行记忆总结）\n"
-                        f"/feishu-auth -> {CHAT_COMMANDS['/feishu-auth']}\n"
-                        f"/mcp-auth -> {CHAT_COMMANDS['/mcp-auth']}"
-                    ),
-                )
-            elif command_name == "/mcp-auth":
-                filters = FilterContext(channel=message.channel, org=self.user_organization, profile=self.profile)
-                reply = await authorize_mcp(message.user_id, filters)
-            elif command_name == "/feishu-auth":
-                reply = await authorize_feishu(message.user_id)
-            elif command_name == "/new":
-                history = await self.history.load(message.user_id, message.session_id, channel=message.channel)
-                result = await self.memory_consolidator.consolidate(history)
-                await self.history.delete(message.user_id, message.session_id, channel=message.channel)
-                reply = CommandReply(type=CommandReplyType.RAW, content=f"新会话, {result.message}")
-            elif command_name == "/clear":
-                await self.history.delete(message.user_id, message.session_id, channel=message.channel)
-                reply = CommandReply(type=CommandReplyType.RAW, content="上下文已清空")
-            else:
+            handler = CHAT_COMMANDS.get(command_parts[0])
+            if handler is None:
                 reply = CommandReply(
                     type=CommandReplyType.RAW,
                     content=f"Oops! I don't recognize {command}. Try entering /help for a list of commands.",
                 )
+            else:
+                reply = await handler.execute(self, message)
+
             yield {"event": "command", "context": reply.model_dump_json()}
-            if command_name not in {"/new", "/clear"} or not continuation:
+            if handler is None or not handler.accepts_prompt or len(command_parts) == 1:
                 return
 
             # 将命令后的内容作为清空上下文后的第一条用户消息。
-            message.content[0].text = continuation
+            message.content[0].text = command_parts[1].strip()
 
         history_messages = (
             []

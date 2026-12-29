@@ -37,6 +37,28 @@ def make_response(content: str) -> LLMResponse:
 
 
 @pytest.mark.asyncio
+async def test_help_lists_commands_without_running_a_followup(tmp_path):
+    loop = AgentLoop.__new__(AgentLoop)
+    loop.workspace = tmp_path
+    message = InboundMessage(
+        user_id="alice", session_id="chat-1", sender_name="Alice", channel="test",
+        session_metadata={}, content=[InputText(text="/help trailing text")], files=[],
+    )
+
+    [event] = [event async for event in loop.run(message)]
+    assert event["event"] == "command"
+    assert json.loads(event["context"]) == {
+        "type": "raw",
+        "content": (
+            "/new -> 开始一个新会话\n"
+            "/clear -> 清空上下文（不进行记忆总结）\n"
+            "/feishu-auth -> 一键申请全部预设飞书权限\n"
+            "/mcp-auth -> 查看 MCP 授权状态和链接"
+        ),
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("command", "command_result", "consolidates_memory"),
     [

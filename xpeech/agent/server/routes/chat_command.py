@@ -22,8 +22,8 @@ async def chat_command_choices(
     skills = await list_skills(auth, user_id)
     return JSONResponse({
         "commands": [
-            {"name": name.removeprefix("/"), "description": description}
-            for name, description in CHAT_COMMANDS.items()
+            {"name": name.removeprefix("/"), "description": command.description}
+            for name, command in CHAT_COMMANDS.items()
         ],
         "skills": [
             {"name": skill.metadata.name, "description": skill.metadata.description}
