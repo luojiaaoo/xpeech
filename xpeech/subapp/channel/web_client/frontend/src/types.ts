@@ -195,6 +195,8 @@ export interface ToolCallInfo {
   durationSeconds?: number;
 }
 
+export type ChatCommandChoice = { name: string; description: string };
+export type ChatCommandCatalog = { commands: ChatCommandChoice[]; skills: ChatCommandChoice[] };
 export type WorkspaceEntry = {
   name: string; path: string; is_directory: boolean;
   modified_at: string; size: number | null;

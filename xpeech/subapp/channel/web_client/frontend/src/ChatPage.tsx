@@ -504,7 +504,7 @@ export default function ChatPage({
           onCancel={() => { void stop(); }}
           loading={loading || historyLoading || stopping}
           header={header}
-          placeholder={embedded ? '输入消息…' : '输入消息，Enter 发送，Shift + Enter 换行'}
+          placeholder={embedded ? '输入消息…' : '输入消息，Enter 发送，Shift + Enter 换行，/ 搜索技能或指令'}
           autoSize={{ minRows: 1, maxRows: 6 }}
           prefix={<Button type="text" icon={<PaperClipOutlined />} onClick={() => setAttachmentsOpen((open) => !open)} />}
           onPasteFile={(pasted) => { setFiles((current) => [...current, ...Array.from(pasted)]); setAttachmentsOpen(true); }}

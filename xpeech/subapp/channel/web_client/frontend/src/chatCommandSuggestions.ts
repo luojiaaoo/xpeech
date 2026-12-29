@@ -1,4 +1,41 @@
-import type { WorkspaceEntry } from './types';
+import type { ChatCommandCatalog, WorkspaceEntry } from './types';
+
+export type ChatCommandTrigger = {
+  start: number; end: number; query: string; commands: boolean;
+};
+export type ChatCommandSuggestion = {
+  key: string; kind: 'command' | 'skill';
+  name: string; description: string; value: string;
+};
+
+export function chatCommandTrigger(text: string, caret: number): ChatCommandTrigger | null {
+  const before = text.slice(0, caret);
+  const match = /(^|[\s（(])(\/[^\s/]*)$/.exec(before);
+  if (!match) return null;
+  const token = match[2];
+  const start = before.length - token.length;
+  const tail = text.slice(caret);
+  const rest = /^[^\s@"/]*/.exec(tail)?.[0];
+  return {
+    start, end: caret + (rest?.length ?? 0),
+    query: token.slice(1), commands: start === 0,
+  };
+}
+
+export function slashSuggestions(trigger: ChatCommandTrigger, catalog: ChatCommandCatalog): ChatCommandSuggestion[] {
+  const query = trigger.query.toLocaleLowerCase();
+  return [
+    ...(trigger.commands ? catalog.commands.map(item => ({ ...item, kind: 'command' as const })) : []),
+    ...catalog.skills.map(item => ({ ...item, kind: 'skill' as const })),
+  ].filter(item => item.kind === 'command'
+    ? item.name.toLocaleLowerCase().startsWith(query)
+    : `${item.name} ${item.description}`.toLocaleLowerCase().includes(query))
+    .map(item => ({
+      key: `${item.kind}:${item.name}`, kind: item.kind,
+      name: `/${item.name}`, description: item.description,
+      value: item.kind === 'skill' ? `[使用 ${item.name} 技能] ` : `/${item.name} `,
+    }));
+}
 
 function formatModifiedAt(value: string): string {
   const date = new Date(value);
@@ -18,6 +55,14 @@ export function fileEntryDetails(item: WorkspaceEntry): { modifiedAt: string; fi
   return {
     modifiedAt: item.modified_at ? formatModifiedAt(item.modified_at) : '',
     fileSize: !item.is_directory && typeof item.size === 'number' ? formatFileSize(item.size) : '',
+  };
+}
+
+export function applySuggestion(text: string, trigger: ChatCommandTrigger, item: ChatCommandSuggestion) {
+  const replacement = item.value;
+  return {
+    value: text.slice(0, trigger.start) + replacement + text.slice(trigger.end),
+    caret: trigger.start + replacement.length,
   };
 }
 

@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  ChatCommandCatalog,
   WorkspaceEntries,
   ChatEvent,
   ChatHistory,
@@ -143,6 +144,7 @@ export const historyApi = {
 };
 
 export const chatCommandApi = {
+  catalog: (signal?: AbortSignal) => request<ChatCommandCatalog>('/api/chat_command', { signal }),
   files: (
     path: string, query: string, signal?: AbortSignal, offset = 0,
   ) => request<WorkspaceEntries>(

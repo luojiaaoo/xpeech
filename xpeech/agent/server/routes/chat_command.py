@@ -1,0 +1,32 @@
+"""User-scoped choices for web chat commands and skills."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+
+from ....utils.jwt_auth import JWTAuth
+from ...commands.catalog import CHAT_COMMANDS
+from ..auth import require_user_jwt
+from ..dependencies import authenticated_user_id
+from .skills import list_skills
+
+router = APIRouter()
+
+
+@router.get("/chat_command")
+async def chat_command_choices(
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
+    user_id: Annotated[str, Depends(authenticated_user_id)],
+):
+    skills = await list_skills(auth, user_id)
+    return JSONResponse({
+        "commands": [
+            {"name": name.removeprefix("/"), "description": description}
+            for name, description in CHAT_COMMANDS.items()
+        ],
+        "skills": [
+            {"name": skill.metadata.name, "description": skill.metadata.description}
+            for skill in skills if not skill.metadata.internal
+        ],
+    }, headers={"Cache-Control": "no-store"})

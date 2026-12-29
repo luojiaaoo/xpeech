@@ -20,6 +20,7 @@ from ..utils._model_messages import UserMessageType, build_user_message, remove_
 from ..utils.database import get_async_database_engine
 from ..utils.question import USER_TIMEOUT, build_execution_question
 from ..utils.filter_expr import FilterContext
+from .commands.catalog import CHAT_COMMANDS
 from .commands.feishu import authorize_feishu
 from .commands.mcp import authorize_mcp
 from .compression import ConversationCompressor
@@ -334,8 +335,8 @@ class AgentLoop:
                     content=(
                         "/new -> 开始一个新会话\n"
                         "/clear -> 清空上下文（不进行记忆总结）\n"
-                        "/feishu-auth -> 一键申请全部预设飞书权限\n"
-                        "/mcp-auth -> 查看 MCP 授权状态和链接"
+                        f"/feishu-auth -> {CHAT_COMMANDS['/feishu-auth']}\n"
+                        f"/mcp-auth -> {CHAT_COMMANDS['/mcp-auth']}"
                     ),
                 )
             elif command_name == "/mcp-auth":

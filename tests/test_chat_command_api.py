@@ -24,6 +24,22 @@ def chat_command_client(tmp_path, mock_builtin_skill_dirs, monkeypatch):
     return TestClient(app), workspace, {"Authorization": f"Bearer {token}"}
 
 
+def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
+    client, workspace, headers = chat_command_client
+    for name, internal in (("demo", False), ("private", True)):
+        path = workspace / "skills" / name / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: {name}\ndescription: Describe {name}\ninternal: {str(internal).lower()}\n---\nInstructions")
+    response = client.get("/chat_command", headers=headers, params={"user_id": "bob"})
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert {item["name"] for item in response.json()["commands"]} == {"help", "new", "clear", "feishu-auth", "mcp-auth"}
+    assert response.json()["skills"] == [{
+        "name": "demo", "description": "Describe demo",
+    }]
+    assert client.get("/chat_command").status_code == 401
+
+
 def test_file_choices_use_name_prefixes_and_stay_in_the_users_workspace(chat_command_client, tmp_path):
     client, workspace, headers = chat_command_client
     (workspace / "Report.txt").write_text("report")
@@ -100,7 +116,7 @@ def test_workspace_root_cannot_redirect_to_another_user(chat_command_client, tmp
 
 
 @pytest.mark.parametrize("identity", ["jwt", "cookie"])
-@pytest.mark.parametrize("endpoint", ["files/list"])
+@pytest.mark.parametrize("endpoint", ["chat_command", "files/list"])
 @pytest.mark.parametrize("status_code", [200, 403])
 def test_chat_command_proxy_preserves_auth_query_and_errors(tmp_path, monkeypatch, identity, endpoint, status_code):
     token = create_token(ChannelToken("web_client", user_id="alice"))
