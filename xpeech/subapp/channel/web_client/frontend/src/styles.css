@@ -306,6 +306,20 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 .pending-user-prefix-toggle { height: auto; margin-top: 4px; padding: 0; }
 .sender-wrap .ant-sender { text-align: left; box-shadow: 0 8px 32px #1f23291a; border-color: #d9dce3; }
 .sender-wrap .ant-sender-content { padding: 8px 10px; }
+.chat-command-input { position: relative; text-align: left; }
+.chat-command-input-prefix { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.chat-command-input-prefix > .ant-btn { width: 28px; height: 24px; padding: 0; }
+.chat-command-file-picker { position: absolute; z-index: 21; bottom: calc(100% + 8px); left: 0; width: min(640px, 100%); border: 1px solid #e1e3e8; border-radius: 10px; background: #fff; box-shadow: 0 6px 24px #1f232926; overflow: hidden; }
+.chat-command-file-picker-heading { display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; color: #646b78; font-size: 13px; border-bottom: 1px solid #f0f0f0; }
+.workspace-file-tree { max-height: min(360px, 45dvh); padding: 8px; overflow: auto; overscroll-behavior: contain; }
+.workspace-file-tree .ant-tree-list-holder-inner { min-width: 440px; }
+.workspace-file-tree .ant-tree-treenode { width: 100%; }
+.workspace-file-tree .ant-tree-node-content-wrapper { display: flex; align-items: center; min-width: 0; }
+.workspace-file-tree .ant-tree-title { flex: 1; min-width: 0; }
+.workspace-file-row { display: grid; grid-template-columns: minmax(0, 1fr) 132px 64px; align-items: center; column-gap: 12px; flex: 1; min-width: 0; }
+.workspace-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-file-date, .workspace-file-size { color: #8a8f9b; font-size: 12px; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.workspace-file-tree-status { display: flex; align-items: center; gap: 8px; padding: 12px 6px; color: #8a8f9b; font-size: 12px; }
 .sender-footer { display: flex; min-height: 24px; margin-top: 4px; align-items: center; justify-content: center; gap: 8px; }
 .sender-footer .sender-tip { min-width: 0; font-size: 11px; text-align: left; }
 .question-form { width: 500px; max-width: 100%; padding: 16px; background: #f7f9fc; border-radius: 12px; }

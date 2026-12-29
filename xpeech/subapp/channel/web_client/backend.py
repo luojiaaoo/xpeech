@@ -78,6 +78,16 @@ async def open_chat_sync(
         )
 
 
+async def proxy_get(
+    auth: BackendAuthParams,
+    url: str,
+    *,
+    params: list[tuple[str, str]],
+) -> httpx.Response:
+    async with httpx.AsyncClient(timeout=30) as client:
+        return await client.get(url, headers=_backend_headers(auth), params=params)
+
+
 async def chat_status(
     auth: BackendAuthParams,
     chat_url: str,

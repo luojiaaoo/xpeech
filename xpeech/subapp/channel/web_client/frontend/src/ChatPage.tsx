@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { Attachments, Bubble, Prompts, Sender, Welcome } from '@ant-design/x';
+import ChatCommandInput from './ChatCommandInput';
 import type { AttachmentsProps } from '@ant-design/x';
 import { Alert, Button, Flex, Popover, Tooltip, Typography, message } from 'antd';
 import {
@@ -495,7 +496,7 @@ export default function ChatPage({
             )}
           />
         ) : null}
-        <Sender
+        <ChatCommandInput
           ref={senderRef}
           value={value}
           onChange={setValue}

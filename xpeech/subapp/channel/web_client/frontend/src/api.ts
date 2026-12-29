@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  WorkspaceEntries,
   ChatEvent,
   ChatHistory,
   ChatHistorySession,
@@ -138,6 +139,16 @@ export const historyApi = {
   get: (sessionId: string, signal?: AbortSignal) => request<ChatHistory>(
     `/api/history/sessions/${encodeURIComponent(sessionId)}`,
     { signal },
+  ),
+};
+
+export const chatCommandApi = {
+  files: (
+    path: string, query: string, signal?: AbortSignal, offset = 0,
+  ) => request<WorkspaceEntries>(
+    `/api/files/list?${new URLSearchParams({
+      path, query, ...(offset ? { offset: String(offset) } : {}),
+    })}`, { signal },
   ),
 };
 

@@ -195,6 +195,12 @@ export interface ToolCallInfo {
   durationSeconds?: number;
 }
 
+export type WorkspaceEntry = {
+  name: string; path: string; is_directory: boolean;
+  modified_at: string; size: number | null;
+};
+export type WorkspaceEntries = { entries: WorkspaceEntry[]; truncated: boolean };
+
 export interface ChatMessage {
   key: string;
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'status' | 'command' | 'file' | 'question' | 'summary' | 'error';

@@ -37,7 +37,10 @@ def user_workspace(user_id: str) -> Path:
         ) from None
 
     workspace_root = settings.path.workspace_base_path.resolve()
-    workspace = (workspace_root / validated_user_id).resolve()
+    workspace = workspace_root / validated_user_id
+    if workspace.is_symlink():
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "User workspace must not redirect to another directory")
+    workspace = workspace.resolve()
     if not is_relative_path(workspace, workspace_root):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,

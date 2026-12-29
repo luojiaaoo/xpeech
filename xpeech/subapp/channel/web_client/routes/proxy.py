@@ -30,7 +30,7 @@ from yarl import URL
 from .....utils.jwt_auth import InternalToken, JWTAuth, create_token
 from .....utils.ids import validate_session_id
 from ...helper import BackendAuthParams, BackendJWTParams, BackendUserParams, fetch_file, stop_chat, warmup_mcp
-from ..backend import chat_status, open_chat, open_chat_sync, submit_question
+from ..backend import chat_status, open_chat, open_chat_sync, proxy_get, submit_question
 from ..dao import User
 from ..history import JsonlEventHistoryRepository
 
@@ -510,6 +510,21 @@ def create_proxy_router(
             upstream.content,
             status_code=upstream.status_code,
             media_type=upstream.headers.get("content-type"),
+        )
+
+    @router.get("/files/list")
+    async def proxy_chat_command_choices(request: Request, backend_auth: RequestBackendAuth):
+        endpoint = request.url.path.removeprefix("/api/")
+        upstream = await proxy_get(
+            backend_auth,
+            f"{backend_url.rstrip('/')}/{endpoint}",
+            params=request.query_params.multi_items(),
+        )
+        return Response(
+            upstream.content,
+            status_code=upstream.status_code,
+            media_type=upstream.headers.get("content-type"),
+            headers={"Cache-Control": "no-store"},
         )
 
     @router.get("/files")
