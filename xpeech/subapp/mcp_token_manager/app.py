@@ -122,7 +122,9 @@ async def _resolve_token(manager: TokenManager, payload: ResolveRequest, user_id
     try:
         state = await manager.resolve(key, start_authorization=payload.start_authorization)
     except OAuthError as error:
-        if error.code in {"client_registration_required", "client_auth_unsupported", "client_issuer_changed"}:
+        if error.code in {
+            "client_registration_required", "client_auth_unsupported", "client_issuer_changed", "invalid_redirect_uri",
+        }:
             logger.warning("MCP OAuth2 authorization blocked ({})", error.code)
             raise HTTPException(428, detail={"type": "authorization_required", "reason": error.code},
                                 headers={"Cache-Control": "no-store"}) from None

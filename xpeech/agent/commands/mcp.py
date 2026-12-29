@@ -32,6 +32,8 @@ async def _resolve(client: httpx.AsyncClient, name: str) -> str | None:
             return f"{name} 的客户端认证方式与授权服务不匹配，请核对 `client_secret` 和服务支持的认证方式。"
         if result.get("reason") == "client_issuer_changed":
             return f"{name} 的授权服务已变更，请联系管理员核对服务配置。"
+        if result.get("reason") == "invalid_redirect_uri":
+            return f"{name} 的回调地址被拒绝。"
     except MCPTokenResponseError as exc:
         logger.warning("MCP authorization failed for {} (HTTP {})", name, exc.status_code)
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:

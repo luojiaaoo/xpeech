@@ -263,6 +263,8 @@ async def _register_client(
         "invalid_redirect_uri", "invalid_client_metadata", "invalid_scope", "invalid_client", "unauthorized_client",
     ):
         logger.warning("MCP dynamic registration rejected ({})", body["error"])
+        if redirect_uri and body["error"] == "invalid_redirect_uri":
+            raise OAuthError("invalid_redirect_uri")
     if status in {401, 403}:
         raise OAuthError("client_registration_required")
     if status not in {200, 201} or not body:

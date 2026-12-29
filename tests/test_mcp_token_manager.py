@@ -328,6 +328,22 @@ async def test_mcp_auth_reports_registration_failure_without_logging_credentials
 
 
 @pytest.mark.asyncio
+async def test_mcp_auth_reports_rejected_callback(service, discovered_provider, monkeypatch):
+    client, _, _ = service
+    transport, _, _ = discovered_provider
+
+    async def register(request):
+        if request.url.path == "/register":
+            return httpx.Response(400, json={"error": "invalid_redirect_uri", "error_description": "private detail"})
+        return await transport.handle_async_request(request)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: register(request))
+    client.headers.update(auth())
+    reply = await mcp._resolve(client, "auto_only")
+    assert reply == "auto_only 的回调地址被拒绝。"
+
+
+@pytest.mark.asyncio
 async def test_mcp_auth_reports_missing_server_in_token_manager(service):
     client, _, _ = service
     client.headers.update(auth())
