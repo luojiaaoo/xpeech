@@ -428,6 +428,8 @@ docker compose up -d --build --no-deps --force-recreate backend
 | 后端 API | `BACKEND_PORT` | 7878 | `https://api.example.com:7878` |
 | MCP OAuth2 回调 | `MCP_TOKEN_MANAGER_PORT` | 7884 | `https://mcp.example.com:7884/mcp/oauth2/callback` |
 
+在 `PUBLIC_PROTOCOL=https` 模式下，Web 客户端入口会用 `307` 将收到的 HTTP 请求重定向到 HTTPS，保留请求方法、域名、显式端口、路径和查询参数。例如，`http://chat.example.com:7939/login?next=%2F` 会跳转到 `https://chat.example.com:7939/login?next=%2F`。
+
 HTTPS 模式下，将 PEM 编码的证书链和私钥放在 `data/tls/`。证书文件先放站点证书，再按顺序附上中间证书。在 `.env` 中分别指定两个文件名，包含扩展名。文件名可用英文字母、数字、点、下划线和连字符。
 
 ```dotenv
