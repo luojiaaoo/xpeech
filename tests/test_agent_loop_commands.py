@@ -16,6 +16,7 @@ from xpeech.agent.server.auth import require_user_jwt
 from xpeech.agent.server.routes.chat import router
 from xpeech.agent.prompt.system import ContextMessages
 from xpeech.agent.server.schema import InboundMessage, InputText
+from xpeech.agent.server.server import app as backend_app
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.schema import LLMResponse
 from xpeech.utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
@@ -210,22 +211,20 @@ async def test_feishu_auth_uses_standard_assistant_sse(
 @pytest.mark.asyncio
 async def test_mcp_auth_preserves_chat_sse_and_filters_services(tmp_path, monkeypatch):
     server = {
+        "transport": "streamable-http",
         "url": "https://mcp.example.org/mcp",
-        "oauth2": {
-            "client_id": "client", "token_auth_method": "none",
-            "token_url": "https://auth.example.org/token",
-            "device_code": {"device_authorization_url": "https://auth.example.org/device"},
-        },
+        "oauth2": {"client_id": "client"},
     }
-    monkeypatch.setattr(settings, "tool", ToolConfig(mcpServers={
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, mcp_servers={
         "crm": {**server, "filter": 'profile("sales")'},
         "hidden": {**server, "filter": 'profile("other")'},
         "ready": server,
     }))
-    monkeypatch.setenv("XPEECH_MCP_TOKEN_MANAGER_URL", "http://manager")
+    monkeypatch.setattr(backend_app.state, "token_manager_url", "http://manager", raising=False)
 
-    async def resolve(url, *, json):
+    async def resolve(url, *, json, headers):
         assert url == "/v1/token/resolve"
+        assert headers["X-Request-ID"]
         assert json["start_authorization"] is True
         if json["mcp_name"] == "ready":
             return httpx.Response(200, json={"access_token": "private"})

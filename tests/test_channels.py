@@ -303,12 +303,13 @@ async def test_mcp_only_registers_public_and_matching_servers(
     monkeypatch.setattr(registry, "build_shell_tools", lambda **_kwargs: shell)
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
-                "public": {"command": "demo"},
-                "crm": {"command": "demo", "filter": 'channel("crm")'},
-                "erp": {"command": "demo", "filter": 'channel("erp")'},
-                "shared": {"command": "demo", "filter": 'channel("crm", "erp")'},
-                "finance": {"command": "demo", "filter": 'channel("crm") and profile("finance")'},
+            "mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"},
+            "mcp_servers": {
+                "public": {"transport": "stdio", "command": "demo"},
+                "crm": {"transport": "stdio", "command": "demo", "filter": 'channel("crm")'},
+                "erp": {"transport": "stdio", "command": "demo", "filter": 'channel("erp")'},
+                "shared": {"transport": "stdio", "command": "demo", "filter": 'channel("crm", "erp")'},
+                "finance": {"transport": "stdio", "command": "demo", "filter": 'channel("crm") and profile("finance")'},
             }
         }
     )
@@ -365,12 +366,12 @@ async def test_mcp_only_registers_public_and_matching_servers(
 
 def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
     public = mcp_client.create_mcp_registration_from_config(
-        "demo", MCPServerSettings(command="demo"), workspace=tmp_path,
+        "demo", MCPServerSettings(transport="stdio", command="demo"), workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client"),
     )
     dedicated = mcp_client.create_mcp_registration_from_config(
         "demo",
-        MCPServerSettings(command="demo", filter='channel("crm")'),
+        MCPServerSettings(transport="stdio", command="demo", filter='channel("crm")'),
         workspace=tmp_path,
         skills_loader=SkillsLoader(tmp_path, channel="web_client"),
     )
@@ -381,7 +382,7 @@ def test_mcp_preserves_filter_in_registration_and_cache_key(tmp_path):
 
 
 def test_stdio_mcp_cache_separates_skill_mounts_by_profile(tmp_path):
-    config = MCPServerSettings(command="demo")
+    config = MCPServerSettings(transport="stdio", command="demo")
     first, second = (
         mcp_client.create_mcp_registration_from_config(
             "demo", config, workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, profile=profile, channel="web_client"),

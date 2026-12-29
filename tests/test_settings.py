@@ -35,6 +35,8 @@ print(json.dumps({
     "host": settings.database.host,
     "reloaded_host": Settings().database.host,
     "constructor_host": Settings(database={"host": "constructor-host"}).database.host,
+    "token_manager_callback_url": str(settings.tool.mcp.token_manager_callback_url),
+    "token_manager_callback_public": settings.tool.mcp.token_manager_callback_public,
     "dotenv_loaded": "XPEECH_DOTENV_ONLY" in os.environ,
 }))
 """, str(root)],
@@ -43,4 +45,6 @@ print(json.dumps({
     assert json.loads(result.stdout) == {
         "host": "postgres", "reloaded_host": "postgres",
         "constructor_host": "postgres", "dotenv_loaded": False,
+        "token_manager_callback_url": "https://mcp-token.example.com/mcp/oauth2/callback",
+        "token_manager_callback_public": False,
     }

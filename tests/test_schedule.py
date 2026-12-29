@@ -259,7 +259,7 @@ async def test_noninteractive_feishu_tools_create_query_and_cancel(api, monkeypa
         register_function_tool=lambda tool: tools.update({tool.__name__: tool}),
     )
     await registry.register_tools(
-        user_id="alice", provider=provider, workspace=tmp_path, config=ToolConfig(), channel="feishu",
+        user_id="alice", provider=provider, workspace=tmp_path, config=ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}), channel="feishu",
     )
     executor = ToolExecutor(workspace=tmp_path, max_result_chars=10_000)
 

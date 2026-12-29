@@ -87,7 +87,7 @@ async def test_read_skill_loads_available_instructions_through_the_tool_executor
         directory.mkdir(parents=True)
         (directory / "SKILL.md").write_text(f"---\nname: {name}\n{metadata}---\n{body}\n", encoding="utf-8")
     provider = FakeProvider()
-    config = ToolConfig(max_result_chars=1000)
+    config = ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, max_result_chars=1000)
     await registry.register_tools(
         user_id="alice", channel="web_client",
         provider=provider, workspace=workspace, config=config,
@@ -315,7 +315,7 @@ async def test_registered_shell_uses_dcg_before_execution(tmp_path, monkeypatch,
         user_id="shell-dcg-test",
         provider=provider,
         workspace=tmp_path,
-        config=ToolConfig(),
+        config=ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}),
         channel="web_client",
     )
     command = {"allow": "pwd", "ask": "rm -rf ./build", "deny": "init 6"}[decision]
@@ -377,7 +377,7 @@ async def test_registers_supported_default_and_mcp_tools(
     monkeypatch.setattr(registry, "build_file_message_tools", lambda **_kwargs: named_tool("send_file"))
     monkeypatch.setattr(registry, "ask_user_question", named_tool("ask_user_question"))
 
-    registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
+    registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
     registration_calls = []
 
     async def get_registration(*args, **kwargs):
@@ -397,7 +397,7 @@ async def test_registers_supported_default_and_mcp_tools(
 
     monkeypatch.setattr(registration, "_get_tool_bindings", collect_tools)
     provider = FakeProvider()
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {"demo": {"transport": "stdio", "command": "demo"}}})
 
     await registry.register_tools(
         user_id="session-1",
@@ -507,9 +507,10 @@ async def test_mcp_functions_call_the_bound_server_with_original_schema_and_argu
     )
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
-                "alpha": {"command": "demo", "enabled_tools": ["echo", "ping"]},
-                "beta": {"command": "demo", "enabled_tools": ["echo"]},
+            "mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"},
+            "mcp_servers": {
+                "alpha": {"transport": "stdio", "command": "demo", "enabled_tools": ["echo", "ping"]},
+                "beta": {"transport": "stdio", "command": "demo", "enabled_tools": ["echo"]},
             }
         }
     )
@@ -626,8 +627,10 @@ async def test_mcp_confirmation_selection_at_registration(
     )
     config = ToolConfig.model_validate(
         {
-            "mcpServers": {
+            "mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"},
+            "mcp_servers": {
                 "demo": {
+                    "transport": "stdio",
                     "command": "demo",
                     "enabled_tools": ["e*", "p?ng", "update.record-*"],
                     "execution_request_tools": requested,
@@ -713,7 +716,7 @@ async def test_register_mcp_bindings_passes_confirmation_callback(
         }])),
         call_tool=AsyncMock(return_value={"content": [{"type": "text", "text": "echo result"}]}),
     )
-    registration = mcp_client.create_mcp_registration(server_name="demo", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
+    registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
     registration._session = session
     task = registration.start_tool_discovery()
     await task
@@ -777,10 +780,10 @@ async def test_background_mcp_discovery_is_nonblocking_shared_and_visible_to_ai(
             registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcpServers": {
-        "slow": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询客户订单"},
-        "fast": {"url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询商品信息"},
-        "private": {"url": "https://example.test/mcp", "filter": 'channel("private")', "description": "查询内部薪资"},
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {
+        "slow": {"transport": "streamable-http", "url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询客户订单"},
+        "fast": {"transport": "streamable-http", "url": "https://example.test/mcp", "enabled_tools": ["echo"], "description": "查询商品信息"},
+        "private": {"transport": "streamable-http", "url": "https://example.test/mcp", "filter": 'channel("private")', "description": "查询内部薪资"},
     }})
     providers = [FakeProvider(), FakeProvider()]
     try:
@@ -869,7 +872,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
                 registration._session = None
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
-    config = ToolConfig.model_validate({"mcpServers": {"demo": {"command": "demo"}}})
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {"demo": {"transport": "stdio", "command": "demo"}}})
     try:
         first = FakeProvider()
         await registry.register_tools(user_id="retry-test", provider=first, workspace=tmp_path, config=config, channel="web_client")
@@ -901,7 +904,7 @@ async def test_failed_mcp_reconnects_on_next_conversations_with_one_shared_attem
 @pytest.mark.asyncio
 async def test_mcp_status_tool_is_not_registered_without_servers(tmp_path):
     provider = FakeProvider()
-    await registry.register_tools(user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig(), channel="web_client")
+    await registry.register_tools(user_id="no-mcp", provider=provider, workspace=tmp_path, config=ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}), channel="web_client")
     assert "list_deferred_or_unready_mcp_servers" not in provider.function_tools
     assert provider.mcp_tools == []
 
@@ -939,8 +942,8 @@ async def test_ready_mcp_tools_are_sent_on_the_next_model_call(tmp_path, monkeyp
             chats_scheduled_mid_registration.append(asyncio.create_task(provider.chat(messages=[])))
 
     monkeypatch.setattr(provider, "register_mcp_tool", register_and_schedule_chat)
-    config = ToolConfig.model_validate({"mcpServers": {
-        "demo": {"command": "demo", "description": "查询模型评测、对比模型能力和成本"},
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {
+        "demo": {"transport": "stdio", "command": "demo", "description": "查询模型评测、对比模型能力和成本"},
     }})
     try:
         await registry.register_tools(user_id="next-model-call", provider=provider, workspace=tmp_path, config=config, channel="web_client")

@@ -150,7 +150,8 @@ filter: channel("crm") and org("公司/销售/") and profile("sales")
 ```
 
 ```toml
-[tool.mcpServers.crm-api]
+[tool.mcp_servers.crm-api]
+transport = "streamable-http"
 url = "https://crm.example.com/mcp"
 filter = 'channel("crm") and org("公司/销售/") and profile("sales")'
 ```
@@ -183,10 +184,7 @@ timeout = 10.0
 
 ```bash
 # API 服务
-uv run -m xpeech api
-
-# API 服务（省略服务名时的等价写法）
-uv run -m xpeech
+uv run -m xpeech api --token_manager_url http://127.0.0.1:7884
 
 # Web 客户端（依赖 API 服务）
 uv run -m xpeech web_client
@@ -196,6 +194,9 @@ uv run -m xpeech feishu
 
 # Lark 令牌管理
 uv run -m xpeech token_manager
+
+# MCP OAuth2 令牌管理（单实例）
+uv run -m xpeech mcp_token_manager
 ```
 
 默认访问地址：
@@ -299,7 +300,8 @@ xpeech/
 ├── agent/                   # Agent、工具、后端 API 和共享 HTTP 协议/客户端
 ├── subapp/
 │   ├── channel/             # 飞书、Web 客户端和共享通道逻辑
-│   └── lark_token_manager/  # Lark 设备授权与令牌管理
+│   ├── lark_token_manager/  # Lark 设备授权与令牌管理
+│   └── mcp_token_manager/   # MCP OAuth2 授权与令牌管理
 ├── config/
 ├── provider/
 └── utils/
@@ -308,14 +310,15 @@ xpeech/
 依赖方向为 `subapp → 核心`；`agent`、`config`、`provider`、`utils` 等核心代码不导入
 `subapp`。调度工具、共享协议和 HTTP 客户端统一位于 `agent/tools/schedule/`，
 飞书任务管理、调度与结果投递位于 `subapp/channel/feishu/`，执行复用 `/chat_sync`。
-所有服务统一使用 `uv run -m xpeech <服务名>` 启动；不指定服务名时默认启动 API。
-Compose 已配置相同入口。
+所有服务统一使用 `uv run -m xpeech <服务名>` 启动。API 服务需要提供 MCP 令牌服务的内网地址。
+Compose 已配置同样的启动参数。
 
 ## Docker Compose 部署
 
 Compose 会启动以下容器：
 
 - `lark-token-manager`：飞书用户令牌管理服务
+- `mcp-token-manager`：单实例 MCP OAuth2 令牌管理服务，默认回调端口为 `7884`
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
 - `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
@@ -400,7 +403,7 @@ backend 直接访问飞书任务管理 API，用内部用户 JWT 的 `sub` 传�
 
 ```bash
 docker compose ps
-docker compose logs -f lark-token-manager backend nginx feishu web_client
+docker compose logs -f lark-token-manager mcp-token-manager backend nginx feishu web_client
 ```
 
 持久化数据统一映射到宿主机
@@ -411,7 +414,7 @@ docker compose logs -f lark-token-manager backend nginx feishu web_client
 即可生效。修改 `feishu.app_id` 或升级 lark-cli 时，需要增加 `--build` 重建 backend 镜像：
 
 ```bash
-docker compose up -d --force-recreate lark-token-manager backend nginx feishu web_client
+docker compose up -d --force-recreate lark-token-manager mcp-token-manager backend nginx feishu web_client
 
 # lark-cli 构建配置发生变化时
 docker compose up -d --build --force-recreate backend
@@ -781,7 +784,7 @@ def echo(message: Message):
 
 ## MCP 工具
 
-可以在 `conf.toml` 的 `[tool.mcpServers.<name>]` 下配置 MCP Server。启动会话时，Xpeech 会在后台并发连接并发现工具，首次对话无需等待 MCP 连接。同一用户的并发会话共享连接和发现任务。默认情况下，服务就绪后，其工具会自动出现在后续模型请求中。
+可以在 `conf.toml` 的 `[tool.mcp_servers.<name>]` 下配置 MCP Server。启动会话时，Xpeech 会在后台并发连接并发现工具，首次对话无需等待 MCP 连接。同一用户的并发会话共享连接和发现任务。默认情况下，服务就绪后，其工具会自动出现在后续模型请求中。
 
 启用 `defer_loading = true` 后，模型通过 `tool_search` 查询工具定义，通过 `tool_call` 传入完整注册名和参数对象。已知名称和参数时可以直接调用。工具定义随搜索结果返回。
 
@@ -789,14 +792,15 @@ def echo(message: Message):
 
 `list_deferred_or_unready_mcp_servers` 读取本地状态，列出所有延迟加载服务和未就绪的普通服务。普通服务在 `ready`、`connected` 或 `idle` 时省略。空闲连接在调用时自动重连。`connecting` 表示正在发现工具，`unavailable` 表示上次连接或发现失败，`disconnected` 表示未连接。
 
-远程 MCP 可配置 OAuth2 设备授权。用户发送 `/mcp-auth` 获取当前可见服务的授权链接，授权后重新发起聊天。未授权服务显示 `authorization_required`。配置示例见 `conf.toml.example`。
-
 连接失败后，下次对话会在后台重试。对于延迟服务，用途优先取服务端的初始化说明，其次取服务端描述和本地配置的 `description`。只有通过当前通道、组织和 profile 过滤条件的服务才会连接并出现在工具目录中。
 
-stdio Server 示例：
+每个服务都需要显式配置 `transport`，可选 `stdio`、`sse` 和 `streamable-http`。已有配置请将 `[tool.mcpServers.*]` 更新为 `[tool.mcp_servers.*]`。
+
+stdio Server 示例
 
 ```toml
-[tool.mcpServers.filesystem]
+[tool.mcp_servers.filesystem]
+transport = "stdio"
 description = "读写工作区文件；任务需要本地文件操作时可等待此服务就绪"
 command = "npx"
 args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
@@ -808,7 +812,7 @@ tool_timeout = 30
 远程 MCP Server 示例：
 
 ```toml
-[tool.mcpServers.my-api]
+[tool.mcp_servers.my-api]
 description = "查询 CRM 客户资料和订单；客户、订单相关任务可等待此服务就绪"
 url = "https://mcp.example.com/sse"
 # 接入方需随服务提供会话可读取的 my-api 技能。
@@ -888,6 +892,55 @@ Xpeech 将服务名中的每个下划线替换为连字符，再去掉两端的�
 `execution_request_tools` 在 `enabled_tools` 筛选后生效，不会启用原本被禁用的工具。
 命中的工具会增加必填的 `execution_description` 参数，说明字段不会传给 MCP 服务器。
 需要确认时，交互模式通过 `question` 表单等待用户确认，非交互模式立即返回工具错误。
+
+### 远程 MCP OAuth2 授权
+
+```toml
+[tool.mcp_servers.crm]
+transport = "streamable-http"
+url = "https://mcp.example.com/mcp"
+
+[tool.mcp_servers.crm.oauth2]
+# client_id = "指定的客户端 ID"
+# client_secret = "指定的客户端密钥"
+# scopes = ["crm:read"]
+```
+
+需要 OAuth2 时，在服务配置中写 `oauth2 = {}` 或声明上面的空子表。支持动态注册时空表即可，可在子表内分别指定客户端 ID、密钥和权限范围。服务须使用 `streamable-http` 或 `sse`，通过 HTTPS 连接并校验 TLS 证书，且不能同时配置 `command_authorization_token_template` 或 `headers`。SSE 使用 GET 建立事件流，向服务端公布的同源地址 POST 消息。两类请求均携带授权后的 Bearer 令牌。
+
+令牌服务对 MCP 地址发出一次 GET 请求，只读取响应头。收到 `401` 时优先使用 `WWW-Authenticate` 中的同源 `resource_metadata` 地址。没有可用地址时依次查找服务路径和根路径下的 well-known 资源元数据。未发布资源元数据时，直接查询该地址的授权服务元数据。明确配置的 `scopes` 优先，其次使用挑战头的 `scope`，最后使用资源元数据中的 `scopes_supported`。
+
+新授权优先使用配置中的 `client_id`。省略该字段时，每次发起新授权都通过授权服务的注册端点动态获取客户端 ID。可单独填写 `client_secret`，使用动态 ID 和配置密钥换取及刷新令牌。服务商须支持相应的客户端认证方式。配置 `scopes` 后只请求列出的权限，`scopes = []` 省略请求中的 `scope` 参数，由服务商决定默认权限。每次新授权使用覆盖配置时，令牌服务记录一条 WARNING 日志，列出服务名和字段名。
+
+授权方式由远端元数据决定，优先使用授权码。只有授权服务器在 `code_challenge_methods_supported` 中声明 `S256` 时，才在授权链接和换取令牌的请求里附带 PKCE 参数。未声明时仍校验一次性 `state` 和适用的 `issuer`。服务明确声明支持设备码并提供设备授权端点时，可在授权码流程不可用时使用设备码。
+
+省略 `scopes` 时，如果授权服务在 `scopes_supported` 中声明 `offline_access`，且 `grant_types_supported` 包含 `refresh_token` 或省略该字段，Xpeech 自动追加 `offline_access`。显式指定权限时，需将 `offline_access` 写入列表才能请求离线访问。动态注册、授权码和设备码流程共用同一范围。申请离线访问时，授权码链接携带 `prompt=consent`。服务商签发刷新令牌后，令牌服务会在访问令牌到期前自动续期。
+
+重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「授权成功」后返回原页面重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
+
+在 `conf.toml` 中填写浏览器可访问的完整 HTTP(S) 回调地址，包含路径，省略查询参数和片段。
+
+```toml
+[tool.mcp]
+token_manager_callback_url = "https://tokens.example.org:7884/mcp/oauth2/callback"
+token_manager_callback_public = false
+```
+
+所有 MCP 服务共用此地址。令牌服务启动时从 `token_manager_callback_url` 提取路径并注册 GET 路由。授权服务在回跳时附加参数，令牌服务通过一次性 `state` 确认服务和用户。预注册客户端需在服务商处登记与配置一致的地址。直接访问宿主机时使用 `MCP_TOKEN_MANAGER_PORT` 对应的端口。使用反向代理时，填写浏览器访问的地址，转发时保留路径和回调参数。
+
+回调已开放公网访问时，将 `token_manager_callback_public` 设为 `true`。该开关仅控制 `/mcp-auth` 的内网提示，公网访问由部署网络和代理配置决定。
+
+从设备码配置升级时，请移除 MCP OAuth2 子表中配置的令牌端点、设备授权端点和客户端认证方式，由自动发现提供这些信息。API 启动参数 `--token_manager_url` 指定 backend 访问令牌服务的 HTTP(S) 源地址，Compose 已配置该参数。
+
+授权及凭据以已鉴权用户 ID 和 MCP 服务名为键。使用现有静态 `Authorization` 配置可显式接入共享账号。
+
+#### MCP OAuth 数据表
+
+这次更新使用新的令牌表结构。已有旧版 MCP 令牌表的部署需要重建该表，用户随后通过 `/mcp-auth` 重新授权。
+
+令牌服务启动时在 PostgreSQL 中创建 `mcp_oauth_tokens` 表，主键为 `(mcp_name, user_id)`。成功取得令牌后，保存资源地址、已授予权限、令牌、有效期和下次维护时间。时间字段使用 Unix 秒。客户端 ID 配置变更仅影响新授权。只有存在刷新令牌时，才会在 `refresh_client` JSON 列保存刷新所需的令牌端点、签发时的客户端 ID、认证方式及动态密钥。手动密钥从配置读取。访问令牌、刷新令牌和动态密钥均以明文保存，请限制数据库和备份的访问权限。刷新时原子更新令牌和刷新凭据。服务启动时清理已移除或关闭 OAuth2 的服务记录，令牌过期且无法刷新时删除对应记录。
+
+待确认的授权链接、一次性 `state`、PKCE 验证值、设备码、轮询计划和追加权限请求保存在令牌服务内存中。重新获取链接失败时，原链接和设备码轮询在有效期内继续可用。重启后已签发的令牌仍可使用，未完成的授权需要重新发送 `/mcp-auth`。使用配置密钥时，颁发者和令牌端点仅在本次运行中绑定，重启后发起新授权时重新发现。
 
 ## 内置工具
 

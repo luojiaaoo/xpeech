@@ -8,6 +8,7 @@ import jq
 from loguru import logger
 from pydantic import (
     AfterValidator,
+    AnyHttpUrl,
     BaseModel,
     ConfigDict,
     Field,
@@ -27,6 +28,7 @@ from ..provider.schema import LLMParameters
 from ..utils.command_template import CommandTemplateError, execute_command_template
 from ..utils.file_io import ensure_path
 from ..utils.filter_expr import validate_filter_source
+from ..utils.security.network import https_url
 
 conf_toml_path = "conf.toml"  # Configuration TOML file path
 
@@ -120,18 +122,38 @@ def normalize_mcp_server_name(name: str) -> str:
     return name
 
 
+class MCPConfig(BaseModel):
+    """MCP 授权码回调配置。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token_manager_callback_url: AnyHttpUrl
+    token_manager_callback_public: bool = False
+
+    @field_validator("token_manager_callback_url")
+    @classmethod
+    def validate_token_manager_callback_url(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        if url.username is not None or url.path in (None, "/") or url.query is not None or url.fragment is not None:
+            raise ValueError("MCP callback URL must include a path and omit credentials, query and fragment")
+        return url
+
+
 class ToolConfig(BaseModel):
     """Tool safety configuration settings."""
 
-    max_result_chars: int = Field(default=10_000, ge=1_000, validation_alias="max_result_chars")
-    max_tool_timeout: float = Field(default=300.0, gt=0, validation_alias="max_tool_timeout")
+    model_config = ConfigDict(extra="forbid")
+
+    max_result_chars: int = Field(default=10_000, ge=1_000)
+    max_tool_timeout: float = Field(default=300.0, gt=0)
     browser_preview: BrowserPreviewConfig = Field(default_factory=BrowserPreviewConfig)
     shell: ShellConfig = Field(default_factory=ShellConfig)
-    mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict, validation_alias="mcpServers")
+    mcp: MCPConfig
+    mcp_servers: dict[str, "MCPServerSettings"] = Field(default_factory=dict)
 
     @field_validator("mcp_servers")
     @classmethod
     def validate_mcp_server_names(cls, servers: dict[str, "MCPServerSettings"]) -> dict[str, "MCPServerSettings"]:
+        """保留配置原名，同时检查工具名使用的规范化名称是否冲突。"""
         seen: dict[str, str] = {}
         for name in servers:
             normalized = normalize_mcp_server_name(name)
@@ -141,8 +163,11 @@ class ToolConfig(BaseModel):
         return servers
 
 
+MCPTransport = Literal["stdio", "sse", "streamable-http"]
+
+
 class MCPServerSettings(BaseModel):
-    """MCP server configuration."""
+    """MCP 服务的连接、授权和工具注册设置。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -151,10 +176,10 @@ class MCPServerSettings(BaseModel):
     args: list[str] = Field(default_factory=list)
     env: dict[str, str] | None = Field(default=None, description="stdio MCP 环境变量；PATH 和 HOME 由沙盒管理，不允许配置")
     url: str | None = None
-    transport: Literal["stdio", "sse", "streamable-http"] | None = None
+    transport: MCPTransport
     command_authorization_token_template: str | None = None
     oauth2: "MCPOAuth2Config | None" = None
-    user_scoped: bool = Field(default=False, description="按用户隔离远程 MCP 连接；stdio 或配置 command_authorization_token_template 时强制隔离")
+    user_scoped: bool = Field(default=False, description="按用户隔离远程 MCP 连接；stdio、OAuth2 或令牌命令强制隔离")
     headers: dict[str, str] | None = None
     verify_tls: bool = Field(default=True, validation_alias="verify_tls")
     enabled_tools: list[str] = Field(default_factory=lambda: ["*"], validation_alias="enabled_tools")
@@ -170,17 +195,27 @@ class MCPServerSettings(BaseModel):
         return validate_filter_source(value)
 
     @model_validator(mode="after")
-    def validate_stdio_env(self) -> "MCPServerSettings":
+    def validate_transport_settings(self) -> "MCPServerSettings":
+        """检查传输方式与认证配置，为显式启用 OAuth2 的服务启用用户隔离。"""
         if self.oauth2 is not None:
-            if self.command or self.transport == "stdio" or not self.url:
-                raise ValueError("MCP OAuth2 requires a remote HTTP server")
-            if self.command_authorization_token_template or any(
-                name.lower() == "authorization" for name in self.headers or {}
-            ):
-                raise ValueError("MCP OAuth2 manages the Authorization header")
+            if self.command is not None or self.transport == "stdio" or not self.url:
+                raise ValueError("MCP oauth2 requires a remote HTTP server and cannot use stdio")
+            if self.command_authorization_token_template is not None:
+                raise ValueError("MCP oauth2 cannot be combined with command_authorization_token_template")
+            if self.headers is not None:
+                raise ValueError("MCP oauth2 cannot be combined with headers")
+
+            if not self.verify_tls:
+                raise ValueError("MCP OAuth2 requires TLS certificate verification")
+            https_url(self.url)
             self.user_scoped = True
+        if self.transport == "stdio":
+            if not self.command or self.url is not None:
+                raise ValueError("MCP stdio requires command and cannot use url")
+        elif not self.url or self.command is not None:
+            raise ValueError("MCP sse and streamable-http require url and cannot use command")
         if self.env is not None:
-            if not self.command or self.transport not in (None, "stdio"):
+            if self.transport != "stdio":
                 raise ValueError("MCP env is only supported for stdio servers")
             for name in ("PATH", "HOME"):
                 if name in self.env:
@@ -341,24 +376,23 @@ class OAuth2DeviceCodeConfig(BaseModel):
 
 
 class MCPOAuth2Config(BaseModel):
+    """显式配置的客户端凭据和权限范围优先于动态注册和自动发现。"""
+
     model_config = ConfigDict(extra="forbid")
 
-    client_id: str = Field(min_length=1)
+    client_id: str | None = Field(default=None, min_length=1)
     client_secret: SecretStr | None = None
-    token_auth_method: Literal["client_secret_post", "client_secret_basic", "none"] = "client_secret_post"
-    token_url: OAuth2Endpoint
-    scopes: list[str] = Field(default_factory=list)
-    device_code: OAuth2DeviceCodeConfig
+    scopes: list[str] | None = None
 
     @model_validator(mode="after")
-    def validate_device_flow(self) -> "MCPOAuth2Config":
-        if not self.client_id.strip() or any(not scope.strip() for scope in self.scopes):
-            raise ValueError("MCP OAuth2 requires a client ID and non-blank scopes")
-        if self.token_auth_method != "none" and not self.client_secret:
-            raise ValueError("MCP OAuth2 requires client_secret for client authentication")
-        for endpoint in (self.token_url, self.device_code.device_authorization_url):
-            if urlsplit(endpoint).scheme != "https":
-                raise ValueError("MCP OAuth2 device and token endpoints require HTTPS")
+    def validate_client_settings(self) -> "MCPOAuth2Config":
+        """客户端 ID、密钥和权限可独立覆盖自动发现的值。"""
+        if self.client_id is not None and not self.client_id.strip():
+            raise ValueError("MCP OAuth2 client_id cannot be blank")
+        if self.client_secret is not None and not self.client_secret.get_secret_value().strip():
+            raise ValueError("MCP OAuth2 client_secret cannot be blank")
+        if any(not scope or any(char.isspace() for char in scope) for scope in self.scopes or []):
+            raise ValueError("MCP OAuth2 scopes must be nonempty individual values")
         return self
 
 
@@ -521,7 +555,7 @@ class Settings(BaseSettings):
 
     path: PathConfig
     database: DatabaseConfig = Field(default_factory=DatabaseConfig)
-    tool: ToolConfig = ToolConfig()
+    tool: ToolConfig
     llm: LLMConfig
     feishu: FeishuConfig
     logging: LoggingConfig = LoggingConfig()

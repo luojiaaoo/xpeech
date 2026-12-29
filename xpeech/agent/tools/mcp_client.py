@@ -2,7 +2,8 @@
 
 Default MCP servers are configured in ``conf.toml``:
 
-    [tool.mcpServers.filesystem]
+    [tool.mcp_servers.filesystem]
+    transport = "stdio"
     command = "npx"
     args = ["-y", "@modelcontextprotocol/server-filesystem", "."]
 """
@@ -13,7 +14,6 @@ import asyncio
 import hashlib
 import inspect
 import json
-import os
 import platform
 import re
 import shutil
@@ -25,19 +25,22 @@ from dataclasses import field as dataclass_field
 from fnmatch import fnmatchcase
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal
+from time import monotonic
+from typing import Any
+from uuid import uuid4
 from weakref import WeakValueDictionary
 
 import httpx
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from ...config.settings import MCPServerSettings, ToolConfig, normalize_mcp_server_name, settings
+from ...config.settings import MCPServerSettings, MCPTransport, ToolConfig, normalize_mcp_server_name, settings
 from ...utils.command_template import execute_command_template
 from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filter
-from ...utils.jwt_auth import InternalUserToken, MCP_TOKEN_MANAGER_AUDIENCE, create_token
+from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, InternalUserToken, create_token
 from ...utils.security.sandbox import wrap_sandbox_command
 from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
+from ..server.context import get_request_id
 from ..skills.skill import SkillsLoader
 from .execution_request import ExecutionDecision, build_execution_request_tool, execution_request_schema
 
@@ -56,7 +59,6 @@ _TRANSIENT_EXC_NAMES: frozenset[str] = frozenset(
 _INVALID_NAME_CHARS = re.compile(r"[^a-zA-Z0-9_-]")
 _MAX_TOOL_NAME_LENGTH = 64
 _HASH_LENGTH = 12
-MCPTransport = Literal["stdio", "sse", "streamable-http"]
 MCP_CONNECTION_TTL_SECONDS = 20 * 60
 MCP_CONNECT_TIMEOUT_SECONDS = 30
 MCP_AUTHORIZATION_TOKEN_TIMEOUT_SECONDS = 10
@@ -90,32 +92,66 @@ class MCPAuthorizationRequired(MCPToolError):
     """The user needs to authorize this server before it can connect."""
 
 
-def mcp_token_client(user_id: str) -> httpx.AsyncClient | None:
-    endpoint = os.environ.get("XPEECH_MCP_TOKEN_MANAGER_URL", "").strip().rstrip("/")
-    if not endpoint:
-        return None
+class MCPTokenResponseError(ValueError):
+    """令牌服务响应异常，仅保留 HTTP 状态码，避免记录响应中的凭据。"""
+
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Invalid MCP token response (HTTP {status_code})")
+
+
+def mcp_token_client(user_id: str) -> httpx.AsyncClient:
+    """使用部署提供的令牌服务地址，为当前用户签发内部 JWT。"""
+    from ..server.server import app
+
     token = create_token(InternalUserToken(user_id, MCP_TOKEN_MANAGER_AUDIENCE))
-    return httpx.AsyncClient(base_url=endpoint, timeout=35, headers={"Authorization": f"Bearer {token}"})
+    return httpx.AsyncClient(
+        base_url=app.state.token_manager_url,
+        timeout=35,
+        trust_env=False,
+        headers={"Authorization": f"Bearer {token}"},
+    )
 
 
 async def resolve_mcp_token(
     client: httpx.AsyncClient, name: str, *, start_authorization: bool,
 ) -> dict[str, Any]:
-    response = await client.post(
-        "/v1/token/resolve", json={"mcp_name": name, "start_authorization": start_authorization},
-    )
+    """获取令牌或待授权信息。只有主动执行授权命令时才请求生成链接。"""
+    request_id = get_request_id() or str(uuid4())
+    started = monotonic()
+    if start_authorization:
+        logger.info("MCP authorization started for {} request_id={} manager={}", name, request_id, client.base_url.host)
+    try:
+        response = await client.post(
+            "/v1/token/resolve", json={"mcp_name": name, "start_authorization": start_authorization},
+            headers={"X-Request-ID": request_id},
+        )
+    except httpx.HTTPError as error:
+        logger.warning(
+            "MCP token request failed for {} request_id={} elapsed_ms={} error={}",
+            name, request_id, round((monotonic() - started) * 1000), type(error).__name__,
+        )
+        raise
+    if start_authorization or response.status_code not in (200, 428):
+        logger.info(
+            "MCP token response for {} request_id={} HTTP {} elapsed_ms={}",
+            name, request_id, response.status_code, round((monotonic() - started) * 1000),
+        )
     if response.status_code not in (200, 428):
-        raise ValueError(f"Unexpected MCP token response ({response.status_code})")
-    body = response.json()
+        raise MCPTokenResponseError(response.status_code)
+    try:
+        body = response.json()
+    except ValueError:
+        raise MCPTokenResponseError(response.status_code) from None
     if not isinstance(body, dict):
-        raise ValueError("Invalid MCP token response")
+        raise MCPTokenResponseError(response.status_code)
     if response.status_code == 428:
         detail = body.get("detail")
         if isinstance(detail, dict) and detail.get("type") == "authorization_required":
             return detail
-        raise ValueError("Invalid MCP authorization response")
+        raise MCPTokenResponseError(response.status_code)
     if not isinstance(body.get("access_token"), str) or not body["access_token"]:
-        raise ValueError("Invalid MCP access token")
+        raise MCPTokenResponseError(response.status_code)
     return body
 
 
@@ -162,34 +198,6 @@ def _mcp_connections_lock() -> asyncio.Lock:
     if _MCP_CONNECTIONS_LOCK is None:
         _MCP_CONNECTIONS_LOCK = asyncio.Lock()
     return _MCP_CONNECTIONS_LOCK
-
-
-def _normalize_transport(
-    command: str | None,
-    url: str | None,
-    transport: str | None,
-) -> MCPTransport:
-    if transport is None:
-        normalized: MCPTransport = (
-            "stdio"
-            if command
-            else "sse"
-            if url and url.rstrip("/").endswith("/sse")
-            else "streamable-http"
-        )
-    elif transport == "stdio":
-        normalized = "stdio"
-    elif transport == "sse":
-        normalized = "sse"
-    elif transport == "streamable-http":
-        normalized = "streamable-http"
-    else:
-        raise ValueError(f"Unsupported MCP transport: {transport}")
-    if command and normalized != "stdio":
-        raise ValueError("An MCP command requires the stdio transport")
-    if url and normalized == "stdio":
-        raise ValueError("An MCP URL requires the sse or streamable-http transport")
-    return normalized
 
 
 async def _resolve_http_headers(
@@ -415,11 +423,11 @@ class MCPServerConfig:
     server_name: str
     workspace: Path
     skills_loader: SkillsLoader
+    transport: MCPTransport
     command: str | None = None
     args: tuple[str, ...] = ()
     env: Mapping[str, str] | None = None
     url: str | None = None
-    transport: MCPTransport = "stdio"
     command_authorization_token_template: str | None = None
     oauth2: bool = False
     user_scoped: bool = False
@@ -437,6 +445,12 @@ class MCPServerConfig:
             raise ValueError("MCP server must define either command or url")
         if self.command and self.url:
             raise ValueError("MCP server cannot define both command and url")
+        if self.transport not in {"stdio", "sse", "streamable-http"}:
+            raise ValueError(f"Unsupported MCP transport: {self.transport}")
+        if self.command and self.transport != "stdio":
+            raise ValueError("An MCP command requires the stdio transport")
+        if self.url and self.transport == "stdio":
+            raise ValueError("An MCP URL requires the sse or streamable-http transport")
         if self.env is not None:
             if not self.command or self.transport != "stdio":
                 raise ValueError("MCP env is only supported for stdio servers")
@@ -447,8 +461,11 @@ class MCPServerConfig:
             raise ValueError("MCP command_authorization_token_template requires a remote URL")
         if self.command_authorization_token_template is not None and not self.command_authorization_token_template.strip():
             raise ValueError("MCP command_authorization_token_template cannot be empty")
-        if self.oauth2 and (not self.url or self.command_authorization_token_template):
-            raise ValueError("MCP OAuth2 requires a remote server without a token command")
+        if self.oauth2:
+            if self.transport == "stdio" or not self.url:
+                raise ValueError("MCP OAuth2 requires a remote server")
+            if self.command_authorization_token_template is not None or self.headers is not None:
+                raise ValueError("MCP OAuth2 cannot be combined with a token command or headers")
         if self.filter is not None:
             parse_filter(self.filter)
 
@@ -781,6 +798,33 @@ class MCPServerRegistration:
         workspace = cfg.workspace.resolve()
         session = None
         command = None
+        rejected = False
+        credential: str | None = None
+
+        async def check_authorization(response: httpx.Response) -> None:
+            """上报被拒绝的令牌和缺少的权限，让后续连接刷新凭据或提示用户授权。"""
+            nonlocal rejected
+            scope = ""
+            if response.status_code == 403 and cfg.oauth2:
+                from mcp.client.auth.utils import extract_field_from_www_auth, extract_scope_from_www_auth
+
+                if extract_field_from_www_auth(response, "error") == "insufficient_scope":
+                    scope = (extract_scope_from_www_auth(response) or "")[:4096]
+            if response.status_code != 401 and not scope:
+                return
+            rejected = True
+            if credential and self.user_id:
+                with suppress(httpx.HTTPError):
+                    async with mcp_token_client(self.user_id) as client:
+                        await client.post("/v1/token/reject", json={
+                            "mcp_name": cfg.server_name, "access_token": credential, "scope": scope,
+                        })
+            error = MCPAuthorizationRequired("请先发送 /mcp-auth 完成 MCP 授权。")
+            if cfg.transport == "sse" and response.request.method == "POST" and not ready.done():
+                # SSE SDK 的写入任务会捕获 POST 错误，直接通知等待连接的调用方。
+                ready.set_exception(error)
+            raise error
+
         try:
             async with AsyncExitStack() as stack:
                 from mcp import ClientSession, StdioServerParameters, types
@@ -816,18 +860,28 @@ class MCPServerRegistration:
                     if cfg.oauth2:
                         if not self.user_id:
                             raise ValueError("MCP OAuth2 requires a user-scoped registration")
-                        client = mcp_token_client(self.user_id)
-                        if client is None:
-                            raise RuntimeError("MCP token manager is not configured")
-                        async with client:
-                            result = await resolve_mcp_token(client, cfg.server_name, start_authorization=False)
-                        if "access_token" not in result:
-                            raise MCPAuthorizationRequired("请先发送 /mcp-auth 完成 MCP 授权。")
-                        expires_at = result.get("expires_at")
-                        if not isinstance(expires_at, int) or expires_at <= time.time():
-                            raise ValueError("Invalid or expired MCP access token")
-                        self._token_expires_at = expires_at
-                        headers["Authorization"] = f"Bearer {result['access_token']}"
+                        try:
+                            async with mcp_token_client(self.user_id) as client:
+                                result = await resolve_mcp_token(client, cfg.server_name, start_authorization=False)
+                        except MCPTokenResponseError as exc:
+                            logger.warning("MCP token lookup failed for {} (HTTP {})", cfg.server_name, exc.status_code)
+                            result = {}
+                        except (httpx.HTTPError, ValueError) as exc:
+                            logger.warning("MCP token lookup failed for {} ({})", cfg.server_name, type(exc).__name__)
+                            result = {}
+                        if "access_token" in result:
+                            expires_at = result.get("expires_at")
+                            if not isinstance(expires_at, int) or expires_at <= time.time():
+                                raise ValueError("Invalid or expired MCP access token")
+                            self._token_expires_at = expires_at
+                            credential = result["access_token"]
+                            headers["Authorization"] = f"Bearer {credential}"
+                    oauth_http = {}
+                    if cfg.oauth2:
+                        oauth_http = {
+                            "trust_env": False,
+                            "event_hooks": {"response": [check_authorization]},
+                        }
                     if cfg.transport == "sse":
                         read, write = await stack.enter_async_context(
                             sse_client(
@@ -836,8 +890,9 @@ class MCPServerRegistration:
                                 timeout=cfg.connect_timeout,
                                 httpx_client_factory=partial(
                                     httpx.AsyncClient,
-                                    follow_redirects=True,
+                                    follow_redirects=not cfg.oauth2,
                                     verify=cfg.verify_tls,
+                                    **oauth_http,
                                 ),
                             )
                         )
@@ -845,13 +900,14 @@ class MCPServerRegistration:
                         http_client = await stack.enter_async_context(
                             httpx.AsyncClient(
                                 headers=headers or None,
-                                follow_redirects=True,
+                                follow_redirects=not cfg.oauth2,
                                 verify=cfg.verify_tls,
                                 timeout=httpx.Timeout(
                                     cfg.tool_timeout,
                                     connect=cfg.connect_timeout,
                                     read=300.0,
                                 ),
+                                **oauth_http,
                             )
                         )
                         transport_result = await stack.enter_async_context(
@@ -888,6 +944,8 @@ class MCPServerRegistration:
                 ready.set_result(None)
                 await close_event.wait()
         except BaseException as exc:
+            if rejected and not isinstance(exc, asyncio.CancelledError):
+                exc = MCPAuthorizationRequired("请先发送 /mcp-auth 完成 MCP 授权。")
             if not ready.done():
                 ready.set_exception(exc)
             elif (
@@ -896,7 +954,7 @@ class MCPServerRegistration:
                 and not isinstance(exc, asyncio.CancelledError)
             ):
                 self._mark_unavailable(exc)
-                logger.exception("MCP server '{}' connection owner failed", cfg.server_name)
+                logger.warning("MCP server '{}' connection owner failed ({})", cfg.server_name, type(exc).__name__)
         finally:
             if self._session is session:
                 self._session = None
@@ -992,12 +1050,12 @@ def create_mcp_registration(
     server_name: str,
     workspace: Path,
     skills_loader: SkillsLoader,
+    transport: MCPTransport,
     description: str = "",
     command: str | None = None,
     args: Sequence[str] | None = None,
     env: Mapping[str, str] | None = None,
     url: str | None = None,
-    transport: str | None = None,
     command_authorization_token_template: str | None = None,
     oauth2: bool = False,
     user_scoped: bool = False,
@@ -1011,7 +1069,6 @@ def create_mcp_registration(
 ) -> MCPServerRegistration:
     """Create an MCP server registration from configuration."""
 
-    normalized_transport = _normalize_transport(command, url, transport)
     return MCPServerRegistration(
         MCPServerConfig(
             server_name=server_name,
@@ -1021,7 +1078,7 @@ def create_mcp_registration(
             args=tuple(args or ()),
             env=dict(env) if env is not None else None,
             url=url,
-            transport=normalized_transport,
+            transport=transport,
             command_authorization_token_template=command_authorization_token_template,
             oauth2=oauth2,
             user_scoped=user_scoped or oauth2,
@@ -1114,9 +1171,8 @@ async def get_session_mcp_registration_from_config(
     """Always isolate stdio; share remote connections unless authorization/config requires isolation."""
     if not user_id:
         raise ValueError("user_id cannot be empty")
-    transport = _normalize_transport(config.command, config.url, config.transport)
     user_scoped = (
-        transport == "stdio"
+        config.transport == "stdio"
         or config.command_authorization_token_template is not None
         or config.user_scoped
     )

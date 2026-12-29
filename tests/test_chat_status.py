@@ -58,9 +58,9 @@ def test_chat_status_requires_authentication():
 
 def test_mcp_warmup_uses_authenticated_user_and_visible_servers(tmp_path, monkeypatch):
     monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
-    monkeypatch.setattr(settings, "tool", ToolConfig(mcpServers={
-        "sales": {"url": "https://example.test", "filter": 'profile("sales") and channel("web_client")'},
-        "private": {"url": "https://example.test", "filter": 'channel("feishu")'},
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, mcp_servers={
+        "sales": {"transport": "streamable-http", "url": "https://example.test", "filter": 'profile("sales") and channel("web_client")'},
+        "private": {"transport": "streamable-http", "url": "https://example.test", "filter": 'channel("feishu")'},
     }))
     start = Mock()
     register = AsyncMock(return_value=SimpleNamespace(start_tool_discovery=start))
