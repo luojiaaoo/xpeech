@@ -86,7 +86,6 @@ class TokenManager:
             refresh_token=refresh_token, refresh_expires_at=refresh_expires_at,
             scope=result.scope if result.scope is not None else scope,
             resource=client.resource,
-            configured_client_id=None if client.dynamic else client.client_id,
             refresh_client=client if refresh_token else None,
         )
         next_action = token.expires_at
@@ -100,14 +99,14 @@ class TokenManager:
         return token
 
     def _matches_service(self, key: Key, token: Token) -> bool:
-        """核对资源地址、客户端和显式权限，避免继续使用配置变更前的令牌。"""
+        """核对资源地址和显式权限。"""
         server = self.servers[key[0]]
         assert server.oauth2 is not None and server.url is not None
         try:
             resource = str(https_url(server.url))
         except ValueError:
             return False
-        if token.resource != resource or token.configured_client_id != server.oauth2.client_id:
+        if token.resource != resource:
             return False
         scopes = server.oauth2.scopes
         # 省略 scope 参数时，服务商可能在令牌中返回默认权限。
@@ -175,7 +174,7 @@ class TokenManager:
                 registration = await discovery.register(
                     provider, config, None if provider.device_url else redirect_uri,
                 )
-                logger.info("MCP client ready dynamic={} auth_method={}", registration.dynamic, registration.token_auth_method)
+                logger.info("MCP client ready dynamic={} auth_method={}", config.client_id is None, registration.token_auth_method)
                 if config.client_secret:
                     # 本次运行中，配置密钥只发给首次发现的颁发者和令牌端点。
                     endpoint = (registration.issuer, registration.token_url)

@@ -60,7 +60,6 @@ class TokenClient(BaseModel):
     resource: str
     token_url: str
     client_id: str
-    dynamic: bool
     token_auth_method: str
     client_secret: SecretStr | None = None
     client_secret_expires_at: int | None = None
@@ -75,7 +74,6 @@ class Token(BaseModel):
     refresh_expires_at: int | None
     scope: str
     resource: str
-    configured_client_id: str | None
     refresh_client: TokenClient | None = Field(default=None, repr=False)
 
 

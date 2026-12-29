@@ -187,19 +187,15 @@ async def _discover_provider(
 async def register(
     provider: Provider, config: MCPOAuth2Config, redirect_uri: str | None,
 ) -> ClientRegistration:
-    """先获取动态注册结果，再逐项应用配置中的客户端凭据和权限。"""
+    """配置了客户端 ID 时直接使用，否则按本次授权参数动态注册。"""
     metadata = provider.metadata
     methods = metadata.token_endpoint_auth_methods_supported
     scopes = list(dict.fromkeys(config.scopes)) if config.scopes is not None else provider.scopes
+    client_id = config.client_id
     registered = None
-    if metadata.registration_endpoint:
-        try:
-            registered = await _register_client(provider, redirect_uri, scopes)
-        except OAuthError:
-            if config.client_id is None:
-                raise
-
-    client_id = config.client_id or (registered.client_id if registered else None)
+    if client_id is None and metadata.registration_endpoint:
+        registered = await _register_client(provider, redirect_uri, scopes)
+        client_id = registered.client_id
     if not client_id:
         raise OAuthError("client_registration_required")
 
@@ -220,7 +216,7 @@ async def register(
     return ClientRegistration(
         resource=provider.resource, issuer=provider.issuer, token_url=str(metadata.token_endpoint),
         redirect_uri=redirect_uri, device_url=provider.device_url, scopes=scopes,
-        require_issuer=provider.require_issuer, client_id=client_id, dynamic=config.client_id is None,
+        require_issuer=provider.require_issuer, client_id=client_id,
         token_auth_method=method, client_secret=secret,
         client_secret_expires_at=registered.client_secret_expires_at if registered and secret else None,
     )

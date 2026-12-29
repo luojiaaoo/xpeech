@@ -29,7 +29,6 @@ class StoredToken(_MCPModel, table=True):
     mcp_name: str = Field(primary_key=True)
     user_id: str = Field(primary_key=True)
     resource: str
-    configured_client_id: str | None
     access_token: str = Field(repr=False)
     refresh_token: str | None = Field(default=None, repr=False)
     refresh_client: dict | None = Field(default=None, repr=False, sa_column=Column(JSON(none_as_null=True)))
@@ -64,7 +63,6 @@ class TokenStore:
                     client = TokenClient(resource=row.resource, **row.refresh_client)
                 token = Token(
                     resource=row.resource,
-                    configured_client_id=row.configured_client_id,
                     access_token=row.access_token,
                     refresh_token=row.refresh_token,
                     refresh_client=client,
@@ -85,7 +83,7 @@ class TokenStore:
         if client is not None:
             # 首次签发时 client 可能是 ClientRegistration，仅保存刷新所需的字段。
             credentials = client.model_dump(
-                include={"token_url", "client_id", "dynamic", "token_auth_method", "client_secret_expires_at"},
+                include={"token_url", "client_id", "token_auth_method", "client_secret_expires_at"},
                 exclude_none=True,
             )
             if client.client_secret:
@@ -95,7 +93,6 @@ class TokenStore:
                 mcp_name=key[0],
                 user_id=key[1],
                 resource=token.resource,
-                configured_client_id=token.configured_client_id,
                 access_token=token.access_token,
                 refresh_token=token.refresh_token,
                 refresh_client=credentials,

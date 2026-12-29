@@ -66,11 +66,10 @@ async def service(monkeypatch, origin, crm_transport):
     clock = SimpleNamespace(now=int(time.time()))
     for module in (manager, oauth.device_code):
         monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: clock.now))
-    async with app.app.router.lifespan_context(app.app):
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app.app), base_url="http://manager",
-        ) as client:
-            yield client, app.app.state.manager, clock
+    async with app.app.router.lifespan_context(app.app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app.app), base_url="http://manager",
+    ) as client:
+        yield client, app.app.state.manager, clock
 
 
 def auth(user="alice"):
@@ -276,7 +275,10 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert query["code_challenge_method"] == ["S256"]
         assert query["redirect_uri"] == [callback_url]
         callback = query["redirect_uri"][0]
-        assert any(event[2] == "/register" and event[4]["redirect_uris"] == [callback] for event in events)
+        registrations = [event[4] for event in events if event[2] == "/register"]
+        assert len(registrations) == 1
+        assert registrations[0]["scope"] == ("read write" if sse_auth_on_post else "read challenge")
+        assert registrations[0]["redirect_uris"] == [callback]
         good = {"state": query["state"][0], "code": "alice", "iss": issuer}
         invalid = [{**good, "state": "wrong"}, {**good, "iss": "https://wrong.example.org"}, {**good, "iss": ""}]
         for params in invalid:
@@ -315,7 +317,7 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         await service_manager.process_due(key)
         assert service_manager.store.load_token(key) is None
         assert (await client.post("/v1/token/resolve", headers=auth(), json=start)).status_code == 428
-        assert sum(event[2] == "/register" and event[4]["scope"] == token.scope for event in events) == 2
+        assert sum(event[2] == "/register" for event in events) == 1
     finally:
         await asyncio.gather(public.aclose(), protected.aclose(), bob.aclose())
 
@@ -408,7 +410,7 @@ async def test_oauth_logs_discovery_without_dynamic_credentials(service, discove
 
 
 @pytest.mark.asyncio
-async def test_configured_client_overrides_registration_and_uses_well_known_metadata(service, discovered_provider, monkeypatch):
+async def test_configured_client_skips_registration_and_uses_well_known_metadata(service, discovered_provider, monkeypatch):
     client, _, _ = service
     _, events, issuer = discovered_provider
     warning = Mock()
@@ -419,12 +421,12 @@ async def test_configured_client_overrides_registration_and_uses_well_known_meta
     assert response.status_code == 428
     query = parse_qs(urlsplit(response.json()["detail"]["authorization_url"]).query)
     assert query["client_id"] == ["fixed-id"]
-    assert any(event[2] == "/register" for event in events)
+    assert not any(event[2] == "/register" for event in events)
     warning.assert_called_once()
     message = warning.call_args.args[0].format(*warning.call_args.args[1:])
     assert "fixed" in message and "client_id, client_secret" in message
     assert "configured-secret" not in message and "fixed-id" not in message
-    assert "dynamic registration succeeded" in str(info.call_args_list)
+    assert "dynamic registration succeeded" not in str(info.call_args_list)
     assert "dynamic-id" not in str(info.call_args_list)
     assert "configured-secret" not in str(info.call_args_list)
     assert query["scope"] == ["fallback-scope"]
@@ -542,8 +544,19 @@ async def test_empty_oauth2_dynamic_registration_and_one_time_browser_callback(s
 
 
 @pytest.mark.asyncio
-async def test_configured_public_client_replaces_dynamic_token(service, discovered_provider):
-    client, service_manager, _ = service
+async def test_dynamic_registration_runs_for_each_new_authorization(service, discovered_provider):
+    _, service_manager, clock = service
+    _, events, _ = discovered_provider
+    key = ("auto_only", "alice")
+    attempt = await service_manager.resolve(key, start_authorization=True)
+    clock.now = attempt.expires_at
+    await service_manager.resolve(key, start_authorization=True)
+    assert sum(event[2] == "/register" for event in events) == 2
+
+
+@pytest.mark.asyncio
+async def test_configured_public_client_keeps_existing_token_until_reauthorization(service, discovered_provider):
+    _, service_manager, _ = service
     _, events, issuer = discovered_provider
     key = ("auto_only", "alice")
     attempt = await service_manager.resolve(key, start_authorization=True)
@@ -551,10 +564,13 @@ async def test_configured_public_client_replaces_dynamic_token(service, discover
     config = service_manager.servers[key[0]].oauth2
     config.client_id = "public-client"
     events.clear()
+    token = await service_manager.resolve(key, start_authorization=True)
+    assert token.access_token == "access-dynamic"
+    await service_manager.reject(key, token.access_token, scope="read")
     attempt = await service_manager.resolve(key, start_authorization=True)
     assert attempt.registration.client_id == "public-client"
     assert attempt.registration.token_auth_method == "none"
-    assert any(event[2] == "/register" for event in events)
+    assert not any(event[2] == "/register" for event in events)
     assert await service_manager.complete_authorization(attempt.state, "public", issuer=issuer)
     exchange = next(event[4] for event in events if event[0] == "form")
     assert exchange["client_id"] == ["public-client"]
@@ -581,7 +597,7 @@ async def test_manual_secret_with_dynamic_id_survives_restart(service, discovere
     assert warning.call_args.args[1:] == ("auto_only", "client_secret")
     assert await service_manager.complete_authorization(attempt.state, "mixed", issuer=issuer)
     token, next_action = service_manager.store.load_token(key)
-    assert token.configured_client_id is None
+    assert token.refresh_client.client_id == "dynamic-id"
     assert token.refresh_client.client_secret is None
     with Session(service_manager.store.engine) as session:
         assert "client_secret" not in session.get_one(dao.StoredToken, key).refresh_client
@@ -649,7 +665,7 @@ def test_postgres_restart_removes_only_unconfigured_servers(postgres_database):
     store.initialize({"crm", "orders"})
     assert inspect(store.engine).get_table_names() == ["mcp_oauth_tokens"]
     token = oauth.Token(
-        resource="https://mcp.example.org/mcp", configured_client_id="app",
+        resource="https://mcp.example.org/mcp",
         access_token="access", refresh_token=None, expires_at=1300, refresh_expires_at=None, scope="read",
     )
     store.save_token(("crm", "alice"), token, 1300)
@@ -670,10 +686,10 @@ async def test_restart_restores_only_issued_tokens_and_refresh_credentials(servi
     key = ("crm", "alice")
     client = common.TokenClient(
         client_id="app", resource="https://mcp.example.org/mcp", token_url="https://auth.example.org/token",
-        dynamic=True, token_auth_method="client_secret_basic", client_secret=SecretStr("private-secret"),
+        token_auth_method="client_secret_basic", client_secret=SecretStr("private-secret"),
     )
     token = oauth.Token(
-        resource=client.resource, configured_client_id=None, refresh_client=client,
+        resource=client.resource, refresh_client=client,
         access_token="access", refresh_token="refresh", expires_at=1300, refresh_expires_at=2000, scope="read",
     )
     store.save_token(key, token, 1200)
@@ -813,7 +829,7 @@ async def test_resolve_isolates_users_and_services(service, discovered_provider)
             assert row.refresh_token == f"refresh-{row.mcp_name}-{row.user_id}"
             assert row.access_token not in repr(row)
             assert row.refresh_token not in repr(row)
-            assert set(row.refresh_client) == {"token_url", "client_id", "dynamic", "token_auth_method"}
+            assert set(row.refresh_client) == {"token_url", "client_id", "token_auth_method"}
             token, _ = store.load_token((row.mcp_name, row.user_id))
             assert token.access_token == row.access_token
             assert token.refresh_token == row.refresh_token
