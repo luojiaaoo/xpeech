@@ -192,7 +192,7 @@ async def test_feishu_auth_returns_command_reply(
     agent_loop.workspace = tmp_path
     agent_loop.chat = AsyncMock()
     agent_loop.history = SimpleNamespace(load=AsyncMock(), save=AsyncMock())
-    config = SimpleNamespace(path=SimpleNamespace(workspace_base_path=tmp_path))
+    config = SimpleNamespace(path=settings.path.model_copy(update={"workspace_base_path": tmp_path}))
     runner = AgentRunner("alice", config=config, channel="test")
     runner._agent_loop = agent_loop
     monkeypatch.setattr(AgentRunner, "create", AsyncMock(return_value=runner))
@@ -285,6 +285,7 @@ async def test_mcp_auth_returns_command_table_and_filters_services(tmp_path, mon
     loop.workspace = tmp_path
     loop.user_organization = None
     loop.profile = "sales"
+    monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path)
     runner = AgentRunner("alice", config=settings, channel="test")
     runner._agent_loop = loop
     monkeypatch.setattr(AgentRunner, "create", AsyncMock(return_value=runner))

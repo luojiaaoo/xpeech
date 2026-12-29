@@ -1,14 +1,14 @@
 import json
 from collections.abc import AsyncIterator
-from pathlib import Path
 from typing import Annotated
 from urllib.parse import unquote
 
+import anyio
 from fastapi import Depends, Form, Header, HTTPException, status
 
 from ...config.settings import settings
-from ...utils.file_io import is_relative_path
-from ...utils.ids import validate_session_id, validate_user_id
+from ...exceptions import PathProtectionError
+from ...utils.ids import validate_session_id
 from ...utils.jwt_auth import JWTAuth
 from .auth import require_user_jwt
 from .context import lark_user_access_token_var
@@ -26,27 +26,12 @@ def authenticated_user_id(
     return auth.user_id
 
 
-def user_workspace(user_id: str) -> Path:
-    """Resolve a user workspace without allowing path traversal."""
+async def authenticated_workspace(user_id: str) -> anyio.Path:
+    """Resolve the workspace of a user whose identity has already been authenticated."""
     try:
-        validated_user_id = validate_user_id(user_id)
-    except ValueError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid user_id",
-        ) from None
-
-    workspace_root = settings.path.workspace_base_path.resolve()
-    workspace = workspace_root / validated_user_id
-    if workspace.is_symlink():
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "User workspace must not redirect to another directory")
-    workspace = workspace.resolve()
-    if not is_relative_path(workspace, workspace_root):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Invalid user_id",
-        )
-    return workspace
+        return anyio.Path(await anyio.to_thread.run_sync(settings.path.resolve_user_workspace, user_id))
+    except PathProtectionError as exc:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, str(exc)) from None
 
 
 def session_id_header(

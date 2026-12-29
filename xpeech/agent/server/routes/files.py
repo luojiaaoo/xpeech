@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 
 from ....exceptions import PathProtectionError
 from ...tools.helper import safe_resolve_workspace_path
-from ..dependencies import authenticated_user_id, user_workspace
+from ..dependencies import authenticated_user_id, authenticated_workspace
 
 router = APIRouter()
 
@@ -40,12 +40,6 @@ async def _search_path_allowed(path: anyio.Path, workspace: anyio.Path) -> bool:
         return resolved.is_relative_to(workspace) and not _excluded_from_search(resolved, workspace)
     except (OSError, RuntimeError):
         return False
-
-
-async def authenticated_workspace(user_id: str) -> anyio.Path:
-    workspace = anyio.Path(await anyio.to_thread.run_sync(user_workspace, user_id))
-    await workspace.mkdir(parents=True, exist_ok=True)
-    return workspace
 
 
 async def _workspace_entry(path: anyio.Path, workspace: anyio.Path) -> dict | None:
@@ -149,16 +143,14 @@ async def download_session_file(
     path: Annotated[str, Query(description="File path returned by a send_file event.")],
 ):
     """下载指定会话工作区内的文件。"""
-    workspace = user_workspace(user_id)
+    workspace = Path(await authenticated_workspace(user_id))
     try:
-        file_path = safe_resolve_workspace_path(
-            Path(path),
-            workspace,
-            protect_read_only_file=False,
+        file_path = await anyio.to_thread.run_sync(
+            lambda: safe_resolve_workspace_path(Path(path), workspace, protect_read_only_file=False),
         )
     except PathProtectionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
-    if not file_path.is_file():
+    if not await anyio.Path(file_path).is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="File not found")
 
     return FileResponse(file_path, filename=file_path.name)

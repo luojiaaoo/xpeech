@@ -1,5 +1,7 @@
 """User-bound chat and question-answer endpoints."""
 
+from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Response, UploadFile
@@ -17,13 +19,13 @@ from ..dependencies import (
     CHAT_GUARD,
     acquire_chat_session,
     authenticated_user_id,
+    authenticated_workspace,
     content,
     json_output_enabled,
     lark_user_access_token,
     sender_name_header,
     session_id_header,
     session_metadata,
-    user_workspace,
 )
 from ..schema import (
     InputContent,
@@ -46,7 +48,7 @@ async def warmup_mcp(
     """启动当前用户可见的 MCP 工具发现，连接在后台完成。"""
     if not settings.tool.mcp_servers:
         return
-    workspace = user_workspace(user_id)
+    workspace = Path(await authenticated_workspace(user_id))
     organization = await settings.organization.resolve_user_organization(user_id)
     skills_loader = SkillsLoader(
         workspace, channel=auth.channel, user_organization=organization, profile=profile,
@@ -93,6 +95,32 @@ async def answer_question(
     return {"message": "Question event not found"}
 
 
+async def chat_events(
+    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
+    user_id: Annotated[str, Depends(authenticated_user_id)],
+    session_id: Annotated[str, Depends(session_id_header)],
+    sender_name: Annotated[str, Depends(sender_name_header)],
+    session_metadata: Annotated[dict[str, str], Depends(session_metadata)],
+    content: Annotated[InputContent, Depends(content)],
+    files: Annotated[list[UploadFile], File(default_factory=list, description="消息附件列表")],
+    json_output: Annotated[bool, Depends(json_output_enabled)],
+    profile: ChatProfile = None,
+) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+    """在发送 SSE 响应前准备工作区，并在请求结束时关闭事件流。"""
+    async with execute_chat_stream(
+        user_id,
+        content=content,
+        sender_name=sender_name,
+        channel=auth.channel,
+        session_id=session_id,
+        session_metadata=session_metadata,
+        files=files,
+        json_output=json_output,
+        profile=profile,
+    ) as events:
+        yield events
+
+
 @router.post(
     "/chat",
     response_class=EventSourceResponse,
@@ -103,29 +131,10 @@ async def answer_question(
     ],
 )
 async def chat(
-    auth: Annotated[JWTAuth, Depends(require_user_jwt)],
-    user_id: Annotated[str, Depends(authenticated_user_id)],
-    session_id: Annotated[str, Depends(session_id_header)],
-    sender_name: Annotated[str, Depends(sender_name_header)],
-    session_metadata: Annotated[dict[str, str], Depends(session_metadata)],
-    content: Annotated[InputContent, Depends(content)],
-    files: Annotated[list[UploadFile], File(default_factory=list, description="消息附件列表")],
-    json_output: Annotated[bool, Depends(json_output_enabled)],
-    profile: ChatProfile = None,
+    events: Annotated[AsyncIterator[dict[str, Any]], Depends(chat_events)],
 ):
     """接收用户消息，并以 SSE 流持续返回 Agent 事件。"""
-    events = execute_chat_stream(
-        user_id,
-        content=content,
-        sender_name=sender_name,
-        channel=auth.channel,
-        session_id=session_id,
-        session_metadata=session_metadata,
-        files=files,
-        json_output=json_output,
-        profile=profile,
-    )
-    async for event in CHAT_STREAMS.stream(user_id, session_id, events):
+    async for event in events:
         yield event
 
 

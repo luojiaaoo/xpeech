@@ -7,7 +7,8 @@ import pytest
 from xpeech.agent import runner as runner_module
 from xpeech.agent.runner import AgentRunner
 from xpeech.agent.server.schema import InboundMessage, InputText
-from xpeech.config.settings import OrganizationConfig
+from xpeech.config.settings import OrganizationConfig, settings
+from xpeech.exceptions import PathProtectionError
 
 
 class FakeProvider:
@@ -32,7 +33,7 @@ class FakeAgentLoop:
 
 def make_config(workspace_base_path: Path):
     return SimpleNamespace(
-        path=SimpleNamespace(workspace_base_path=workspace_base_path),
+        path=settings.path.model_copy(update={"workspace_base_path": workspace_base_path}),
         llm=SimpleNamespace(
             api_key="test-key",
             api_base="https://llm.test",
@@ -53,15 +54,13 @@ def make_config(workspace_base_path: Path):
 @pytest.fixture
 def runner_dependencies(monkeypatch: pytest.MonkeyPatch):
     FakeAgentLoop.instances.clear()
-    ensure_path = AsyncMock(side_effect=lambda path: path)
     create_templates = AsyncMock()
     register_tools = AsyncMock()
-    monkeypatch.setattr(runner_module, "ensure_path_async", ensure_path)
     monkeypatch.setattr(runner_module, "create_workspace_templates", create_templates)
     monkeypatch.setattr(runner_module, "LiteLLMProvider", FakeProvider)
     monkeypatch.setattr(runner_module, "AgentLoop", FakeAgentLoop)
     monkeypatch.setattr(runner_module, "register_tools", register_tools)
-    return ensure_path, create_templates, register_tools
+    return create_templates, register_tools
 
 
 @pytest.mark.asyncio
@@ -69,7 +68,7 @@ async def test_runner_initializes_dependencies_once_and_yields_events(
     tmp_path: Path,
     runner_dependencies,
 ):
-    ensure_path, create_templates, register_tools = runner_dependencies
+    create_templates, register_tools = runner_dependencies
     config = make_config(tmp_path)
     runner = await AgentRunner.create("session-1", config=config, channel="web_client")
     message = InboundMessage(
@@ -87,7 +86,7 @@ async def test_runner_initializes_dependencies_once_and_yields_events(
         {"event": "assistant", "context": "hello"}
     ]
     assert runner.workspace == (tmp_path / "session-1").resolve()
-    ensure_path.assert_awaited_once_with(runner.workspace)
+    assert runner.workspace.is_dir()
     create_templates.assert_awaited_once_with(runner.workspace)
     register_tools.assert_awaited_once()
     assert set(register_tools.await_args.kwargs) == {
@@ -111,7 +110,7 @@ async def test_runner_resolves_organization_once_before_registering_tools(
     config.organization = OrganizationConfig(command_template="lookup ${user_id}", timeout=2.0)
     lookup = AsyncMock(return_value="公司/研发/平台")
     monkeypatch.setattr(OrganizationConfig, "resolve_user_organization", lookup)
-    register_tools = runner_dependencies[2]
+    register_tools = runner_dependencies[1]
 
     async def check_registration(**kwargs):
         lookup.assert_awaited_once_with("alice")
@@ -123,6 +122,16 @@ async def test_runner_resolves_organization_once_before_registering_tools(
     assert runner.user_organization == "公司/研发/平台"
     assert FakeAgentLoop.instances[0].kwargs["user_organization"] == "公司/研发/平台"
     assert FakeAgentLoop.instances[0].kwargs["profile"] == "finance"
+
+
+@pytest.mark.asyncio
+async def test_runner_rejects_redirected_workspace_before_initialization(tmp_path, runner_dependencies):
+    (tmp_path / "bob").mkdir()
+    (tmp_path / "alice").symlink_to(tmp_path / "bob", target_is_directory=True)
+    with pytest.raises(PathProtectionError):
+        await AgentRunner.create("alice", config=make_config(tmp_path), channel="web_client")
+    for dependency in runner_dependencies:
+        dependency.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -180,7 +189,7 @@ async def test_runner_can_run_without_interaction(tmp_path: Path, runner_depende
     _ = [event async for event in runner.run(message)]
 
     assert FakeAgentLoop.instances[0].not_interactive_values == [True]
-    register_tools = runner_dependencies[2]
+    register_tools = runner_dependencies[1]
     assert register_tools.await_args.kwargs["channel"] == "crm"
     assert FakeAgentLoop.instances[0].kwargs["channel"] == "crm"
 

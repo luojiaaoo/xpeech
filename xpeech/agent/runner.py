@@ -2,9 +2,10 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any, Self
 
+import anyio
+
 from ..config.settings import Settings, settings
 from ..provider.litellm_provider import LiteLLMProvider
-from ..utils.file_io import ensure_path_async
 from ..utils.session import create_workspace_templates
 from .loop import AgentLoop
 from .server.schema import InboundMessage
@@ -29,7 +30,7 @@ class AgentRunner:
         self.channel = channel
         self.profile = profile
         self.user_organization: str | None = None
-        self.workspace = (config.path.workspace_base_path / self.user_id).resolve()
+        self.workspace = config.path.resolve_user_workspace(user_id)
         self._agent_loop: AgentLoop | None = None
 
     @classmethod
@@ -43,13 +44,15 @@ class AgentRunner:
         profile: str | None = None,
     ) -> Self:
         """Create a fully initialized runner for one user."""
-        runner = cls(user_id, config=config, not_interactive=not_interactive, channel=channel, profile=profile)
+        runner = await anyio.to_thread.run_sync(
+            lambda: cls(user_id, config=config, not_interactive=not_interactive, channel=channel, profile=profile),
+        )
         await runner._initialize()
         return runner
 
     async def _initialize(self) -> None:
         """Initialize the user workspace, provider, tools, and agent loop."""
-        await create_workspace_templates(await ensure_path_async(self.workspace))
+        await create_workspace_templates(self.workspace)
         organization = self.config.organization
         self.user_organization = await organization.resolve_user_organization(self.user_id)
 

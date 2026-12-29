@@ -151,7 +151,7 @@ def test_import_rejects_unsafe_skill_destination(
     )
 
     assert response.status_code == 422
-    assert not (workspace_root / "session-1").exists()
+    assert not list((workspace_root / "session-1").iterdir())
 
 
 def test_skill_endpoints_reject_symlinked_directory(skill_api):

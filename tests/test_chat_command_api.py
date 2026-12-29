@@ -121,8 +121,23 @@ def test_workspace_root_cannot_redirect_to_another_user(chat_command_client, tmp
     (tmp_path / "alias").symlink_to(workspace, target_is_directory=True)
     token = create_token(ChannelToken("web_client", user_id="alias"))
     headers = {"Authorization": f"Bearer {token}"}
-    for endpoint, params in (("/files/list", {}), ("/files/search", {"query": "*"}), ("/chat_command", {})):
+    for endpoint, params in (
+        ("/files/list", {}), ("/files/search", {"query": "*"}), ("/chat_command", {}),
+        ("/skills", {}), ("/files", {"path": "report.txt"}),
+    ):
         assert client.get(endpoint, headers=headers, params=params).status_code == 403
+
+    chat_headers = {
+        **headers, "x-sender-name": "Alias", "x-session-id": "00000000-0000-7000-8000-000000000000",
+    }
+    for endpoint in ("/chat", "/chat_sync"):
+        response = client.post(
+            endpoint, headers=chat_headers, data={"content": '[{"text": "hello"}]'},
+            files={"files": ("note.txt", b"attachment")},
+        )
+        assert response.status_code == 403
+    assert not (workspace / "attachments").exists()
+    assert client.get("/chat/status", headers=chat_headers).json() == {"active": False}
 
 
 def test_file_search_matches_names_recursively_and_stays_in_user_workspace(chat_command_client, tmp_path):

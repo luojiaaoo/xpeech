@@ -1,16 +1,17 @@
 from pathlib import Path
 from typing import Annotated
 
+import anyio
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 
 from ....config.settings import settings
 from ....exceptions import PathProtectionError
-from ....utils.jwt_auth import JWTAuth
 from ....utils.file_io import ensure_path
 from ....utils.helper import resolve_path_without_symlinks
+from ....utils.jwt_auth import JWTAuth
 from ...skills.skill import BUILTIN_SKILLS_DIR, SkillInfo, SkillsLoader
 from ..auth import require_user_jwt
-from ..dependencies import authenticated_user_id, user_workspace
+from ..dependencies import authenticated_user_id, authenticated_workspace
 
 router = APIRouter(prefix="/skills", tags=["skills"])
 
@@ -62,7 +63,7 @@ async def list_skills(
     ] = None,
 ) -> list[SkillInfo]:
     """返回内置技能，以及 JWT 用户可用的 SKILL 列表。"""
-    workspace = user_workspace(user_id)
+    workspace = Path(await authenticated_workspace(user_id))
     user_organization = await settings.organization.resolve_user_organization(user_id)
     try:
         return await SkillsLoader(
@@ -73,26 +74,26 @@ async def list_skills(
 
 
 @router.post("/import", response_model=SkillInfo, status_code=status.HTTP_201_CREATED)
-def import_skill(
+async def import_skill(
     user_id: Annotated[str, Depends(authenticated_user_id)],
     file: Annotated[UploadFile, File(description="SKILL.md 文件")],
 ) -> SkillInfo:
     """将用户上传的 SKILL.md 导入指定用户工作区。"""
-    workspace = user_workspace(user_id)
+    workspace = Path(await authenticated_workspace(user_id))
     if file.filename != "SKILL.md":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Uploaded file must be named SKILL.md",
         )
 
-    data = file.file.read(MAX_SKILL_FILE_SIZE + 1)
+    data = await file.read(MAX_SKILL_FILE_SIZE + 1)
     if len(data) > MAX_SKILL_FILE_SIZE:
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="SKILL.md exceeds the 25 MiB upload limit",
         )
     try:
-        return _import_skill_file(data, workspace)
+        return await anyio.to_thread.run_sync(_import_skill_file, data, workspace)
     except PathProtectionError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except FileExistsError as exc:
