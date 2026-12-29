@@ -61,7 +61,8 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
 @pytest.mark.parametrize(("channel", "state"), [
     ("feishu", "mixed"), ("web_client", "mixed"), ("feishu", "authorized"), ("web_client", "empty"),
 ])
-def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monkeypatch, channel, state):
+@pytest.mark.parametrize("callback_public", [False, True])
+def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monkeypatch, channel, state, callback_public):
     client, _, _ = chat_command_client
     server = {"transport": "streamable-http", "url": "https://mcp.example.test", "oauth2": {}}
     servers = {
@@ -74,7 +75,10 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
     }
     monkeypatch.setattr(app.state, "token_manager_url", "http://manager:7884", raising=False)
     monkeypatch.setattr(settings, "tool", ToolConfig(
-        mcp={"token_manager_url": "https://tokens.example.org"},
+        mcp={
+            "token_manager_callback_url": "https://tokens.example.org/mcp/oauth2/callback",
+            "token_manager_callback_public": callback_public,
+        },
         mcp_servers={} if state == "empty" else servers,
     ))
     monkeypatch.setattr(type(settings.extra_user_info), "resolve_user_organization", AsyncMock(return_value="研发/平台"))
@@ -93,10 +97,13 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
             return httpx.Response(200, json={"access_token": "secret"})
         if name == "failed":
             return httpx.Response(502, json={"detail": "secret"})
-        detail = {"type": "authorization_required", "authorization_url": "https://auth.example.test/device"}
+        detail = {"type": "authorization_required"}
         if name == "crm":
-            detail["authorization_url"] += "?code=(ABCD)"
+            detail["grant_type"] = "authorization_code"
+            detail["authorization_url"] = "https://auth.example.test/authorize?code=(ABCD)"
         else:
+            detail["grant_type"] = "device_code"
+            detail["authorization_url"] = "https://auth.example.test/device"
             detail["user_code"] = "1234"
         return httpx.Response(428, json={"detail": detail})
 
@@ -118,8 +125,9 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
     if state == "authorized":
         assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权。"}
         return
+    hint = "" if callback_public else " 此连接仅支持内网授权，请连接内网后打开链接。"
     content = (
-        "[授权 crm](https://auth.example.test/device?code=%28ABCD%29)\n\n"
+        f"[授权 crm](https://auth.example.test/authorize?code=%28ABCD%29){hint}\n\n"
         "[授权 orders](https://auth.example.test/device) 请在授权页面输入用户码 1234。\n\n"
         "failed 暂时无法获取授权链接，请稍后重试。"
     )

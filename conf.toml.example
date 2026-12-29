@@ -163,8 +163,10 @@ browser_preview_base_url = "http://backend:7878/browser_preview"
 browser_preview_path = "data/browser_preview"
 
 [tool.mcp]
-# 替换为用户浏览器可访问的对外地址，OAuth2 授权码回调使用此地址。
-token_manager_url = "https://mcp-token.example.com"
+# 用户浏览器可访问的 OAuth2 回调地址，包含完整路径，不带查询参数或片段。
+token_manager_callback_url = "https://mcp-token.example.com/mcp/oauth2/callback"
+# 回调地址可从公网访问时设为 true。否则 /mcp-auth 会提示用户在内网完成授权码授权。
+token_manager_callback_public = false
 
 # [tool.mcp_servers.filesystem]
 # transport = "stdio"

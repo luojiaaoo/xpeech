@@ -15,9 +15,12 @@ def _normalize_http_url(url: str) -> str:
 
 
 def _normalize_token_manager_url(url: str) -> str:
-    from .config.settings import MCPConfig
+    from pydantic import AnyHttpUrl
 
-    return str(MCPConfig(token_manager_url=url).token_manager_url).rstrip("/")
+    origin = AnyHttpUrl(url)
+    if origin.username is not None or origin.path not in (None, "/") or origin.query is not None or origin.fragment is not None:
+        raise argparse.ArgumentTypeError("MCP token manager URL must be an HTTP(S) origin")
+    return str(origin).rstrip("/")
 
 
 def main() -> None:

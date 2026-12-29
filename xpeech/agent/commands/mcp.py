@@ -25,6 +25,8 @@ async def _resolve(client: httpx.AsyncClient, name: str) -> str | None:
             return None
         link = authorization_link(f"授权 {name}", result)
         if link:
+            if result.get("grant_type") == "authorization_code" and not settings.tool.mcp.token_manager_callback_public:
+                link += " 此连接仅支持内网授权，请连接内网后打开链接。"
             return link
         if result.get("reason") == "client_registration_required":
             return f"{name} 未取得动态客户端 ID，请配置 `client_id`。"

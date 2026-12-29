@@ -40,7 +40,7 @@ def make_config(workspace_base_path: Path):
             support_video=False,
             support_json_output=True,
         ),
-        tool=ToolConfig(mcp={"token_manager_url": "http://manager:7884"}),
+        tool=ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}),
         extra_user_info=ExtraUserInfoConfig(),
     )
 

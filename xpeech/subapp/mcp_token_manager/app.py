@@ -20,7 +20,7 @@ from ...config.settings import settings
 from ...utils.database import get_database_engine
 from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
 from .dao import Key, TokenStore
-from .manager import MCP_OAUTH2_CALLBACK_PREFIX, AuthorizationAttempt, TokenManager
+from .manager import AuthorizationAttempt, TokenManager
 from .oauth import OAuthError, Pending
 
 
@@ -34,7 +34,7 @@ async def lifespan(app: FastAPI):
     store = TokenStore(get_database_engine())
     store.initialize(set(servers))
     manager = TokenManager(store, servers)
-    logger.info("MCP OAuth2 servers loaded: {} callback_origin={}", sorted(servers), settings.tool.mcp.token_manager_url)
+    logger.info("MCP OAuth2 servers loaded: {} callback_url={}", sorted(servers), settings.tool.mcp.token_manager_callback_url)
     app.state.manager = manager
     maintenance = asyncio.create_task(manager.run())
     try:
@@ -143,8 +143,7 @@ async def _resolve_token(manager: TokenManager, payload: ResolveRequest, user_id
         detail = {"type": "authorization_required"}
         if state is not None:
             detail.update(state.link, expires_at=state.expires_at)
-            if isinstance(state, Pending):
-                detail["grant_type"] = "device_code"
+            detail["grant_type"] = "device_code" if isinstance(state, Pending) else "authorization_code"
         raise HTTPException(
             428, detail=detail,
             headers={"Cache-Control": "no-store"},
@@ -160,9 +159,7 @@ async def token_reject(payload: RejectRequest, user_id: ManagerUser, request: Re
     await manager.reject(key, payload.access_token.get_secret_value(), payload.scope)
 
 
-async def _finish_callback(
-    manager: TokenManager, name: str, params: QueryParams,
-) -> bool:
+async def _finish_callback(manager: TokenManager, params: QueryParams) -> bool:
     """处理浏览器回调，拒绝重复参数，并将授权失败转换为固定结果。"""
     state = params.get("state", "")
     code = params.get("code")
@@ -173,17 +170,17 @@ async def _finish_callback(
         return False
     try:
         return await manager.complete_authorization(
-            name, state, code if error is None else None, issuer=params.get("iss"),
+            state, code if error is None else None, issuer=params.get("iss"),
         )
     except OAuthError:
         return False
 
 
-@app.get(MCP_OAUTH2_CALLBACK_PREFIX + "{mcp_name}", response_class=HTMLResponse, include_in_schema=False)
-async def oauth2_callback(mcp_name: str, request: Request) -> HTMLResponse:
+@app.get(settings.tool.mcp.token_manager_callback_url.path, response_class=HTMLResponse, include_in_schema=False)
+async def oauth2_callback(request: Request) -> HTMLResponse:
     """浏览器直接回调。通过 state 识别发起人，页面仅显示授权结果。"""
     manager: TokenManager = request.app.state.manager
-    success = await _finish_callback(manager, mcp_name, request.query_params)
+    success = await _finish_callback(manager, request.query_params)
     if success:
         title = "MCP 授权成功"
         detail = "请返回原对话并重新发送消息。"

@@ -320,7 +320,7 @@ async def test_mcp_only_registers_public_and_matching_servers(
     monkeypatch.setattr(registry, "build_shell_tools", lambda **_kwargs: shell)
     config = ToolConfig.model_validate(
         {
-            "mcp": {"token_manager_url": "http://manager:7884"},
+            "mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"},
             "mcp_servers": {
                 "public": {"transport": "stdio", "command": "demo"},
                 "crm": {"transport": "stdio", "command": "demo", "filter": 'channel("crm")'},

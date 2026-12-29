@@ -132,7 +132,7 @@ async def test_deferred_mcp_schema_stays_in_search_results(
     monkeypatch.setattr(settings.path, "workspace_base_path", tmp_path / "workspace")
     monkeypatch.setattr(settings.path, "session_history_path", tmp_path / "history")
     monkeypatch.setattr(loop_module, "get_request_id", lambda: "00000000-0000-4000-8000-000000000001")
-    config = ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {
         "crm": {"transport": "streamable-http", "url": "https://crm.example.test/mcp", "defer_loading": True, "description": "CRM 配置用途"},
         "health": {"transport": "streamable-http", "url": "https://health.example.test/mcp", "description": "Health 配置用途"},
         "private": {"transport": "streamable-http", "url": "https://private.example.test/mcp", "defer_loading": True, "filter": 'channel("private")'},
@@ -367,7 +367,7 @@ async def test_deferred_search_keeps_registered_tools_callable_after_disconnect(
 
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_run_connection", run_connection)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
-    config = ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {
         "crm": {"transport": "streamable-http", "url": "https://crm.example.test/mcp", "defer_loading": True},
     }})
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
@@ -426,7 +426,7 @@ async def test_search_ranks_exact_names_and_includes_confirmation_tools(tmp_path
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
     restored_name = "mcp__crm__find_customer_invoices"
     missing_name = "mcp__crm__removed_report"
-    config = ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {
         "crm": {
             "transport": "streamable-http", "url": "https://crm.example.test/mcp", "defer_loading": True, "execution_request_tools": ["delete_*"],
             "enabled_tools": ["find_customer_invoices", "removed_report", "delete_customer", "find_*"],
@@ -496,7 +496,7 @@ async def test_deferred_service_names_can_be_used_directly_in_search(tmp_path, m
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
-    config = ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {
         name: {"transport": "streamable-http", "url": "https://crm.example.test/mcp", "defer_loading": True} for name in raw_names
     }})
     try:
@@ -567,7 +567,7 @@ async def test_search_uses_mcp_original_name_with_execution_confirmation(tmp_pat
     monkeypatch.setattr(mcp_client.MCPServerRegistration, "_connect", connect)
     monkeypatch.setattr(settings.path, "cache_path", tmp_path / "cache")
     provider = OpenAIProvider(client=make_openai_sdk_client(), default_model="test", parameters=LLMParameters())
-    config = ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {"crm": {
+    config = ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {"crm": {
         "transport": "streamable-http", "url": "https://crm.example.test/mcp", "defer_loading": True, "execution_request_tools": ["导出客户"],
     }}})
     try:

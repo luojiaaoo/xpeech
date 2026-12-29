@@ -676,7 +676,7 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
   飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
   后端按当前用户、通道和组织应用 MCP 的 `filter`。令牌服务按 MCP 服务名和用户 ID 在内存中保存待确认链接。
   再次发送命令时，剩余有效期超过 60 秒的链接会复用，剩余 60 秒或更少时重新申请。授权完成后再次发送命令即可查看剩余待授权项。
-  在 `conf.toml` 的 `[tool.mcp]` 下填写用户浏览器可访问的 `token_manager_url`，用于 OAuth2 回调。启动 API 时必须通过 `--token_manager_url` 指定 backend 访问令牌服务的内网地址，省略时启动报错。两个地址均使用 HTTP(S) 源地址，包含协议、主机和可选端口。
+  当 `[tool.mcp].token_manager_callback_public` 为 `false`（默认值）时，命令在每条授权码链接后提示用户连接内网。设备码链接按服务商返回的信息显示。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
 帮助、状态提示和排队回执使用 `{"type":"raw","content":"原文"}`，授权链接使用 `{"type":"markdown","content":"Markdown 正文"}`。
@@ -885,9 +885,19 @@ url = "https://mcp.example.com/mcp"
 
 重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「MCP 授权成功」后重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
-授权码流程使用 `[tool.mcp]` 中的 `token_manager_url` 生成回调地址。例如，配置 `https://tokens.example.org` 后，服务 `auto_crm` 的回调地址为 `https://tokens.example.org/mcp/oauth2/callback/auto-crm`。预注册客户端需在服务商处登记完整回调地址。直接使用宿主机端口时，对外地址中的端口应与 `.env` 的 `MCP_TOKEN_MANAGER_PORT` 一致。通过反向代理访问时，填写代理的对外地址。令牌接口仍使用内部 JWT 鉴权。
+在 `conf.toml` 中填写浏览器可访问的完整 HTTP(S) 回调地址，包含路径，省略查询参数和片段。
 
-升级 Compose 部署时，删除 `[tool]` 下的旧字段 `mcp_token_manager_url` 和 `[tool.mcp]` 下的旧字段 `token_manager_internal_url`，在 `[tool.mcp]` 中填写浏览器可访问的 `token_manager_url`。使用自定义内网地址时，修改 `compose.yaml` 中 backend 的 `--token_manager_url` 参数。
+```toml
+[tool.mcp]
+token_manager_callback_url = "https://tokens.example.org/mcp/oauth2/callback"
+token_manager_callback_public = false
+```
+
+所有 MCP 服务共用此地址。令牌服务启动时从 `token_manager_callback_url` 提取路径并注册 GET 路由。授权服务在回跳时附加参数，令牌服务通过一次性 `state` 确认服务和用户。预注册客户端需在服务商处登记与配置一致的地址。直接访问宿主机时使用 `MCP_TOKEN_MANAGER_PORT` 对应的端口。使用反向代理时，填写浏览器访问的地址，转发时保留路径和回调参数。
+
+回调已开放公网访问时，将 `token_manager_callback_public` 设为 `true`。该开关仅控制 `/mcp-auth` 的内网提示，公网访问由部署网络和代理配置决定。
+
+升级时，将 `[tool.mcp]` 下的 `token_manager_url` 替换为 `token_manager_callback_url`，同步更新预注册客户端的回调地址。若仍有旧字段 `[tool].mcp_token_manager_url` 或 `[tool.mcp].token_manager_internal_url`，请删除。API 启动参数 `--token_manager_url` 仍须提供 backend 访问令牌服务的 HTTP(S) 源地址，Compose 在 `compose.yaml` 中设置该参数。
 
 内网和公网 HTTPS MCP 均可显式启用 OAuth2 自动发现。MCP 域名的所有解析地址均为内网地址时，允许使用独立的内网授权服务。公网 MCP 的元数据、授权端点和重定向必须指向公网。
 

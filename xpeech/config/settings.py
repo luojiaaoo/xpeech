@@ -132,18 +132,18 @@ def normalize_mcp_server_name(name: str) -> str:
 
 
 class MCPConfig(BaseModel):
-    """MCP 令牌服务的对外地址。"""
+    """MCP 授权码回调配置。"""
 
     model_config = ConfigDict(extra="forbid")
 
-    token_manager_url: AnyHttpUrl
+    token_manager_callback_url: AnyHttpUrl
+    token_manager_callback_public: bool = False
 
-    @field_validator("token_manager_url")
+    @field_validator("token_manager_callback_url")
     @classmethod
-    def validate_token_manager_url(cls, url: AnyHttpUrl) -> AnyHttpUrl:
-        """令牌服务使用固定的 API 路径，配置只需提供 HTTP(S) 服务源地址。"""
-        if url.username is not None or url.path not in (None, "/") or url.query is not None or url.fragment is not None:
-            raise ValueError("MCP token manager URL must be an HTTP(S) origin")
+    def validate_token_manager_callback_url(cls, url: AnyHttpUrl) -> AnyHttpUrl:
+        if url.username is not None or url.path in (None, "/") or url.query is not None or url.fragment is not None:
+            raise ValueError("MCP callback URL must include a path and omit credentials, query and fragment")
         return url
 
 
@@ -162,7 +162,7 @@ class ToolConfig(BaseModel):
     @field_validator("mcp_servers")
     @classmethod
     def validate_mcp_server_names(cls, servers: dict[str, "MCPServerSettings"]) -> dict[str, "MCPServerSettings"]:
-        """保留配置原名，同时检查工具名和回调路径使用的规范化名称是否冲突。"""
+        """保留配置原名，同时检查工具名使用的规范化名称是否冲突。"""
         seen: dict[str, str] = {}
         for name in servers:
             normalized = normalize_mcp_server_name(name)

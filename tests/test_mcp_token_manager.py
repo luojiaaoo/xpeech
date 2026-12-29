@@ -29,7 +29,7 @@ from xpeech.utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, InternalToken, Int
 
 
 @pytest.fixture
-def public_url():
+def origin():
     return "https://tokens.example.org"
 
 
@@ -39,12 +39,13 @@ def crm_transport():
 
 
 @pytest_asyncio.fixture
-async def service(monkeypatch, public_url, crm_transport):
+async def service(monkeypatch, origin, crm_transport):
     config = {
         "transport": "streamable-http", "url": "https://mcp.example.org/device",
         "oauth2": {"client_id": "client", "scopes": ["read"]},
     }
-    tool = ToolConfig(mcp={"token_manager_url": public_url}, mcp_servers={
+    callback_url = origin + settings.tool.mcp.token_manager_callback_url.path
+    tool = ToolConfig(mcp={"token_manager_callback_url": callback_url}, mcp_servers={
         "crm": config, "orders": config,
         "auto_crm": {
             "transport": crm_transport, "url": "https://mcp.example.org/protected",
@@ -113,7 +114,7 @@ def test_discovery_oauth2_fields_belong_to_the_oauth2_subtable():
 ])
 def test_mcp_config_rejects_legacy_keys(config):
     with pytest.raises(ValidationError):
-        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, **config})
+        ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, **config})
 
 
 @pytest.fixture
@@ -212,12 +213,13 @@ async def discovered_provider(monkeypatch, request, sse_auth_on_post):
 @pytest.mark.parametrize(("crm_transport", "sse_auth_on_post"), [
     ("streamable-http", False), ("sse", False), ("sse", True),
 ])
-@pytest.mark.parametrize("public_url", ["https://tokens.example.org", "http://tokens.example.org:18884/"])
+@pytest.mark.parametrize("origin", ["https://tokens.example.org", "http://tokens.example.org:18884"])
 async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
-    service, discovered_provider, monkeypatch, tmp_path, public_url, crm_transport, sse_auth_on_post,
+    service, discovered_provider, monkeypatch, tmp_path, origin, crm_transport, sse_auth_on_post,
 ):
     client, service_manager, clock = service
     _, events, issuer = discovered_provider
+    callback_url = origin + settings.tool.mcp.token_manager_callback_url.path
 
     def manager_client(user):
         return httpx.AsyncClient(transport=httpx.ASGITransport(app=app.app), base_url="http://manager", headers=auth(user))
@@ -251,13 +253,15 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert all(event[0] == "GET" for event in events if event[1] == "mcp.example.org")
         assert any(event[2] == "/.well-known/oauth-protected-resource/protected" for event in events) == sse_auth_on_post
         assert reply.type == "markdown"
+        assert reply.content.count("此连接仅支持内网授权") == 3
         link = next(line for line in reply.content.splitlines() if line.startswith("[授权 auto_crm]("))
+        link = link.removesuffix(" 此连接仅支持内网授权，请连接内网后打开链接。")
         query = parse_qs(urlsplit(link.removeprefix("[授权 auto_crm](").removesuffix(")")).query)
         assert query["client_id"] == ["configured-id"]
         assert query["scope"] == ["read configured"]
         assert query["resource"] == ["https://mcp.example.org/protected"]
         assert query["code_challenge_method"] == ["S256"]
-        assert query["redirect_uri"] == [f"{public_url.rstrip('/')}/mcp/oauth2/callback/auto-crm"]
+        assert query["redirect_uri"] == [callback_url]
         callback = query["redirect_uri"][0]
         assert any(event[2] == "/register" and event[4]["redirect_uris"] == [callback] for event in events)
         good = {"state": query["state"][0], "code": "alice", "iss": issuer}
@@ -509,8 +513,8 @@ async def test_empty_oauth2_dynamic_registration_and_one_time_browser_callback(s
     assert query["client_id"] == ["dynamic-id"]
     assert query["scope"] == ["read challenge"]
     params = {"code": "browser", "state": query["state"][0], "iss": issuer}
-    assert (await client.get("/mcp/oauth2/callback/auto-crm", params=params)).status_code == 400
     callback = urlsplit(query["redirect_uri"][0]).path
+    assert (await client.get(callback, params={**params, "state": "unknown"})).status_code == 400
     responses = await asyncio.gather(*(client.get(callback, params=params) for _ in range(2)))
     assert sorted(result.status_code for result in responses) == [200, 400]
     assert all("access-browser" not in result.text for result in responses)
@@ -530,7 +534,7 @@ async def test_configured_public_client_replaces_dynamic_token(service, discover
     _, events, issuer = discovered_provider
     key = ("auto_only", "alice")
     attempt = await service_manager.resolve(key, start_authorization=True)
-    assert await service_manager.complete_authorization("auto-only", attempt.state, "dynamic", issuer=issuer)
+    assert await service_manager.complete_authorization(attempt.state, "dynamic", issuer=issuer)
     config = service_manager.servers[key[0]].oauth2
     config.client_id = "public-client"
     events.clear()
@@ -538,7 +542,7 @@ async def test_configured_public_client_replaces_dynamic_token(service, discover
     assert attempt.registration.client_id == "public-client"
     assert attempt.registration.token_auth_method == "none"
     assert any(event[2] == "/register" for event in events)
-    assert await service_manager.complete_authorization("auto-only", attempt.state, "public", issuer=issuer)
+    assert await service_manager.complete_authorization(attempt.state, "public", issuer=issuer)
     exchange = next(event[4] for event in events if event[0] == "form")
     assert exchange["client_id"] == ["public-client"]
     assert "client_secret" not in exchange
@@ -562,7 +566,7 @@ async def test_manual_secret_with_dynamic_id_survives_restart(service, discovere
     assert attempt.registration.client_id == "dynamic-id"
     assert attempt.registration.token_auth_method == "client_secret_post"
     assert warning.call_args.args[1:] == ("auto_only", "client_secret")
-    assert await service_manager.complete_authorization("auto-only", attempt.state, "mixed", issuer=issuer)
+    assert await service_manager.complete_authorization(attempt.state, "mixed", issuer=issuer)
     token, next_action = service_manager.store.load_token(key)
     assert token.configured_client_id is None
     assert token.refresh_client.client_secret is None
@@ -688,7 +692,7 @@ async def test_pending_login_is_memory_only(service, discovered_provider, monkey
     assert inspect(store.engine).get_table_names() == ["mcp_oauth_tokens"]
     assert store.due(clock.now + 3600) == ([], None)
     restarted = manager.TokenManager(dao.TokenStore(store.engine), service_manager.servers)
-    assert not await restarted.complete_authorization("auto-crm", attempt.state, "code")
+    assert not await restarted.complete_authorization(attempt.state, "code")
     assert not restarted.device_grants
     assert not restarted.attempts
     assert not restarted.confidential_endpoints
@@ -705,7 +709,7 @@ async def test_failed_link_renewal_preserves_original_callback(service, discover
         await service_manager.resolve(key, start_authorization=True)
 
     assert await service_manager.complete_authorization(
-        "auto-crm", attempt.state, "alice", issuer=attempt.registration.issuer,
+        attempt.state, "alice", issuer=attempt.registration.issuer,
     )
     assert attempt.state not in service_manager.states
 
@@ -743,7 +747,7 @@ async def test_authorization_code_rejects_unusable_state(service, discovered_pro
     payload = {"mcp_name": "auto_crm", "start_authorization": True}
     response = await client.post("/v1/token/resolve", headers=auth(), json=payload)
     detail = response.json()["detail"]
-    callback = "/mcp/oauth2/callback/auto-crm"
+    callback = settings.tool.mcp.token_manager_callback_url.path
     params = {"state": parse_qs(urlsplit(detail["authorization_url"]).query)["state"][0], "iss": issuer}
     if discard == "expired":
         clock.now = detail["expires_at"]

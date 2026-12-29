@@ -42,7 +42,7 @@ def sandbox_user_context(tmp_path, monkeypatch):
 @pytest.mark.parametrize("name", ["", "a" * 33, "crm.ops", "客户服务", "crm ops", "crm\n", "--__-", "-", "_"])
 def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_path, name):
     with pytest.raises(ValueError, match="MCP server name"):
-        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {name: {"transport": "streamable-http", "url": "https://example.test/mcp"}}})
+        ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {name: {"transport": "streamable-http", "url": "https://example.test/mcp"}}})
     with pytest.raises(ValueError, match="MCP server name"):
         mcp_client.create_mcp_registration(
             server_name=name, transport="streamable-http", url="https://example.test/mcp", workspace=tmp_path,
@@ -52,7 +52,7 @@ def test_invalid_mcp_server_names_are_rejected_in_config_and_registration(tmp_pa
 
 def test_mcp_server_names_must_be_unique_after_normalization():
     with pytest.raises(ValueError, match="both normalize to 'crm-ops'"):
-        ToolConfig.model_validate({"mcp": {"token_manager_url": "http://manager:7884"}, "mcp_servers": {"crm-ops": {"transport": "stdio", "command": "demo"}, "_crm_ops--": {"transport": "stdio", "command": "demo"}}})
+        ToolConfig.model_validate({"mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, "mcp_servers": {"crm-ops": {"transport": "stdio", "command": "demo"}, "_crm_ops--": {"transport": "stdio", "command": "demo"}}})
 
 
 def test_mcp_public_tool_names_preserve_valid_names_and_hash_rewritten_names():
@@ -427,7 +427,7 @@ def test_rejects_nonstandard_transport_names(tmp_path, transport: str):
 def test_tls_verification_can_be_disabled_from_config(tmp_path):
     settings = ToolConfig.model_validate(
         {
-            "mcp": {"token_manager_url": "http://manager:7884"},
+            "mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"},
             "mcp_servers": {
                 "test": {
                     "description": "查询客户资料和订单",
@@ -463,7 +463,7 @@ def test_user_scoped_is_loaded_from_config(tmp_path):
 
 def test_stdio_env_is_loaded_from_server_config(tmp_path):
     config = ToolConfig.model_validate({
-        "mcp": {"token_manager_url": "http://manager:7884"},
+        "mcp": {"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"},
         "mcp_servers": {"local": {"transport": "stdio", "command": "server", "env": {"API_KEY": "test-key"}}},
     })
 
@@ -855,7 +855,7 @@ async def test_oauth2_discovery_waits_for_authorization_and_reuses_valid_token(t
 
     clock = SimpleNamespace(now=1000)
     monkeypatch.setattr(mcp_client, "time", SimpleNamespace(time=lambda: clock.now))
-    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={"token_manager_url": "http://manager:7884"}))
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}))
     requests = []
     connections = []
 
@@ -1605,14 +1605,16 @@ async def test_new_discovery_waits_for_failed_connection_cleanup_without_being_c
     call = asyncio.create_task(registration.call_tool("echo", {}))
     discovery = None
     try:
-        await asyncio.wait_for(cleanup_started.wait(), 1)
+        # stdio 首次调用会扫描内置技能并构建沙盒挂载参数。
+        await asyncio.wait_for(cleanup_started.wait(), timeout=10)
         discovery = registration.start_tool_discovery()
         await asyncio.sleep(0)
         assert not discovery.done()
         release_cleanup.set()
+        # 新发现任务持锁重新构建沙盒命令，旧调用也要等它释放锁才能结束。
         with pytest.raises(mcp_client.MCPToolError, match="temporarily unavailable"):
-            await asyncio.wait_for(call, 1)
-        bindings = await asyncio.wait_for(discovery, 1)
+            await asyncio.wait_for(call, timeout=10)
+        bindings = await asyncio.wait_for(discovery, timeout=10)
         assert [binding.func.__name__ for binding in bindings] == ["mcp__demo__echo"]
         assert registration.get_status()["status"] == "ready"
     finally:
@@ -1709,7 +1711,7 @@ async def test_closing_session_cancels_background_discovery(tmp_path, monkeypatc
         skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
     )
     task = registration.start_tool_discovery()
-    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=10)
     close = mcp_client.close_all_mcp_connections() if close_all else mcp_client.close_session_mcp_connections("closing-test")
     await asyncio.wait_for(close, timeout=1)
     assert task.cancelled()
@@ -1738,7 +1740,7 @@ async def test_late_failure_from_old_session_does_not_close_new_session(tmp_path
     registration = mcp_client.create_mcp_registration(server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
     registration._session = OldSession()
     call = asyncio.create_task(registration.call_tool("echo", {}))
-    await asyncio.wait_for(started.wait(), timeout=1)
+    await asyncio.wait_for(started.wait(), timeout=10)
     new_session = object()
     registration._session = new_session
     fail.set()

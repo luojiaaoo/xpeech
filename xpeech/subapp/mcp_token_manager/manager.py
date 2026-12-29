@@ -9,11 +9,7 @@ from weakref import WeakValueDictionary
 
 from loguru import logger
 
-from ...config.settings import (
-    MCPServerSettings,
-    normalize_mcp_server_name,
-    settings,
-)
+from ...config.settings import MCPServerSettings, settings
 from ...utils.security.network import https_url
 from .dao import Key, TokenStore
 from .oauth import OAuthError, Pending, Token, TokenResponse, authorization_code, common, device_code, discovery
@@ -22,7 +18,6 @@ REFRESH_AHEAD = 15 * 60
 RETRY_INTERVAL = 60
 MIN_LINK_VALIDITY_SECONDS = 60
 AUTHORIZATION_ATTEMPT_SECONDS = 300
-MCP_OAUTH2_CALLBACK_PREFIX = "/mcp/oauth2/callback/"
 
 
 @dataclass
@@ -53,10 +48,9 @@ class TokenManager:
     """同一服务和用户的授权、刷新和写入串行执行，不同用户可以并发操作。"""
 
     def __init__(self, store: TokenStore, servers: dict[str, MCPServerSettings]):
-        """保存可自动发现的服务配置，建立回调路径到配置原名的映射。"""
+        """保存可自动发现的服务配置。"""
         self.store = store
         self.servers = servers
-        self.callback_servers = {normalize_mcp_server_name(name): name for name in self.servers}
         self.locks: WeakValueDictionary[Key, asyncio.Lock] = WeakValueDictionary()
         self.changed = asyncio.Event()
         self.attempts: dict[Key, AuthorizationAttempt] = {}
@@ -153,8 +147,7 @@ class TokenManager:
         server = self.servers[name]
         config = server.oauth2
         assert config is not None and server.url is not None
-        origin = str(settings.tool.mcp.token_manager_url).rstrip("/")
-        redirect_uri = f"{origin}{MCP_OAUTH2_CALLBACK_PREFIX}{normalize_mcp_server_name(name)}"
+        redirect_uri = str(settings.tool.mcp.token_manager_callback_url)
         now = time.time()
         grant = self.device_grants.get(key)
         if grant and grant.pending.expires_at - now > MIN_LINK_VALIDITY_SECONDS:
@@ -213,11 +206,11 @@ class TokenManager:
         return attempt
 
     async def complete_authorization(
-        self, callback_name: str, state: str, code: str | None, *, issuer: str | None = None,
+        self, state: str, code: str | None, *, issuer: str | None = None,
     ) -> bool:
-        """根据回调路径和 state 确认服务及发起人，校验颁发者后换取并保存令牌。"""
+        """根据一次性 state 确认服务及发起人，校验颁发者后换取并保存令牌。"""
         key = self.states.get(state)
-        if key is None or self.callback_servers.get(callback_name) != key[0]:
+        if key is None:
             return False
         async with self._lock(key):
             attempt = self.attempts.get(key)

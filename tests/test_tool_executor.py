@@ -194,12 +194,12 @@ class TestToolExecutor:
         assert _guard_command(command) == command
 
     def test_result_limit_is_global_not_mcp_specific(self):
-        assert ToolConfig(mcp={"token_manager_url": "http://manager:7884"}).max_result_chars == 10_000
-        assert ToolConfig(mcp={"token_manager_url": "http://manager:7884"}).max_tool_timeout == 300
+        assert ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}).max_result_chars == 10_000
+        assert ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}).max_tool_timeout == 300
         with pytest.raises(ValidationError, match="max_result_chars"):
             MCPServerSettings(transport="stdio", command="mcp-server", max_result_chars=1_000)
         with pytest.raises(ValidationError, match="max_tool_timeout"):
-            ToolConfig(mcp={"token_manager_url": "http://manager:7884"}, max_tool_timeout=0)
+            ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, max_tool_timeout=0)
 
     def test_shell_output_is_not_truncated_before_executor(self):
         stdout = b"x" * 10_001
