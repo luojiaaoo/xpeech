@@ -77,6 +77,19 @@ def auth(user="alice"):
     return {"Authorization": "Bearer " + create_token(InternalUserToken(user, MCP_TOKEN_MANAGER_AUDIENCE))}
 
 
+@pytest.mark.asyncio
+async def test_public_mcp_port_restricts_paths_but_leaves_methods_to_the_callback(service):
+    client, _, _ = service
+    headers = {"X-Xpeech-Callback-Only": "1"}
+    path = settings.tool.mcp.token_manager_callback_url.path
+
+    assert (await client.get(path, headers=headers)).status_code == 400
+    assert (await client.post(path, headers=headers)).status_code == 405
+    assert (await client.get("/health", headers=headers)).status_code == 404
+    assert (await client.post("/v1/token/resolve", headers=headers)).status_code == 404
+    assert (await client.get("/health")).status_code == 200
+
+
 @pytest.mark.parametrize(("option", "value"), [
     ("transport", "stdio"), ("command", "node"), ("command_authorization_token_template", ""),
     ("headers", {}), ("headers", {"X-Workspace": "crm"}),

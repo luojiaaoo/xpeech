@@ -90,6 +90,7 @@ def create_oauth2_router(
 
     @router.get("/callback", name="oauth2_callback")
     async def oauth2_callback(
+        request: Request,
         state: str | None = None,
         code: str | None = None,
         error: str | None = None,
@@ -104,6 +105,7 @@ def create_oauth2_router(
         if not isinstance(attempt, AuthorizationCodeLoginAttempt):
             return authorization_result_page(False, "登录请求已失效，请返回登录页重试。")
         result = await attempt.complete_callback(
+            request=request,
             code=code,
             error=error,
             error_description=error_description,
@@ -115,7 +117,7 @@ def create_oauth2_router(
         return result
 
     @router.post("/poll")
-    async def poll_oauth2_login(body: OAuth2PollBody, response: Response):
+    async def poll_oauth2_login(body: OAuth2PollBody, request: Request, response: Response):
         if not config.oauth2:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "OAuth2 登录未启用")
 
@@ -149,7 +151,7 @@ def create_oauth2_router(
             if user is None:
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, "OAuth2 account no longer exists")
 
-        await create_login_session(user, response, attempt.channel)
+        await create_login_session(request, user, response, attempt.channel)
         return {"status": "approved", "user": public_user(user)}
 
     return router

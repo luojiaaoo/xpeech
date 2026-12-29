@@ -353,7 +353,7 @@ Compose 会启动以下容器：
 - `lark-token-manager`：飞书用户令牌管理服务
 - `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 授权与令牌，`MCP_TOKEN_MANAGER_PORT` 设置宿主机端口（默认 `7884`），Compose 通过 backend 启动参数 `--token_manager_url http://mcp-token-manager:7884` 指定内网地址
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
-- `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
+- `nginx`：统一提供 Web、后端 API 和 MCP 授权回调入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
 - `web_client`：Web 客户端及认证代理，默认暴露在 `http://localhost:7939`
 
@@ -418,10 +418,37 @@ docker compose up -d --no-deps --force-recreate backend
 docker compose up -d --build --no-deps --force-recreate backend
 ```
 
-后端默认暴露在 `http://localhost:7878`，Web 客户端默认暴露在
-`http://localhost:7939`。可通过环境变量 `BACKEND_REPLICAS` 修改后端副本数，
-通过 `BACKEND_PORT` 和 `WEB_CLIENT_PORT` 修改对外端口；lark-cli 使用设备授权流程，
-不依赖这两个端口：
+### HTTP 与 HTTPS
+
+在 `.env` 中设置 `PUBLIC_PROTOCOL=http`（默认）或 `PUBLIC_PROTOCOL=https`。三个入口由同一个 Nginx 提供，切换协议时沿用原端口。
+
+| 入口 | 宿主机端口变量 | 默认端口 | HTTPS 地址示例 |
+| --- | --- | --- | --- |
+| Web 客户端 | `WEB_CLIENT_PORT` | 7939 | `https://chat.example.com:7939` |
+| 后端 API | `BACKEND_PORT` | 7878 | `https://api.example.com:7878` |
+| MCP OAuth2 回调 | `MCP_TOKEN_MANAGER_PORT` | 7884 | `https://mcp.example.com:7884/mcp/oauth2/callback` |
+
+HTTPS 模式下，将证书链和私钥分别放在 `data/tls/fullchain.pem` 和 `data/tls/privkey.pem`。Nginx 只读挂载此目录，三个端口共用一张证书，证书须覆盖实际使用的域名或 IP。证书由部署方签发和续期，更新文件后执行 `docker compose exec nginx nginx -s reload`。
+Web 和 API 建议使用不同域名，因为浏览器按主机名共享 Cookie，API 上的网页预览可运行工作区中的 HTML。Web 登录在 HTTPS 下自动设置 `Secure` Cookie。
+
+切换协议时同步更新 `conf.toml` 中的对外地址。以下示例使用表中的域名和默认端口：
+
+```toml
+[tool.browser_preview]
+browser_preview_base_url = "https://api.example.com:7878/browser_preview"
+
+[tool.mcp]
+token_manager_callback_url = "https://mcp.example.com:7884/mcp/oauth2/callback"
+token_manager_callback_public = false
+```
+
+Web 授权码登录省略 `redirect_uri` 时按访问地址生成回调，例如 `https://chat.example.com:7939/api/auth/oauth2/callback`。显式配置时请同步更新该值，并在授权服务商处登记完整地址。MCP 回调可从公网访问时将 `token_manager_callback_public` 设为 `true`。自定义回调路径时只需修改 `token_manager_callback_url` 并更新授权服务商的登记地址。
+
+Web、飞书和 Nginx 健康检查通过 Docker 内网的 `http://nginx:8080` 访问后端。MCP 令牌查询和更新使用内网地址 `http://mcp-token-manager:7884`。Nginx 将外部 MCP 端口上的所有 HTTP 方法原样转发给令牌服务。令牌服务仅允许访问 `token_manager_callback_url` 指定的路径，其他路径返回 404。当前回调处理器支持 GET，其他方法由应用返回 405。
+
+首次升级执行 `docker compose up -d --build`，之后仅切换协议时执行 `docker compose up -d --force-recreate nginx`。同时修改了 `conf.toml` 时还需重建读取配置的服务。
+
+可通过 `BACKEND_REPLICAS` 修改后端副本数，或覆盖宿主机端口：
 
 ```bash
 BACKEND_REPLICAS=8 BACKEND_PORT=8080 WEB_CLIENT_PORT=8081 docker compose up -d --build
@@ -449,7 +476,7 @@ docker compose logs -f lark-token-manager backend nginx feishu web_client
 即可生效。修改 `feishu.app_id` 或升级 lark-cli 时，需要增加 `--build` 重建 backend 镜像：
 
 ```bash
-docker compose up -d --force-recreate lark-token-manager backend nginx feishu web_client
+docker compose up -d --force-recreate lark-token-manager mcp-token-manager backend nginx feishu web_client
 
 # lark-cli 构建配置发生变化时
 docker compose up -d --build --force-recreate backend
@@ -889,7 +916,7 @@ url = "https://mcp.example.com/mcp"
 
 ```toml
 [tool.mcp]
-token_manager_callback_url = "https://tokens.example.org/mcp/oauth2/callback"
+token_manager_callback_url = "https://tokens.example.org:7884/mcp/oauth2/callback"
 token_manager_callback_public = false
 ```
 
@@ -1504,7 +1531,7 @@ token_auth_method = "client_secret_post"
 
 [web_client.oauth2.feishu.authorization_code]
 authorization_url = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
-redirect_uri = "http://10.84.24.83:7943/api/auth/oauth2/callback"
+redirect_uri = "https://chat.example.com:7939/api/auth/oauth2/callback"
 use_pkce = true
 ```
 

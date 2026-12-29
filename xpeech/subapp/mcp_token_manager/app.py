@@ -47,6 +47,15 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Xpeech MCP token manager", lifespan=lifespan)
+callback_path = settings.tool.mcp.token_manager_callback_url.path
+
+
+@app.middleware("http")
+async def restrict_public_routes(request: Request, call_next):
+    """Nginx 标记的外部请求只允许访问配置的回调路径，HTTP 方法由路由处理。"""
+    if request.headers.get("X-Xpeech-Callback-Only") == "1" and request.scope["path"] != callback_path:
+        return Response(status_code=404)
+    return await call_next(request)
 
 
 @app.exception_handler(RequestValidationError)
@@ -176,7 +185,7 @@ async def _finish_callback(manager: TokenManager, params: QueryParams) -> bool:
         return False
 
 
-@app.get(settings.tool.mcp.token_manager_callback_url.path, response_class=HTMLResponse, include_in_schema=False)
+@app.get(callback_path, response_class=HTMLResponse, include_in_schema=False)
 async def oauth2_callback(request: Request) -> HTMLResponse:
     """浏览器直接回调。通过 state 识别发起人，页面仅显示授权结果。"""
     manager: TokenManager = request.app.state.manager

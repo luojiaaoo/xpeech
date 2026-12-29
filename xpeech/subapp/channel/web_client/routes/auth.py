@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, Response, status
 
 from ..dao import User, WebClientDAO
 from ..models import LoginBody, PasswordChangeBody, WebConfig, public_user
@@ -28,7 +28,7 @@ def create_auth_router(
     router = APIRouter(prefix="/api/auth")
     CurrentUser = Annotated[User, Depends(current_user_dependency)]
 
-    async def create_login_session(user: User, response: Response, channel: str = "web_client") -> None:
+    async def create_login_session(request: Request, user: User, response: Response, channel: str) -> None:
         if not user.is_active:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "账号已停用")
         channel = await authorize_web_channel(channel, user.user_id)
@@ -47,22 +47,23 @@ def create_auth_router(
             token,
             max_age=SESSION_DAYS * 86400,
             httponly=True,
-            secure=False,
+            secure=request.url.scheme == "https",
             samesite="lax",
             path="/",
         )
 
     @router.post("/login")
-    async def login(body: LoginBody, response: Response):
+    async def login(body: LoginBody, request: Request, response: Response):
         channel = web_channel(body.channel)
         user = await dao.get_user_by_user_id(body.user_id)
         if user is None or not password_matches(body.password, user.password_hash):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "用户 ID 或密码错误")
-        await create_login_session(user, response, channel)
+        await create_login_session(request, user, response, channel)
         return public_user(user)
 
     @router.post("/logout", status_code=204)
     async def logout(
+        request: Request,
         response: Response,
         token: Annotated[str | None, Cookie(alias=config.cookie_name)] = None,
         authorization: Annotated[str | None, Header()] = None,
@@ -72,7 +73,7 @@ def create_auth_router(
             token_hash = hashlib.sha256(token.encode()).hexdigest()
             await dao.delete_session(token_hash)
         if authorization is None:
-            response.delete_cookie(config.cookie_name, path="/")
+            response.delete_cookie(config.cookie_name, path="/", secure=request.url.scheme == "https")
 
     @router.get("/me")
     async def me(user: CurrentUser):
