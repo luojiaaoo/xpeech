@@ -30,7 +30,7 @@ from .prompt.helper import build_system_reminder, build_user_prompt
 from .prompt.system import build_context_messages
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
-from .server.schema import InboundMessage
+from .server.schema import CommandReply, CommandReplyType, InboundMessage
 from .tool_executor import ToolExecutor
 from .tools.execution_request import EXECUTION_DESCRIPTION
 from .tools.interactions import (
@@ -329,42 +329,35 @@ class AgentLoop:
             command_name = command_parts[0]
             continuation = command_parts[1].strip() if len(command_parts) == 2 else ""
             if command_name == "/help":
-                yield {
-                    "event": "command",
-                    "context": (
+                reply = CommandReply(
+                    type=CommandReplyType.RAW,
+                    content=(
                         "/new -> 开始一个新会话\n"
                         "/clear -> 清空上下文（不进行记忆总结）\n"
                         "/feishu-auth -> 一键申请全部预设飞书权限\n"
                         "/mcp-auth -> 查看 MCP 授权状态和链接"
                     ),
-                }
-                return
+                )
             elif command_name == "/mcp-auth":
                 filters = FilterContext(channel=message.channel, org=self.user_organization, profile=self.profile)
                 reply = await authorize_mcp(message.user_id, filters)
-                yield {"event": "command", "context": reply.model_dump_json()}
-                return
             elif command_name == "/feishu-auth":
-                yield {"event": "assistant", "context": await authorize_feishu(message.user_id)}
-                yield {"event": "assistant_end", "context": ""}
-                return
+                reply = await authorize_feishu(message.user_id)
             elif command_name == "/new":
                 history = await self.history.load(message.user_id, message.session_id, channel=message.channel)
                 result = await self.memory_consolidator.consolidate(history)
                 await self.history.delete(message.user_id, message.session_id, channel=message.channel)
-                yield {"event": "command", "context": f"新会话, {result.message}"}
-                if not continuation:
-                    return
+                reply = CommandReply(type=CommandReplyType.RAW, content=f"新会话, {result.message}")
             elif command_name == "/clear":
                 await self.history.delete(message.user_id, message.session_id, channel=message.channel)
-                yield {"event": "command", "context": "上下文已清空"}
-                if not continuation:
-                    return
+                reply = CommandReply(type=CommandReplyType.RAW, content="上下文已清空")
             else:
-                yield {
-                    "event": "command",
-                    "context": f"Oops! I don't recognize {command}. Try entering /help for a list of commands.",
-                }
+                reply = CommandReply(
+                    type=CommandReplyType.RAW,
+                    content=f"Oops! I don't recognize {command}. Try entering /help for a list of commands.",
+                )
+            yield {"event": "command", "context": reply.model_dump_json()}
+            if command_name not in {"/new", "/clear"} or not continuation:
                 return
 
             # 将命令后的内容作为清空上下文后的第一条用户消息。
@@ -417,7 +410,8 @@ class AgentLoop:
 
                 # 判断是否需要压缩
                 if await self.compressor.should_compress(messages_yaml):
-                    yield {"event": "command", "context": "♻️ 压缩上下文中，请稍等..."}
+                    reply = CommandReply(type=CommandReplyType.RAW, content="♻️ 压缩上下文中，请稍等...")
+                    yield {"event": "command", "context": reply.model_dump_json()}
                     await self.memory_consolidator.consolidate(messages_yaml)
                     messages_yaml = await self.compressor.compress(messages_yaml)
 

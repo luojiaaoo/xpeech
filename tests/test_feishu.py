@@ -275,7 +275,7 @@ async def test_sdk_stop_reaches_backend_while_feishu_chat_is_busy(monkeypatch):
     assert channel.send.await_count == 1
     reply = channel.send.await_args.kwargs
     assert reply["opts"] == {"reply_to": "om_3"}
-    assert "已停止当前会话。" in reply["message"]["card"]["body"]["elements"][0]["content"]
+    assert reply["message"]["card"]["body"]["elements"][0]["text"]["content"] == "[命令]\n\n已停止当前会话。"
 
 
 @pytest.mark.asyncio
@@ -303,7 +303,7 @@ async def test_stop_replies_with_backend_outcome(monkeypatch, status, payload, e
     bridge.consume.assert_not_awaited()
     channel.block_batch_scope.assert_not_called()
     element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
-    assert expected in element["content"]
+    assert element["text"]["content"] == f"[命令]\n\n{expected}"
     assert element["icon"]["token"] == "command_outlined"
 
 

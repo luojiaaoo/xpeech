@@ -7,7 +7,7 @@ from loguru import logger
 
 from ...config.settings import settings
 from ...utils.filter_expr import FilterContext
-from ..server.schema import CommandReply
+from ..server.schema import CommandReply, CommandReplyType
 from ..tools.mcp_client import MCPTokenResponseError, iter_visible_mcp_servers, mcp_token_client, resolve_mcp_token
 from .authorization import authorization_link, markdown_inline_text
 
@@ -50,7 +50,7 @@ async def authorize_mcp(user_id: str, context: FilterContext) -> CommandReply:
         if config.oauth2 is not None
     ]
     if not servers:
-        return CommandReply(type="raw", content="当前没有可用的 OAuth2 MCP 服务。")
+        return CommandReply(type=CommandReplyType.RAW, content="当前没有可用的 OAuth2 MCP 服务。")
 
     async with mcp_token_client(user_id) as client:
         results = await asyncio.gather(*(_resolve(client, name) for name, _ in servers))
@@ -68,4 +68,4 @@ async def authorize_mcp(user_id: str, context: FilterContext) -> CommandReply:
         description = markdown_inline_text(description) or "—"
         intranet = "✓" if requires_intranet else ""
         lines.append(f"| {markdown_inline_text(name)} | {authorization} | {description} | {intranet} |")
-    return CommandReply(type="markdown", content="\n".join(lines))
+    return CommandReply(type=CommandReplyType.MARKDOWN, content="\n".join(lines))

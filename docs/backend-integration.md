@@ -227,9 +227,8 @@ curl -N --fail-with-body -X POST "http://localhost:7878/chat" \
 | `/mcp-auth` | 列出当前用户可见的 OAuth2 MCP 服务的授权状态、链接、描述和内网要求 |
 | 其他 `/xxx` | 返回未识别提示 |
 
-`/feishu-auth` 通过 `assistant` 事件返回回复，待授权时包含 Markdown 链接和可选的验证码，随后发送 `assistant_end`。
-`/mcp-auth` 通过 `command` 事件返回回复，`context` 为包含 `type` 和 `content` 的 JSON 字符串。列表使用 `markdown` 类型，空列表提示使用 `raw` 类型。
-其他命令通过 `command` 事件返回文本。Web 和飞书将「[命令]」放在正文上方。没有后续正文的纯命令会直接结束流，**不保证发送 `token_usage`**。
+命令回复和系统提示通过 `command` 事件返回，`context` 必须是包含 `type` 和 `content` 的 JSON 字符串。飞书授权链接及可选验证码、MCP 授权表格使用 `markdown` 类型，帮助、状态和错误提示使用 `raw` 类型。
+Web 和飞书将「[命令]」放在正文上方。没有后续正文的纯命令会直接结束流，**不保证发送 `token_usage`**。
 
 ### 3.4 同步接口 `POST /chat_sync`
 
@@ -360,7 +359,7 @@ data: {"event":"token_usage","context":"{\"上下文使用率\":\"1.56% (2k / 12
 | `tool_call_result` | JSON 字符串：`{"id":"<id>","name":"<tool_name>","result":结果,"duration_seconds":耗时秒数}` | 单次工具调用的结果；`result` 可能为文本或结构化内容 |
 | `question` | 问题表单的 JSON 字符串 | Agent 等待用户回答，原流保持打开，见第 5 节 |
 | `send_file` | 用户工作区相对路径 | 例如 `outputs/report.pdf`，通过 `/files` 下载，见第 6 节 |
-| `command` | 纯文本 | 内置命令回显或系统提示 |
+| `command` | JSON 字符串：`{"type":"raw","content":"上下文已清空"}` | 内置命令回复或系统提示，`type` 为 `raw` 或 `markdown` |
 | `token_usage` | 指标的 JSON 字符串 | 含 `上下文使用率`、`输入 Token`、`输出 Token`、`总 Token`、`会话时长`、`大模型请求次数`；常规对话的末尾统计 |
 
 Token 消耗按本次请求内所有模型调用汇总，包括工具调用前后的多轮请求，以及上下文压缩、记忆整理等内部模型调用。
@@ -840,7 +839,7 @@ async def run_chat(text: str) -> str:
                 elif event_type == "send_file":
                     print(f"\n[文件] {context}")
                 elif event_type == "command":
-                    print(f"\n[命令] {context}")
+                    print(f"\n[命令]\n\n{json.loads(context)['content']}")
                 elif event_type == "token_usage":
                     print(f"\n[统计] {json.loads(context)}")
                 elif event_type == "tool_call":

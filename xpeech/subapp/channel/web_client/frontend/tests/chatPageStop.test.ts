@@ -198,12 +198,15 @@ test('shows raw and Markdown command replies under the command title', async () 
   const table = '| MCP 名称 | 需要内网 |\n| --- | --- |\n| crm | ✓ |';
   stream.receive({ event: 'command', context: JSON.stringify({ type: 'markdown', content: table }) });
   stream.receive({ event: 'command', context: '旧版命令回复' });
+  stream.receive({ event: 'command', context: JSON.stringify({ type: 'raw', content: '纯文本命令回复' }) });
   stream.finish();
   await tick();
 
-  const [markdown, raw] = page.items().filter((item: any) => item.role === 'command');
+  const commands = page.items().filter((item: any) => item.role === 'command');
+  assert.equal(commands.length, 2);
+  const [markdown, raw] = commands;
   assert.equal(markdown.content.props.children.props.content, `**[命令]**\n\n${table}`);
-  assert.equal(raw.content.props.children, '[命令]\n\n旧版命令回复');
+  assert.equal(raw.content.props.children, '[命令]\n\n纯文本命令回复');
   page.cleanupHistory();
 });
 

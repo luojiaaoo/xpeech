@@ -244,7 +244,7 @@ async def test_run_not_interactive_preserves_events_and_merges_text_chunks(tmp_p
             ],
             [{"event": "assistant", "context": "first"}, {"event": "assistant", "context": "second"}],
         ),
-        ([{"event": "command", "context": "help"}], [{"event": "command", "context": "help"}]),
+        ([{"event": "command", "context": '{"type":"raw","content":"help"}'}], [{"event": "command", "context": '{"type":"raw","content":"help"}'}]),
         ([{"event": "thinking", "context": "only thinking"}], [{"event": "thinking", "context": "only thinking"}]),
         (
             [{"event": "assistant", "context": ""}, {"event": "assistant", "context": "fallback"}],
@@ -255,8 +255,8 @@ async def test_run_not_interactive_preserves_events_and_merges_text_chunks(tmp_p
             [{"event": "assistant", "context": "before"}, {"event": "thinking", "context": "after"}],
         ),
         (
-            [{"event": "command", "context": "one"}, {"event": "command", "context": "two"}],
-            [{"event": "command", "context": "one"}, {"event": "command", "context": "two"}],
+            [{"event": "command", "context": '{"type":"raw","content":"one"}'}, {"event": "command", "context": '{"type":"raw","content":"two"}'}],
+            [{"event": "command", "context": '{"type":"raw","content":"one"}'}, {"event": "command", "context": '{"type":"raw","content":"two"}'}],
         ),
         (
             [{"event": "assistant", "context": "one", "id": 1}, {"event": "assistant", "context": "two", "id": 2}],

@@ -1,4 +1,4 @@
-import type { ChatEvent, ChatMessage, ToolCallInfo, ToolCallResult } from './types';
+import type { ChatEvent, ChatMessage, CommandReply, ToolCallInfo, ToolCallResult } from './types';
 
 let messageId = 0;
 const key = (role: string) => `${role}_${++messageId}`;
@@ -54,14 +54,16 @@ function isToolCallResult(payload: unknown): payload is ToolCallResult {
     && Number.isFinite(payload.duration_seconds) && payload.duration_seconds >= 0;
 }
 
-function parseCommandReply(context: string): Pick<ChatMessage, 'commandType' | 'content'> {
+function parseCommandReply(context: string): CommandReply | null {
   try {
     const payload = JSON.parse(context);
     if ((payload?.type === 'raw' || payload?.type === 'markdown') && typeof payload.content === 'string') {
-      return { commandType: payload.type, content: payload.content };
+      return { type: payload.type, content: payload.content };
     }
-  } catch { /* Legacy command events carry plain text. */ }
-  return { commandType: 'raw', content: context };
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 function updateToolCall(messages: ChatMessage[], toolCall: ToolCallInfo): void {
@@ -175,7 +177,11 @@ export function appendChatEvent(messages: ChatMessage[], event: ChatEvent): Chat
   if (event.event === 'tool_call' || event.event === 'tool_call_result') return applyToolEvent(next, event);
   if (event.event === 'token_usage') return summarize(finishStreams(next), event.context);
   if (event.event === 'command') {
-    return [...finishStreams(next), { key: key('command'), role: 'command', ...parseCommandReply(event.context) }];
+    const reply = parseCommandReply(event.context);
+    if (!reply) return next;
+    return [...finishStreams(next), {
+      key: key('command'), role: 'command', commandType: reply.type, content: reply.content,
+    }];
   }
   const role = event.event === 'send_file' ? 'file' : event.event;
   if (role !== 'file' && role !== 'question' && role !== 'error') return next;

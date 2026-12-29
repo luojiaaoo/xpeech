@@ -64,7 +64,7 @@ test('keeps each historical final reply and usage visible while folding earlier 
 
 test('keeps interactive questions, files and errors visible even without an assistant reply', () => {
   const messages = apply([
-    event('command', '压缩上下文'), tools('tool_call', [['a', 'read_file', {}]]),
+    event('command', JSON.stringify({ type: 'raw', content: '压缩上下文' })), tools('tool_call', [['a', 'read_file', {}]]),
     event('question', '{"type":"confirm"}'), event('send_file', '/report.pdf'), event('error', '连接断开'),
     event('token_usage', '{"总 Token":10}'),
   ]);

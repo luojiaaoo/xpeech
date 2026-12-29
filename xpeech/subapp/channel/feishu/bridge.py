@@ -5,6 +5,7 @@ import json
 from lark_channel import DedupConfig, Events, InboundMessage, OutboundConfig, PolicyConfig, RetryConfig, SafetyConfig
 from loguru import logger
 
+from ....agent.server.schema import CommandReply, CommandReplyType
 from ....utils.helper import stack_ensure_aclosing
 from ..helper import BackendUserParams, stop_chat, warmup_mcp
 from ..schema import ChatEvent, ChatEventType, Message
@@ -122,7 +123,10 @@ class FeishuBridge:
             logger.exception("Failed to stop Feishu chat message_id={}", source.message_id)
             text = "停止失败，请稍后重试。"
 
-        message, _ = self.formatter._format_chat_event(ChatEvent(event=ChatEventType.COMMAND, context=text))
+        reply = CommandReply(type=CommandReplyType.RAW, content=text)
+        message, _ = self.formatter._format_chat_event(
+            ChatEvent(event=ChatEventType.COMMAND, context=reply.model_dump_json()),
+        )
         result = await self.channel.send(to=source.chat_id, message=message, opts={"reply_to": source.message_id})
         ensure_send_success(result, operation="send stop acknowledgement")
 

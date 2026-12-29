@@ -139,12 +139,18 @@ def test_non_streaming_card_escapes_dynamic_markup_and_preserves_markdown(event_
     formatter = FeishuEventFormatter()
     link = "[链接](https://example.test/?a=1&b=2)"
     raw = f'**标题**\n{link}\n<rss>甲 &amp; 乙</rss>'
-    context = json.dumps({"总 Token": raw}) if event_type == ChatEventType.TOKEN_USAGE else raw
+    if event_type == ChatEventType.TOKEN_USAGE:
+        context = json.dumps({"总 Token": raw})
+    elif event_type == ChatEventType.COMMAND:
+        context = json.dumps({"type": "markdown", "content": raw})
+    else:
+        context = raw
     event = ChatEvent(event=event_type, context=context)
     message, _ = formatter._format_chat_event(event)
     content = message["card"]["body"]["elements"][0]["content"]
     assert "<" not in content and ">" not in content
-    assert unescape(content) == formatter._format_chat_event_content(event)
+    expected = f"**[命令]**\n\n{raw}" if event_type == ChatEventType.COMMAND else formatter._format_chat_event_content(event)
+    assert unescape(content) == expected
     assert "**标题**" in content and link in content
 
 
@@ -155,11 +161,15 @@ def test_command_card_preserves_oauth_query_parameters():
         "&state=sample&resource=https%3A%2F%2Fmcp.example.test%2F%3Fa%3D1%26b%3D2"
     )
     link = authorization_link("授权 A & B", {"authorization_url": url})
-    event = ChatEvent(event=ChatEventType.COMMAND, context=f'{link} <at id="all"></at>')
+    event = ChatEvent(
+        event=ChatEventType.COMMAND,
+        context=json.dumps({"type": "markdown", "content": f'{link} <at id="all"></at>'}),
+    )
 
     message, _ = FeishuEventFormatter()._format_chat_event(event)
 
     [element] = message["card"]["body"]["elements"]
+    assert element["text_align"] == "left"
     heading, _, rest = element["content"].partition("](")
     target, _, suffix = rest.partition(")")
     assert heading == "**[命令]**\n\n[授权 A &amp; B"

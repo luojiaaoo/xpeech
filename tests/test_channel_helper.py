@@ -131,7 +131,7 @@ async def test_iter_chat_events_groups_text_chunks_until_end_event(monkeypatch: 
                 {"event": "thinking_end", "context": ""},
                 {"event": "assistant", "context": "answer"},
                 {"event": "assistant_end", "context": ""},
-                {"event": "command", "context": "/new"},
+                {"event": "command", "context": json.dumps({"type": "raw", "content": "/new"})},
             ]:
                 yield SimpleNamespace(data=json.dumps(payload))
 
@@ -168,5 +168,5 @@ async def test_iter_chat_events_groups_text_chunks_until_end_event(monkeypatch: 
 
     command = await anext(events)
     assert command.event == ChatEventType.COMMAND
-    assert command.context == "/new"
+    assert json.loads(command.context) == {"type": "raw", "content": "/new"}
     await events.aclose()

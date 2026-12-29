@@ -174,6 +174,11 @@ export interface ChatEvent {
   context: string;
 }
 
+export interface CommandReply {
+  type: 'raw' | 'markdown';
+  content: string;
+}
+
 export interface ToolCallResult {
   id: string;
   name: string;
@@ -194,7 +199,7 @@ export interface ChatMessage {
   key: string;
   role: 'user' | 'assistant' | 'thinking' | 'tool' | 'status' | 'command' | 'file' | 'question' | 'summary' | 'error';
   content: string;
-  commandType?: 'raw' | 'markdown';
+  commandType?: CommandReply['type'];
   streaming?: boolean;
   transient?: boolean;
   tokenUsage?: string;

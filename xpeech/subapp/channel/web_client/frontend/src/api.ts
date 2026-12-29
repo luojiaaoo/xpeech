@@ -3,6 +3,7 @@ import type {
   ChatEvent,
   ChatHistory,
   ChatHistorySession,
+  CommandReply,
   StatisticsLatestRecords,
   StatisticsOverview,
   StatisticsRecords,
@@ -453,7 +454,8 @@ export async function streamChat(
     await streaming;
   } catch (error) {
     if (needsRecovery && !signal?.aborted) {
-      onEvent({ event: 'command', context: '正在确认上一条请求是否结束，请稍候…' });
+      const reply: CommandReply = { type: 'raw', content: '正在确认上一条请求是否结束，请稍候…' };
+      onEvent({ event: 'command', context: JSON.stringify(reply) });
       // Keep ChatPage's request and loading state until the backend releases its lease.
       await waitForChatIdle(sessionId, signal);
       throw new Error('上一条请求已结束，可以重新发送消息');

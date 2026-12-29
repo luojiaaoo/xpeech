@@ -102,7 +102,8 @@ async def test_context_commands_continue_with_trailing_prompt(
 
     events = [event async for event in agent_loop.run(message)]
 
-    assert events[0] == {"event": "command", "context": command_result}
+    assert events[0]["event"] == "command"
+    assert json.loads(events[0]["context"]) == {"type": "raw", "content": command_result}
     assert {"event": "assistant", "context": "continued result"} in events
     agent_loop.history.delete.assert_awaited_once_with("session-1", "chat-1", channel="test")
     if consolidates_memory:
@@ -126,30 +127,33 @@ async def test_context_commands_continue_with_trailing_prompt(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("manager_status", "manager_result", "expected_text"),
+    ("manager_status", "manager_result", "expected_type", "expected_text"),
     [
         (
             200,
             {"status": "pending", "authorization_url": "https://feishu.cn/device", "user_code": "ABCD"},
+            "markdown",
             "[打开飞书授权页面](https://feishu.cn/device) 请在授权页面输入用户码 ABCD。",
         ),
         (
             200,
             {"status": "pending", "authorization_url": "https://feishu.cn/device?code=ABCD"},
+            "markdown",
             "[打开飞书授权页面](https://feishu.cn/device?code=ABCD)",
         ),
-        (200, {"status": "authorized"}, "已授权全部预设飞书权限。"),
-        (503, {}, "暂时无法发起飞书授权，请稍后重试。"),
+        (200, {"status": "authorized"}, "raw", "已授权全部预设飞书权限。"),
+        (503, {}, "raw", "暂时无法发起飞书授权，请稍后重试。"),
         (
             200,
             {"status": "pending", "authorization_url": "http://feishu.cn/device"},
+            "raw",
             "暂时无法发起飞书授权，请稍后重试。",
         ),
-        (None, {}, "飞书授权服务未配置，请联系管理员。"),
+        (None, {}, "raw", "飞书授权服务未配置，请联系管理员。"),
     ],
 )
-async def test_feishu_auth_uses_standard_assistant_sse(
-    tmp_path, monkeypatch, manager_status, manager_result, expected_text,
+async def test_feishu_auth_returns_command_reply(
+    tmp_path, monkeypatch, manager_status, manager_result, expected_type, expected_text,
 ):
     manager_url = "http://token-manager/v1/authorization/start"
     if manager_status is None:
@@ -185,11 +189,18 @@ async def test_feishu_auth_uses_standard_assistant_sse(
             assert source.response.status_code == 200
             frames = [event async for event in source.aiter_sse()]
 
-    assert [frame.event for frame in frames] == ["message", "message"]
-    assert [frame.json() for frame in frames] == [
-        {"event": "assistant", "context": expected_text},
-        {"event": "assistant_end", "context": ""},
-    ]
+    [frame] = frames
+    assert frame.event == "message"
+    payload = frame.json()
+    assert payload["event"] == "command"
+    assert json.loads(payload["context"]) == {"type": expected_type, "content": expected_text}
+    card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(payload))
+    [element] = card["card"]["body"]["elements"]
+    if expected_type == "markdown":
+        assert element["content"] == f"**[命令]**\n\n{expected_text}"
+    else:
+        assert element["text"]["tag"] == "plain_text"
+        assert element["text"]["content"] == f"[命令]\n\n{expected_text}"
     if manager_status is None:
         manager_post.assert_not_awaited()
     else:
