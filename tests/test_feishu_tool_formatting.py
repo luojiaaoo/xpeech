@@ -1,8 +1,10 @@
 import json
 from html import unescape
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from xpeech.agent.commands.authorization import authorization_link
 from xpeech.subapp.channel.feishu.formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, ensure_markdown
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType
 
@@ -128,19 +130,42 @@ def test_truncation_preserves_literal_ampersands_inside_code_and_complete_entiti
     limit = len("```xml\n<root>&lit") + 1
     assert ensure_markdown(code, limit) == "```xml\n<root>&lit…"
     assert ensure_markdown(code + "<&" * 10, len(code) + 8) == code + "&lt;…"
+    link = "[链接](https://example.test/?a=1&b=2)"
+    assert ensure_markdown(link + " 正文&更多", len(link) + 5) == link + " 正文…"
 
 
 @pytest.mark.parametrize("event_type", [ChatEventType.ERROR, ChatEventType.COMMAND, ChatEventType.TOKEN_USAGE])
 def test_non_streaming_card_escapes_dynamic_markup_and_preserves_markdown(event_type):
     formatter = FeishuEventFormatter()
-    raw = '**标题**\n[链接](https://example.test)\n<rss>甲 &amp; 乙</rss>'
+    link = "[链接](https://example.test/?a=1&b=2)"
+    raw = f'**标题**\n{link}\n<rss>甲 &amp; 乙</rss>'
     context = json.dumps({"总 Token": raw}) if event_type == ChatEventType.TOKEN_USAGE else raw
     event = ChatEvent(event=event_type, context=context)
     message, _ = formatter._format_chat_event(event)
     content = message["card"]["body"]["elements"][0]["content"]
     assert "<" not in content and ">" not in content
     assert unescape(content) == formatter._format_chat_event_content(event)
-    assert "**标题**" in content and "[链接](https://example.test)" in content
+    assert "**标题**" in content and link in content
+
+
+def test_command_card_preserves_oauth_query_parameters():
+    url = (
+        "https://auth.example.test/authorize?response_type=code&client_id=demo"
+        "&redirect_uri=https%3A%2F%2Fapp.example.test%2Fcallback"
+        "&state=sample&resource=https%3A%2F%2Fmcp.example.test%2F%3Fa%3D1%26b%3D2"
+    )
+    link = authorization_link("授权 A & B", {"authorization_url": url})
+    event = ChatEvent(event=ChatEventType.COMMAND, context=f'{link} <at id="all"></at>')
+
+    message, _ = FeishuEventFormatter()._format_chat_event(event)
+
+    [element] = message["card"]["body"]["elements"]
+    heading, _, rest = element["content"].partition("](")
+    target, _, suffix = rest.partition(")")
+    assert heading == "**[命令]** [授权 A &amp; B"
+    assert target == url
+    assert suffix == ' &lt;at id="all"&gt;&lt;/at&gt;'
+    assert parse_qs(urlsplit(target).query)["client_id"] == ["demo"]
 
 
 def test_truncation_limits_are_configured_in_output_event_types(monkeypatch):
