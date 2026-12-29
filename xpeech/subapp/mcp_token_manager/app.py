@@ -19,6 +19,7 @@ from starlette.datastructures import QueryParams
 from ...config.settings import settings
 from ...utils.database import get_database_engine
 from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, VerifyInternalUserToken, verify_token
+from .callback_page import authorization_result_page
 from .dao import Key, TokenStore
 from .manager import AuthorizationAttempt, TokenManager
 from .oauth import OAuthError, Pending
@@ -190,18 +191,7 @@ async def oauth2_callback(request: Request) -> HTMLResponse:
     """浏览器直接回调。通过 state 识别发起人，页面仅显示授权结果。"""
     manager: TokenManager = request.app.state.manager
     success = await _finish_callback(manager, request.query_params)
-    if success:
-        title = "MCP 授权成功"
-        detail = "请返回原对话并重新发送消息。"
-    else:
-        title = "MCP 授权未完成"
-        detail = "请返回原对话，发送 /mcp-auth 重新获取授权链接。"
-    return HTMLResponse(
-        f'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>{title}</title>'
-        f"<h1>{title}</h1><p>{detail}</p></html>",
-        status_code=200 if success else 400,
-        headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'"},
-    )
+    return authorization_result_page(success)
 
 
 def run(host: str = "0.0.0.0", port: int = 7884) -> None:
