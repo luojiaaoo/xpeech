@@ -67,7 +67,11 @@ docker compose up -d --build
 
 启动前请填写 `conf.toml` 中的模型密钥、数据库连接、三组 JWT 密钥和所需的飞书配置，并按需修改 `.env` 中的初始化参数和端口。
 
-Compose 由 Nginx 统一提供 Web、后端 API 和 MCP 回调入口。默认使用 HTTP，在 `.env` 中设置 `PUBLIC_PROTOCOL=https` 并提供证书即可在原端口启用 HTTPS。详见 [HTTP 与 HTTPS](AGENTS.md#http-与-https) 和 [部署文档](AGENTS.md#docker-compose-部署)。
+Compose 由 Nginx 统一提供 Web、后端 API 和 MCP 回调入口。默认使用 HTTP。要在原端口启用 HTTPS，在 `.env` 中设置 `PUBLIC_PROTOCOL=https`，将 PEM 编码的证书链和私钥放入 `data/tls/`。
+
+在 `.env` 中分别填写证书链和私钥的完整文件名，例如 `TLS_CERT_FILE=example.com.crt` 和 `TLS_KEY_FILE=example.com.key`。
+
+详见 [HTTP 与 HTTPS](AGENTS.md#http-与-https) 和 [部署文档](AGENTS.md#docker-compose-部署)。
 
 ## Redis 共享状态
 

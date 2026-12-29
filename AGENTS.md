@@ -428,7 +428,15 @@ docker compose up -d --build --no-deps --force-recreate backend
 | 后端 API | `BACKEND_PORT` | 7878 | `https://api.example.com:7878` |
 | MCP OAuth2 回调 | `MCP_TOKEN_MANAGER_PORT` | 7884 | `https://mcp.example.com:7884/mcp/oauth2/callback` |
 
-HTTPS 模式下，将证书链和私钥分别放在 `data/tls/fullchain.pem` 和 `data/tls/privkey.pem`。Nginx 只读挂载此目录，三个端口共用一张证书，证书须覆盖实际使用的域名或 IP。证书由部署方签发和续期，更新文件后执行 `docker compose exec nginx nginx -s reload`。
+HTTPS 模式下，将 PEM 编码的证书链和私钥放在 `data/tls/`。证书文件先放站点证书，再按顺序附上中间证书。在 `.env` 中分别指定两个文件名，包含扩展名。文件名可用英文字母、数字、点、下划线和连字符。
+
+```dotenv
+PUBLIC_PROTOCOL=https
+TLS_CERT_FILE=example.com.crt
+TLS_KEY_FILE=example.com.key
+```
+
+Nginx 只读挂载此目录，三个端口共用一张证书，证书须覆盖实际使用的域名或 IP。证书由部署方签发和续期，原文件名续期后执行 `docker compose exec nginx nginx -s reload`。修改 `TLS_CERT_FILE` 或 `TLS_KEY_FILE` 后执行 `docker compose up -d --force-recreate nginx`。
 Web 和 API 建议使用不同域名，因为浏览器按主机名共享 Cookie，API 上的网页预览可运行工作区中的 HTML。Web 登录在 HTTPS 下自动设置 `Secure` Cookie。
 
 切换协议时同步更新 `conf.toml` 中的对外地址。以下示例使用表中的域名和默认端口：

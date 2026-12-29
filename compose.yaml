@@ -193,6 +193,8 @@ services:
     environment:
       <<: *common-environment
       PUBLIC_PROTOCOL: ${PUBLIC_PROTOCOL:-http}
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-}
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
       NGINX_ENVSUBST_FILTER: '^XPEECH_'
     volumes:
