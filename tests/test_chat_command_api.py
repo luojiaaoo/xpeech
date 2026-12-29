@@ -72,8 +72,9 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         "hidden": {**server, "filter": 'user_id("bob")'},
         "public": {"transport": "streamable-http", "url": "https://public.example.test"},
     }
+    monkeypatch.setattr(app.state, "token_manager_url", "http://manager:7884", raising=False)
     monkeypatch.setattr(settings, "tool", ToolConfig(
-        mcp={"token_manager_url": "https://tokens.example.org", "token_manager_internal_url": "http://manager:7884/"},
+        mcp={"token_manager_url": "https://tokens.example.org"},
         mcp_servers={} if state == "empty" else servers,
     ))
     monkeypatch.setattr(type(settings.extra_user_info), "resolve_user_organization", AsyncMock(return_value="研发/平台"))

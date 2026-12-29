@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import platform
+import sys
 from urllib.parse import urlsplit
 
 
@@ -13,20 +14,24 @@ def _normalize_http_url(url: str) -> str:
     return normalized
 
 
+def _normalize_token_manager_url(url: str) -> str:
+    from .config.settings import MCPConfig
+
+    return str(MCPConfig(token_manager_url=url).token_manager_url).rstrip("/")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run an Xpeech service.")
-    parser.set_defaults(
-        host="0.0.0.0",
-        port=7878,
-        feishu_url="http://127.0.0.1:8090",
-    )
     subparsers = parser.add_subparsers(dest="service")
 
     api_parser = subparsers.add_parser("api", help="Run the Xpeech API service.")
     api_parser.add_argument("--host", default="0.0.0.0")
     api_parser.add_argument("--port", type=int, default=7878)
     api_parser.add_argument("--feishu-url", type=_normalize_http_url, default="http://127.0.0.1:8090")
-    api_parser.set_defaults(service="api")
+    api_parser.add_argument(
+        "--token_manager_url", type=_normalize_token_manager_url, required=True,
+        help="MCP token manager URL for backend requests.",
+    )
 
     feishu_parser = subparsers.add_parser("feishu", help="Run the Feishu bridge.")
     feishu_parser.add_argument("--chat-url", type=_normalize_http_url, default="http://127.0.0.1:7878")
@@ -51,15 +56,15 @@ def main() -> None:
     mcp_token_parser.add_argument("--host", default="0.0.0.0")
     mcp_token_parser.add_argument("--port", type=int, default=7884)
 
-    args = parser.parse_args()
-    service = args.service or "api"
+    args = parser.parse_args(sys.argv[1:] or ["api"])
+    service = args.service
 
     if service == "api":
         from .agent.server.app import run
 
         if platform.system() != "Linux":
             raise RuntimeError("Xpeech API is only supported on Linux.")
-        run(host=args.host, port=args.port, feishu_url=args.feishu_url)
+        run(host=args.host, port=args.port, feishu_url=args.feishu_url, token_manager_url=args.token_manager_url)
         return
 
     if service == "feishu":

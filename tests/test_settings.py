@@ -17,7 +17,7 @@ from xpeech.config.settings import ToolConfig
     {"mcp": {"token_manager_url": ""}},
     {"mcp": {"token_manager_url": "mcp-token-manager:7884"}},
     {"mcp": {"token_manager_url": "https://manager.example.org/path"}},
-    {"mcp": {"token_manager_url": "https://manager.example.org", "token_manager_internal_url": "http://manager/path"}},
+    {"mcp": {"token_manager_url": "https://manager.example.org", "token_manager_internal_url": "http://manager:7884"}},
 ])
 def test_mcp_token_manager_address_is_required_at_load_time(config):
     with pytest.raises(ValidationError, match="mcp"):
@@ -58,7 +58,6 @@ print(json.dumps({
     "cache_dir": str(settings.path.cache_path),
     "mcp_timeout": settings.tool.mcp_servers["xsct-bench"].tool_timeout,
     "token_manager_url": str(settings.tool.mcp.token_manager_url),
-    "token_manager_internal_url": str(settings.tool.mcp.token_manager_internal_url),
     "tokenizer": settings.llm.tokenizer.model_dump(),
     "dotenv_loaded": "XPEECH_DOTENV_ONLY" in os.environ,
 }))
@@ -71,6 +70,5 @@ print(json.dumps({
         "cache_dir": str(tmp_path / "custom/cache"),
         "mcp_timeout": 120.0,
         "token_manager_url": "https://mcp-token.example.com/",
-        "token_manager_internal_url": "http://mcp-token-manager:7884/",
         "tokenizer": {"api_base": "https://tokenizer.test/render", "model": "Qwen/Qwen3.8-27B", "timeout": 120.0},
     }

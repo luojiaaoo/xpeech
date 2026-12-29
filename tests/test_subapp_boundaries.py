@@ -37,11 +37,26 @@ def test_core_does_not_import_subapps():
     assert not violations, f"Core imports supporting applications: {violations}"
 
 
+@pytest.mark.parametrize("arguments", [[], ["api"]])
+def test_api_requires_token_manager_url(monkeypatch, capsys, arguments):
+    monkeypatch.setattr("sys.argv", ["xpeech", *arguments])
+    with pytest.raises(SystemExit) as error:
+        import_module("xpeech.__main__").main()
+    assert error.value.code == 2
+    assert "--token_manager_url" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "entrypoint, arguments, target, expected",
     [
-        ("xpeech.__main__", [], "xpeech.agent.server.app", {"host": "0.0.0.0", "port": 7878, "feishu_url": "http://127.0.0.1:8090"}),
-        ("xpeech.__main__", ["api", "--port", "8080", "--feishu-url", "http://feishu:8090"], "xpeech.agent.server.app", {"host": "0.0.0.0", "port": 8080, "feishu_url": "http://feishu:8090"}),
+        (
+            "xpeech.__main__",
+            ["api", "--port", "8080", "--feishu-url", "http://feishu:8090",
+             "--token_manager_url", "http://mcp-token-manager:7884/"],
+            "xpeech.agent.server.app",
+            {"host": "0.0.0.0", "port": 8080, "feishu_url": "http://feishu:8090",
+             "token_manager_url": "http://mcp-token-manager:7884"},
+        ),
         ("xpeech.__main__", ["token_manager"], "xpeech.subapp.lark_token_manager.app", {"host": "0.0.0.0", "port": 7883}),
         ("xpeech.__main__", ["mcp_token_manager"], "xpeech.subapp.mcp_token_manager.app", {"host": "0.0.0.0", "port": 7884}),
         ("xpeech.__main__", ["feishu"], "xpeech.subapp.channel.feishu.app", {"chat_url": "http://127.0.0.1:7878", "host": "0.0.0.0", "port": 8090}),

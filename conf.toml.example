@@ -165,8 +165,6 @@ browser_preview_path = "data/browser_preview"
 [tool.mcp]
 # 替换为用户浏览器可访问的对外地址，OAuth2 授权码回调使用此地址。
 token_manager_url = "https://mcp-token.example.com"
-# Compose 内网地址。省略时 backend 使用上面的对外地址。
-token_manager_internal_url = "http://mcp-token-manager:7884"
 
 # [tool.mcp_servers.filesystem]
 # transport = "stdio"

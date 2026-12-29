@@ -46,7 +46,7 @@ cp conf.toml.example conf.toml
 启动 API 服务：
 
 ```bash
-uv run -m xpeech
+uv run -m xpeech api --token_manager_url http://127.0.0.1:7884
 ```
 
 默认地址：

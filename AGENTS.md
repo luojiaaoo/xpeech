@@ -225,10 +225,7 @@ backend 等待其健康检查通过后启动。
 
 ```bash
 # API 服务
-uv run -m xpeech api
-
-# API 服务（省略服务名时的等价写法）
-uv run -m xpeech
+uv run -m xpeech api --token_manager_url http://127.0.0.1:7884
 
 # Web 客户端（依赖 API 服务）
 uv run -m xpeech web_client
@@ -345,7 +342,7 @@ xpeech/
 依赖方向为 `subapp → 核心`；`agent`、`config`、`provider`、`utils` 等核心代码不导入
 `subapp`。调度工具、共享协议和 HTTP 客户端统一位于 `agent/tools/schedule/`，
 飞书任务管理、调度与结果投递位于 `subapp/channel/feishu/`，执行复用 `/chat_sync`。
-所有服务统一使用 `uv run -m xpeech <服务名>` 启动；不指定服务名时默认启动 API。
+所有服务统一使用 `uv run -m xpeech <服务名>` 启动。API 服务必须传入 `--token_manager_url`。
 Compose 已配置相同入口。
 
 ## Docker Compose 部署
@@ -354,7 +351,7 @@ Compose 会启动以下容器：
 
 - `vllm-tokenizer`：独立 CPU vLLM render 服务，负责全部上下文 token 计数
 - `lark-token-manager`：飞书用户令牌管理服务
-- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 授权与令牌，`MCP_TOKEN_MANAGER_PORT` 设置宿主机端口（默认 `7884`），backend 通过 `tool.mcp.token_manager_internal_url` 访问容器内的 `7884` 端口
+- `mcp-token-manager`：按用户和 MCP 服务管理 OAuth2 授权与令牌，`MCP_TOKEN_MANAGER_PORT` 设置宿主机端口（默认 `7884`），Compose 通过 backend 启动参数 `--token_manager_url http://mcp-token-manager:7884` 指定内网地址
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
 - `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
@@ -679,7 +676,7 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
   飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
   后端按当前用户、通道和组织应用 MCP 的 `filter`。令牌服务按 MCP 服务名和用户 ID 在内存中保存待确认链接。
   再次发送命令时，剩余有效期超过 60 秒的链接会复用，剩余 60 秒或更少时重新申请。授权完成后再次发送命令即可查看剩余待授权项。
-  在 `conf.toml` 的 `[tool.mcp]` 下填写用户浏览器可访问的 `token_manager_url`。Compose 中将 `token_manager_internal_url` 设为 `http://mcp-token-manager:7884`。省略内部地址时，backend 使用 `token_manager_url`。两个地址均使用 HTTP(S) 源地址，包含协议、主机和可选端口。
+  在 `conf.toml` 的 `[tool.mcp]` 下填写用户浏览器可访问的 `token_manager_url`，用于 OAuth2 回调。启动 API 时必须通过 `--token_manager_url` 指定 backend 访问令牌服务的内网地址，省略时启动报错。两个地址均使用 HTTP(S) 源地址，包含协议、主机和可选端口。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
 帮助、状态提示和排队回执使用 `{"type":"raw","content":"原文"}`，授权链接使用 `{"type":"markdown","content":"Markdown 正文"}`。
@@ -890,7 +887,7 @@ url = "https://mcp.example.com/mcp"
 
 授权码流程使用 `[tool.mcp]` 中的 `token_manager_url` 生成回调地址。例如，配置 `https://tokens.example.org` 后，服务 `auto_crm` 的回调地址为 `https://tokens.example.org/mcp/oauth2/callback/auto-crm`。预注册客户端需在服务商处登记完整回调地址。直接使用宿主机端口时，对外地址中的端口应与 `.env` 的 `MCP_TOKEN_MANAGER_PORT` 一致。通过反向代理访问时，填写代理的对外地址。令牌接口仍使用内部 JWT 鉴权。
 
-升级 Compose 部署时，删除 `[tool]` 下的旧字段 `mcp_token_manager_url`。在 `[tool.mcp]` 中将原来的 Docker 内网地址填入 `token_manager_internal_url`，并在 `token_manager_url` 中填写浏览器可访问的地址。
+升级 Compose 部署时，删除 `[tool]` 下的旧字段 `mcp_token_manager_url` 和 `[tool.mcp]` 下的旧字段 `token_manager_internal_url`，在 `[tool.mcp]` 中填写浏览器可访问的 `token_manager_url`。使用自定义内网地址时，修改 `compose.yaml` 中 backend 的 `--token_manager_url` 参数。
 
 内网和公网 HTTPS MCP 均可显式启用 OAuth2 自动发现。MCP 域名的所有解析地址均为内网地址时，允许使用独立的内网授权服务。公网 MCP 的元数据、授权端点和重定向必须指向公网。
 

@@ -41,10 +41,7 @@ async def service(monkeypatch, public_url, crm_transport):
         "transport": "streamable-http", "url": "https://mcp.example.org/device",
         "oauth2": {"client_id": "client", "scopes": ["read"]},
     }
-    tool = ToolConfig(mcp={
-        "token_manager_url": public_url,
-        "token_manager_internal_url": "http://manager:7884",
-    }, mcp_servers={
+    tool = ToolConfig(mcp={"token_manager_url": public_url}, mcp_servers={
         "crm": config, "orders": config,
         "auto_crm": {
             "transport": crm_transport, "url": "https://mcp.example.org/protected",
