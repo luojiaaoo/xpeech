@@ -12,7 +12,7 @@
   "dependencies": {
     "@ant-design/icons": "^6.3.2",
     "@ant-design/x": "^2.9.0",
-    "@ant-design/x-markdown": "^2.9.0",
+    "@ant-design/x-markdown": "^2.10.0",
     "@ant-design/plots": "^2.6.8",
     "antd": "^6.6.1",
     "dayjs": "^1.11.19",
