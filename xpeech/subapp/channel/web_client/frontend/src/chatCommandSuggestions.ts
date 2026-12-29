@@ -1,24 +1,29 @@
-import type { ChatCommandCatalog, WorkspaceEntry } from './types';
+import type { ChatCommandCatalog, WorkspaceEntries, WorkspaceEntry } from './types';
 
 export type ChatCommandTrigger = {
-  start: number; end: number; query: string; commands: boolean;
+  kind: 'slash' | 'file'; start: number; end: number; query: string; commands: boolean;
 };
 export type ChatCommandSuggestion = {
-  key: string; kind: 'command' | 'skill';
+  key: string; kind: 'command' | 'skill' | 'file' | 'directory';
   name: string; description: string; value: string;
+  modifiedAt?: string; fileSize?: string;
 };
 
 export function chatCommandTrigger(text: string, caret: number): ChatCommandTrigger | null {
   const before = text.slice(0, caret);
-  const match = /(^|[\s（(])(\/[^\s/]*)$/.exec(before);
+  const match = /(^|[^a-zA-Z0-9_.+@-])(@(?:"(?:\\.|[^"\\\n])*|[^\s@"\n]*))$/.exec(before)
+    ?? /(^|[\s（(])(\/[^\s/]*)$/.exec(before);
   if (!match) return null;
   const token = match[2];
   const start = before.length - token.length;
+  const kind = token[0] === '@' ? 'file' : 'slash';
+  const quoted = token.startsWith('@"');
   const tail = text.slice(caret);
-  const rest = /^[^\s@"/]*/.exec(tail)?.[0];
+  const rest = quoted ? /^(?:\\.|[^"\\\n])*(?:")?/.exec(tail)?.[0]
+    : (kind === 'file' ? /^[^\s@"]*/ : /^[^\s@"/]*/).exec(tail)?.[0];
   return {
-    start, end: caret + (rest?.length ?? 0),
-    query: token.slice(1), commands: start === 0,
+    kind, start, end: caret + (rest?.length ?? 0),
+    query: token.slice(quoted ? 2 : 1).replace(/\\(["\\])/g, '$1'), commands: kind === 'slash' && start === 0,
   };
 }
 
@@ -56,6 +61,20 @@ export function fileEntryDetails(item: WorkspaceEntry): { modifiedAt: string; fi
     modifiedAt: item.modified_at ? formatModifiedAt(item.modified_at) : '',
     fileSize: !item.is_directory && typeof item.size === 'number' ? formatFileSize(item.size) : '',
   };
+}
+
+export function fileSuggestions(result: WorkspaceEntries): ChatCommandSuggestion[] {
+  return result.entries.map(item => ({
+    key: item.path, kind: item.is_directory ? 'directory' as const : 'file' as const,
+    name: item.name, description: item.path,
+    ...fileEntryDetails(item),
+    value: `@${JSON.stringify(item.is_directory ? `${item.path}/` : item.path)} `,
+  }));
+}
+
+export function fileSearchPattern(query: string): string {
+  if (!query.trim() || ['*', '?', '[', '/'].some(character => query.includes(character))) return query;
+  return `*${query}*`;
 }
 
 export function applySuggestion(text: string, trigger: ChatCommandTrigger, item: ChatCommandSuggestion) {

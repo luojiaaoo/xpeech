@@ -514,6 +514,7 @@ def create_proxy_router(
 
     @router.get("/chat_command")
     @router.get("/files/list")
+    @router.get("/files/search")
     async def proxy_chat_command_choices(request: Request, backend_auth: RequestBackendAuth):
         endpoint = request.url.path.removeprefix("/api/")
         upstream = await proxy_get(

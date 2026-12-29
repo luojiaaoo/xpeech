@@ -1,6 +1,7 @@
-from datetime import UTC, datetime
 import os
+from datetime import UTC, datetime
 
+import anyio
 import httpx
 import pytest
 from fastapi import FastAPI
@@ -69,15 +70,20 @@ def test_file_choices_use_name_prefixes_and_stay_in_the_users_workspace(chat_com
     assert client.get("/files/list").status_code == 401
 
 
-def test_file_candidates_include_modification_dates_and_file_sizes(chat_command_client):
+@pytest.mark.parametrize(("endpoint", "params"), [
+    ("/files/search", {"query": "*"}),
+    ("/files/list", {}),
+    ("/files/list", {"initial_load": True}),
+])
+def test_file_candidates_include_modification_dates_and_file_sizes(chat_command_client, endpoint, params):
     client, workspace, headers = chat_command_client
     (workspace / "docs").mkdir()
-    (workspace / "report.txt").write_bytes("内容".encode("utf-8"))
+    (workspace / "report.txt").write_bytes("内容".encode())
     (workspace / "empty.txt").touch()
     modified_at = datetime(2026, 11, 17, 6, 5, tzinfo=UTC)
     for name in ("docs", "report.txt", "empty.txt"):
         os.utime(workspace / name, (modified_at.timestamp(), modified_at.timestamp()))
-    response = client.get("/files/list", headers=headers)
+    response = client.get(endpoint, headers=headers, params=params)
     assert response.status_code == 200
     entries = {item["name"]: item for item in response.json()["entries"]}
     assert {name: item["modified_at"] for name, item in entries.items()} == {
@@ -95,6 +101,9 @@ def test_file_choices_limit_results_and_handle_new_workspaces(chat_command_clien
     result = client.get("/files/list", headers=headers).json()
     assert len(result["entries"]) == 100
     assert result["truncated"] is True
+    matches = client.get("/files/search", headers=headers, params={"query": "file-*"}).json()
+    assert len(matches["entries"]) == 100
+    assert matches["truncated"] is True
     second_page = client.get("/files/list", headers=headers, params={"offset": 100}).json()
     assert len(second_page["entries"]) == 5
     assert second_page["truncated"] is False
@@ -112,11 +121,193 @@ def test_workspace_root_cannot_redirect_to_another_user(chat_command_client, tmp
     (tmp_path / "alias").symlink_to(workspace, target_is_directory=True)
     token = create_token(ChannelToken("web_client", user_id="alias"))
     headers = {"Authorization": f"Bearer {token}"}
-    assert client.get("/files/list", headers=headers).status_code == 403
+    for endpoint, params in (("/files/list", {}), ("/files/search", {"query": "*"}), ("/chat_command", {})):
+        assert client.get(endpoint, headers=headers, params=params).status_code == 403
+
+
+def test_file_search_matches_names_recursively_and_stays_in_user_workspace(chat_command_client, tmp_path):
+    client, workspace, headers = chat_command_client
+    (workspace / "docs" / "nested").mkdir(parents=True)
+    (workspace / "Report.txt").touch()
+    (workspace / "docs" / "nested" / "report-final.txt").touch()
+    (workspace / "docs" / "old-report.txt").touch()
+    outside = tmp_path / "bob"
+    outside.mkdir()
+    (outside / "report-secret.txt").touch()
+    (workspace / "report-escape").symlink_to(outside, target_is_directory=True)
+    (workspace / "report-secret.txt").symlink_to(outside / "report-secret.txt")
+    (workspace / "report-loop").symlink_to(workspace / "report-loop")
+    response = client.get("/files/search", headers=headers, params={"query": "rep*", "user_id": "bob"})
+    assert response.status_code == 200
+    assert {item["path"] for item in response.json()["entries"]} == {"Report.txt", "docs/nested/report-final.txt"}
+    folders = client.get("/files/search", headers=headers, params={"query": "docs"}).json()["entries"]
+    assert [(item["path"], item["is_directory"]) for item in folders] == [("docs", True)]
+    assert client.get("/files/search", headers=headers, params={"query": "../bob/rep"}).status_code == 403
+    assert client.get("/files/search", headers=headers, params={"query": ""}).status_code == 422
+    assert client.get("/files/search", headers=headers).status_code == 422
+    assert client.get("/files/search", params={"query": "rep"}).status_code == 401
+
+
+@pytest.mark.parametrize(("query", "expected"), [
+    ("*.PY", {"main.py", "src/a.py", "src/nested/b.py", "docs/aabbcc.py"}),
+    ("src/*.py", set()),
+    ("**/*.py", set()),
+    ("[ab].py", {"src/a.py", "src/nested/b.py"}),
+    ("report?.txt", {"report1.txt"}),
+    ("main.py", {"main.py"}),
+    ("main", set()),
+    ("*bb*", {"docs/aabbcc.py"}),
+    ("src", {"src"}),
+    ("*src*", {"src"}),
+    ("a**.py", {"src/a.py", "docs/aabbcc.py"}),
+    ("[", set()),
+])
+def test_file_search_fnmatch_patterns_match_only_names(chat_command_client, query, expected):
+    client, workspace, headers = chat_command_client
+    for name in ("main.py", "main.py.bak", "src/a.py", "src/nested/b.py", "report1.txt", "report12.txt", "docs/aabbcc.py"):
+        path = workspace / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    response = client.get("/files/search", headers=headers, params={"query": query})
+    assert response.status_code == 200
+    assert {item["path"] for item in response.json()["entries"]} == expected
+
+
+def test_search_prunes_internal_directories_but_tree_can_browse_them(chat_command_client, monkeypatch):
+    client, workspace, headers = chat_command_client
+    excluded = {
+        ".git", ".idea", ".vscode", ".venv", ".local_lib", "node_modules", "__pycache__", ".cache",
+        "site-packages", "dist-packages",
+    }
+    for directory in sorted(excluded):
+        path = workspace / directory / "internal.txt"
+        path.parent.mkdir(parents=True)
+        path.touch()
+    for name in (
+        "docs/report.md", "docs/node_modules/internal.txt", ".notes/readme.md", "build/result.pdf", "dist/report.html",
+        "home/.local/lib/python3.12/site-packages/internal.py", "usr/lib/python3/dist-packages/internal.py", "src/main.py",
+    ):
+        path = workspace / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (workspace / "git-alias").symlink_to(workspace / ".git", target_is_directory=True)
+    (workspace / "internal-link.txt").symlink_to(workspace / ".git" / "internal.txt")
+    (workspace / ".DS_Store").touch()
+    walk = anyio.Path.walk
+    visited = []
+
+    async def track_walk(path, **kwargs):
+        async for directory, dirs, files in walk(path, **kwargs):
+            visited.append(directory.relative_to(workspace).parts)
+            yield directory, dirs, files
+
+    monkeypatch.setattr(anyio.Path, "walk", track_walk)
+    response = client.get("/files/search", headers=headers, params={"query": "*"})
+    assert response.status_code == 200
+    paths = {item["path"] for item in response.json()["entries"]}
+    assert {"docs/report.md", ".notes/readme.md", "build/result.pdf", "dist/report.html", "src/main.py"} <= paths
+    assert all(not excluded.intersection(path.split("/")) for path in paths)
+    assert "git-alias" not in paths
+    assert "internal-link.txt" not in paths
+    assert ("docs",) in visited
+    assert all(not excluded.intersection(parts) for parts in visited)
+    assert ("git-alias",) not in visited
+    for query in (".git", "node_modules", "site-packages", "dist-packages", "internal.py", "git-alias", "internal-link.txt"):
+        assert client.get("/files/search", headers=headers, params={"query": query}).json() == {
+            "entries": [], "truncated": False,
+        }
+    listed = client.get("/files/list", headers=headers).json()["entries"]
+    assert excluded <= {item["name"] for item in listed}
+    suggestions = client.get("/files/list", headers=headers, params={"initial_load": True}).json()
+    assert suggestions["truncated"] is False
+    assert {item["path"] for item in suggestions["entries"]} == {"docs", ".notes", "build", "dist", "home", "usr", "src"}
+    for directory in sorted(excluded):
+        entries = client.get("/files/list", headers=headers, params={"path": directory}).json()["entries"]
+        assert [item["name"] for item in entries] == ["internal.txt"]
+        assert client.get("/files/list", headers=headers, params={
+            "path": directory, "initial_load": True,
+        }).json() == {"entries": [], "truncated": False}
+
+
+@pytest.mark.parametrize("gopath", ["home/go", "custom-gopath"])
+def test_go_package_caches_are_pruned_from_search_and_initial_load(chat_command_client, monkeypatch, gopath):
+    client, workspace, headers = chat_command_client
+    caches = {f"{gopath}/pkg/mod", f"{gopath}/pkg/sum"}
+    for directory in caches:
+        path = workspace / directory / "cache/download/memory.go"
+        path.parent.mkdir(parents=True)
+        path.touch()
+    sources = {f"{gopath}/src/memory.go", "docs/mod/memory.go", "docs/pkg/memory.go", "docs/go/memory.go"}
+    for name in sources:
+        path = workspace / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    (workspace / "cache-alias").symlink_to(workspace / gopath / "pkg/mod", target_is_directory=True)
+    (workspace / "memory-link.go").symlink_to(workspace / gopath / "pkg/mod/cache/download/memory.go")
+    walk = anyio.Path.walk
+    visited = []
+
+    async def track_walk(path, **kwargs):
+        async for directory, dirs, files in walk(path, **kwargs):
+            visited.append(directory.relative_to(workspace).as_posix())
+            yield directory, dirs, files
+
+    monkeypatch.setattr(anyio.Path, "walk", track_walk)
+    response = client.get("/files/search", headers=headers, params={"query": "*"})
+    assert response.status_code == 200
+    paths = {item["path"] for item in response.json()["entries"]}
+    assert sources <= paths
+    assert not {"cache-alias", "memory-link.go"} & paths
+    assert all(not any(path == cache or path.startswith(f"{cache}/") for cache in caches) for path in paths | set(visited))
+    assert f"{gopath}/pkg" in visited
+    assert client.get("/files/list", headers=headers, params={
+        "path": f"{gopath}/pkg", "initial_load": True,
+    }).json() == {"entries": [], "truncated": False}
+    initial = client.get("/files/list", headers=headers, params={"initial_load": True}).json()["entries"]
+    assert not {"cache-alias", "memory-link.go"} & {item["path"] for item in initial}
+    for directory in caches:
+        assert client.get("/files/list", headers=headers, params={
+            "path": directory, "initial_load": True,
+        }).json() == {"entries": [], "truncated": False}
+        entries = client.get("/files/list", headers=headers, params={"path": directory}).json()["entries"]
+        assert [item["name"] for item in entries] == ["cache"]
+
+
+def test_initial_load_filters_entries_before_pagination(chat_command_client):
+    client, workspace, headers = chat_command_client
+    for name in (".git", ".venv", ".idea", ".vscode", "node_modules"):
+        (workspace / name).mkdir()
+    for index in range(105):
+        (workspace / f"file-{index:03}.txt").touch()
+    first = client.get("/files/list", headers=headers, params={"initial_load": True}).json()
+    second = client.get("/files/list", headers=headers, params={
+        "initial_load": True, "offset": 100,
+    }).json()
+    assert len(first["entries"]) == 100 and first["truncated"] is True
+    assert len(second["entries"]) == 5 and second["truncated"] is False
+    assert {item["name"] for item in first["entries"] + second["entries"]} == {
+        f"file-{index:03}.txt" for index in range(105)
+    }
+
+
+def test_search_stops_walking_after_enough_matches(chat_command_client, monkeypatch):
+    client, workspace, headers = chat_command_client
+    names = [f"file-{index}.txt" for index in range(120)]
+    for name in names:
+        (workspace / name).touch()
+
+    async def bounded_walk(path, **kwargs):
+        yield path, [], names
+        raise AssertionError("Search must stop walking after finding 101 matches")
+
+    monkeypatch.setattr(anyio.Path, "walk", bounded_walk)
+    result = client.get("/files/search", headers=headers, params={"query": "*.txt"}).json()
+    assert len(result["entries"]) == 100
+    assert result["truncated"] is True
 
 
 @pytest.mark.parametrize("identity", ["jwt", "cookie"])
-@pytest.mark.parametrize("endpoint", ["chat_command", "files/list"])
+@pytest.mark.parametrize("endpoint", ["chat_command", "files/list", "files/search"])
 @pytest.mark.parametrize("status_code", [200, 403])
 def test_chat_command_proxy_preserves_auth_query_and_errors(tmp_path, monkeypatch, identity, endpoint, status_code):
     token = create_token(ChannelToken("web_client", user_id="alice"))

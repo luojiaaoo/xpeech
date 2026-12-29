@@ -146,6 +146,50 @@ async function inputHarness(manualTimers = false) {
 
 const catalog = { commands: [{ name: 'help', description: '帮助' }], skills: [{ name: 'demo', description: '示例' }] };
 
+test('typing @ immediately lists first-level entries and allows selecting a folder', async () => {
+  const input = await inputHarness(true);
+  await input.type('@');
+  assert.equal(input.requests.length, 1);
+  assert.equal(input.requests[0].path, '');
+  assert.equal(input.requests[0].query, '');
+  assert.equal(input.requests[0].initialLoad, true);
+  const modified_at = new Date(2026, 10, 17, 14, 5).toISOString();
+  input.requests[0].resolve({ entries: [
+    { name: 'docs', path: 'docs', is_directory: true, modified_at, size: null },
+    { name: 'README.md', path: 'README.md', is_directory: false, modified_at, size: 1536 },
+  ], truncated: false });
+  await tick();
+  assert.equal(input.popup()['aria-busy'], false);
+  const text = renderedText(input.popup().children);
+  assert.ok(text.includes('2026/11/17 14:05'));
+  assert.ok(!text.includes('修改于'));
+  assert.ok(text.includes('1.5 KB'));
+  input.sender().onKeyDown({ key: 'Enter', nativeEvent: {}, preventDefault() {} });
+  assert.equal(input.sender().value, '@"docs/" ');
+  input.dispose();
+});
+
+test('file lookup waits 500ms after the final keystroke', async () => {
+  const input = await inputHarness(true);
+  await input.type('@a');
+  input.advance(300);
+  await input.type('@ab');
+  input.advance(300);
+  await input.type('@abc');
+  input.advance(499);
+  assert.equal(input.requests.length, 0);
+  input.advance(1);
+  assert.equal(input.requests.length, 1);
+  assert.equal(input.requests[0].query, '*abc*');
+  input.requests[0].resolve({ entries: [{
+    name: 'abc.txt', path: 'docs/nested/abc.txt', is_directory: false,
+    modified_at: '2026-11-17T06:05:00Z', size: 6,
+  }], truncated: false });
+  await tick();
+  assert.ok(renderedText(input.popup().children).includes('abc.txt docs/nested/abc.txt'));
+  input.dispose();
+});
+
 test('slash loads the full catalog immediately and filters locally while typing', async () => {
   const input = await inputHarness(true);
   await input.type('/');
@@ -188,6 +232,15 @@ test('Chinese composition keeps the slash catalog request alive and reuses its r
   input.dispose();
 });
 
+test('unmounting during the debounce period prevents the request', async () => {
+  const input = await inputHarness(true);
+  await input.type('@*.py');
+  input.advance(499);
+  input.dispose();
+  input.advance(1);
+  assert.equal(input.requests.length, 0);
+});
+
 test('blur hides skill suggestions without aborting the request or refetching on focus', async () => {
   const input = await inputHarness();
   await input.type('/');
@@ -203,6 +256,24 @@ test('blur hides skill suggestions without aborting the request or refetching on
   input.dispose();
 });
 
+test('file search finishes after blur and does not reopen until the user types', async () => {
+  const input = await inputHarness();
+  await input.type('@*.py');
+  assert.equal(input.requests[0].query, '*.py');
+  input.sender().onBlur({});
+  input.sender();
+  assert.equal(input.requests[0].signal.aborted, false);
+  input.requests[0].resolve({ entries: [{ name: 'a.py', path: 'a.py', is_directory: false }], truncated: false });
+  await tick();
+  input.sender().onFocus({});
+  assert.equal(input.popup(), undefined);
+  assert.equal(input.requests.length, 1);
+  await input.type('@*.md');
+  assert.ok(input.popup());
+  assert.equal(input.requests.length, 2);
+  input.dispose();
+});
+
 test('closing slash suggestions cancels their request and reopening fetches a fresh catalog', async () => {
   const input = await inputHarness();
   await input.type('/');
@@ -210,6 +281,16 @@ test('closing slash suggestions cancels their request and reopening fetches a fr
   assert.equal(input.requests[0].signal.aborted, true);
   await input.type('/demo');
   assert.equal(input.requests.length, 2);
+  assert.equal(input.requests[1].signal.aborted, false);
+  input.dispose();
+  assert.equal(input.requests[1].signal.aborted, true);
+});
+
+test('changing the file query and unmounting still cancel pending requests', async () => {
+  const input = await inputHarness();
+  await input.type('@a');
+  await input.type('@ab');
+  assert.equal(input.requests[0].signal.aborted, true);
   assert.equal(input.requests[1].signal.aborted, false);
   input.dispose();
   assert.equal(input.requests[1].signal.aborted, true);

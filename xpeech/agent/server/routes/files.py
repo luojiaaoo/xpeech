@@ -1,4 +1,6 @@
 from datetime import UTC, datetime
+from fnmatch import fnmatchcase
+from itertools import pairwise
 from pathlib import Path
 from stat import S_ISDIR, S_ISREG
 from typing import Annotated
@@ -12,6 +14,32 @@ from ...tools.helper import safe_resolve_workspace_path
 from ..dependencies import authenticated_user_id, user_workspace
 
 router = APIRouter()
+
+
+SEARCH_EXCLUDED_NAMES = frozenset({
+    ".git", ".hg", ".svn", ".idea", ".vscode", ".venv", "venv", ".local_lib", "node_modules", "__pycache__",
+    ".cache", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".npm", ".yarn",
+    ".pnpm-store", ".ds_store", "thumbs.db", "site-packages", "dist-packages",
+})
+SEARCH_EXCLUDED_PATHS = frozenset({("pkg", "mod"), ("pkg", "sum")})
+
+
+def _excluded_from_search(path: anyio.Path, workspace: anyio.Path) -> bool:
+    parts = tuple(part.casefold() for part in path.relative_to(workspace).parts)
+    return (
+        any(part in SEARCH_EXCLUDED_NAMES for part in parts)
+        or any(pair in SEARCH_EXCLUDED_PATHS for pair in pairwise(parts))
+    )
+
+
+async def _search_path_allowed(path: anyio.Path, workspace: anyio.Path) -> bool:
+    if _excluded_from_search(path, workspace):
+        return False
+    try:
+        resolved = await path.resolve()
+        return resolved.is_relative_to(workspace) and not _excluded_from_search(resolved, workspace)
+    except (OSError, RuntimeError):
+        return False
 
 
 async def authenticated_workspace(user_id: str) -> anyio.Path:
@@ -37,12 +65,45 @@ async def _workspace_entry(path: anyio.Path, workspace: anyio.Path) -> dict | No
     }
 
 
+@router.get("/files/search")
+async def search_workspace_files(
+    user_id: Annotated[str, Depends(authenticated_user_id)],
+    query: Annotated[str, Query(min_length=1, max_length=512)],
+):
+    """Match entry names in the user's workspace, pruning internal directories before descent."""
+    workspace = await authenticated_workspace(user_id)
+    if not query.strip():
+        return {"entries": [], "truncated": False}
+    relative = Path(query)
+    if relative.is_absolute() or ".." in relative.parts:
+        raise HTTPException(403, "Search path is outside the workspace")
+    pattern = query.casefold()
+    entries = []
+    async for directory, dirs, files in workspace.walk(top_down=True, follow_symlinks=False):
+        # 原地修改 dirs，让 walk 跳过这些目录及其全部子项。
+        dirs[:] = [name for name in dirs if not _excluded_from_search(directory / name, workspace)]
+        for name in dirs + files:
+            if name.casefold() in SEARCH_EXCLUDED_NAMES or not fnmatchcase(name.casefold(), pattern):
+                continue
+            path = directory / name
+            if not await _search_path_allowed(path, workspace):
+                continue
+            entry = await _workspace_entry(path, workspace)
+            if entry is None:
+                continue
+            entries.append(entry)
+            if len(entries) > 100:
+                return {"entries": entries[:100], "truncated": True}
+    return {"entries": entries, "truncated": False}
+
+
 @router.get("/files/list")
 async def list_workspace_files(
     user_id: Annotated[str, Depends(authenticated_user_id)],
     path: str = "",
     query: Annotated[str, Query(max_length=255)] = "",
     offset: Annotated[int, Query(ge=0)] = 0,
+    initial_load: bool = False,
 ):
     """Browse only the authenticated user's workspace; never follow escaping links."""
     workspace = await authenticated_workspace(user_id)
@@ -55,9 +116,13 @@ async def list_workspace_files(
 
     if not await directory.is_dir():
         raise HTTPException(404, "Directory not found")
+    if initial_load and _excluded_from_search(directory, workspace):
+        return {"entries": [], "truncated": False}
     entries = []
     try:
         async for child in directory.iterdir():
+            if initial_load and _excluded_from_search(child, workspace):
+                continue
             if not child.name.casefold().startswith(query.casefold()):
                 continue
             try:
@@ -65,6 +130,8 @@ async def list_workspace_files(
             except (OSError, RuntimeError):
                 continue
             if not resolved.is_relative_to(workspace):
+                continue
+            if initial_load and _excluded_from_search(resolved, workspace):
                 continue
             entry = await _workspace_entry(child, workspace)
             if entry is None:

@@ -333,6 +333,10 @@ body { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; color: 
 .chat-command-suggestion-description { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #8a8f9b; }
 .chat-command-suggestions-status { padding: 14px 8px; color: #8a8f9b; font-size: 12px; overflow-wrap: anywhere; }
 .chat-command-suggestions-hint { padding: 7px 12px; border-top: 1px solid #f0f0f0; color: #8a8f9b; font-size: 11px; }
+@media (max-width: 520px) {
+  .chat-command-suggestion .workspace-file-row { grid-template-columns: minmax(0, 1fr); }
+  .chat-command-suggestion .workspace-file-date, .chat-command-suggestion .workspace-file-size { display: none; }
+}
 .sender-footer { display: flex; min-height: 24px; margin-top: 4px; align-items: center; justify-content: center; gap: 8px; }
 .sender-footer .sender-tip { min-width: 0; font-size: 11px; text-align: left; }
 .question-form { width: 500px; max-width: 100%; padding: 16px; background: #f7f9fc; border-radius: 12px; }
