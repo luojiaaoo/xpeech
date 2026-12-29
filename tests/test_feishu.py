@@ -1650,7 +1650,7 @@ async def test_stop_is_a_direct_channel_api_call_without_parsing_an_agent_messag
     bridge.inbound.parse_message.assert_not_awaited()
     bridge.consume.assert_not_awaited()
     command_message, _ = bridge.formatter._format_chat_event(
-        ChatEvent(event=ChatEventType.COMMAND, context=expected),
+        ChatEvent(event=ChatEventType.COMMAND, context=json.dumps({"type": "raw", "content": expected})),
     )
     channel.send.assert_awaited_once_with(
         to="oc_chat", message=command_message, opts={"reply_to": "om_message"},

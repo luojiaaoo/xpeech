@@ -532,7 +532,7 @@ test('keeps a new turn separate while the prior turn still has open sockets', as
 
   // The previous turn's delayed frames must not close or update the new one.
   inserted.receive({ event: 'user', context: 'inserted' });
-  inserted.receive({ event: 'command', context: 'queued' });
+  inserted.receive({ event: 'command', context: JSON.stringify({ type: 'raw', content: 'queued' }) });
   first.receive({ event: 'token_usage', context: '{"总 Token":10}' });
   first.finish();
   inserted.finish();

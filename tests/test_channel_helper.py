@@ -180,8 +180,8 @@ async def test_iter_chat_events_groups_text_chunks_until_end_event(monkeypatch: 
         {"event": "thinking_end", "context": ""},
         {"event": "assistant", "context": "answer"},
         {"event": "assistant_end", "context": ""},
-        {"event": "command", "context": "/new"},
-        {"event": "command", "context": "这条消息将用于引导后续回复"},
+        {"event": "command", "context": json.dumps({"type": "raw", "content": "/new"})},
+        {"event": "command", "context": json.dumps({"type": "raw", "content": "这条消息将用于引导后续回复"})},
     ]
     requests = []
 
@@ -226,10 +226,10 @@ async def test_iter_chat_events_groups_text_chunks_until_end_event(monkeypatch: 
 
     command = await anext(events)
     assert command.event == ChatEventType.COMMAND
-    assert command.context == "/new"
+    assert json.loads(command.context) == {"type": "raw", "content": "/new"}
     queued = await anext(events)
     assert queued.event == ChatEventType.COMMAND
-    assert queued.context == "这条消息将用于引导后续回复"
+    assert json.loads(queued.context) == {"type": "raw", "content": "这条消息将用于引导后续回复"}
     await events.aclose()
     assert client.is_closed
 

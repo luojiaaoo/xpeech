@@ -25,7 +25,7 @@ from .prompt.system import build_context_messages
 from .prompt.helper import build_system_reminder, build_user_prompt
 from .record import ConversationRecord, ConversationRecordRepository
 from .server.context import get_request_id
-from .server.schema import CommandReply, InboundMessage, InputText
+from .server.schema import CommandReply, CommandReplyType, InboundMessage, InputText
 from .server.session_guard import SessionInbox
 from .token_usage import TokenUsage
 from .tool_batch import PendingAnswer, ToolCallBatch
@@ -145,7 +145,7 @@ class AgentLoop:
             handler = CHAT_COMMANDS.get(command_name)
             if handler is None:
                 reply = CommandReply(
-                    type="raw",
+                    type=CommandReplyType.RAW,
                     content=f"Oops! I don't recognize {command}. Try entering /help for a list of commands.",
                 )
             else:
@@ -190,7 +190,7 @@ class AgentLoop:
             for loop_count in count():
                 # 判断是否需要压缩
                 if await self.compressor.should_compress(messages_yaml):
-                    reply = CommandReply(type="raw", content="♻️ 压缩上下文中，请稍等...")
+                    reply = CommandReply(type=CommandReplyType.RAW, content="♻️ 压缩上下文中，请稍等...")
                     yield {"event": "command", "context": reply.model_dump_json()}
                     await self.memory_consolidator.consolidate(messages_yaml)
                     messages_yaml = await self.compressor.compress(messages_yaml)

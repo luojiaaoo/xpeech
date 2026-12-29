@@ -7,7 +7,7 @@ import httpx
 from loguru import logger
 
 from ...utils.jwt_auth import SHELL_USER_AUDIENCE, InternalUserToken, create_token
-from ..server.schema import CommandReply, InboundMessage
+from ..server.schema import CommandReply, CommandReplyType, InboundMessage
 from .authorization import authorization_link
 
 if TYPE_CHECKING:
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 async def authorize_feishu(_loop: "AgentLoop", message: InboundMessage) -> CommandReply:
     endpoint = os.environ.get("XPEECH_TOKEN_MANAGER_URL", "").strip().rstrip("/")
     if not endpoint:
-        return CommandReply(type="raw", content="飞书授权服务未配置，请联系管理员。")
+        return CommandReply(type=CommandReplyType.RAW, content="飞书授权服务未配置，请联系管理员。")
 
     try:
         token = create_token(InternalUserToken(message.user_id, SHELL_USER_AUDIENCE))
@@ -32,13 +32,13 @@ async def authorize_feishu(_loop: "AgentLoop", message: InboundMessage) -> Comma
 
         if isinstance(result, dict):
             if result.get("status") == "authorized":
-                return CommandReply(type="raw", content="已授权全部预设飞书权限。")
+                return CommandReply(type=CommandReplyType.RAW, content="已授权全部预设飞书权限。")
             if result.get("status") == "pending" and (link := authorization_link("打开飞书授权页面", result)):
-                return CommandReply(type="markdown", content=link)
+                return CommandReply(type=CommandReplyType.MARKDOWN, content=link)
         logger.warning("Unexpected Feishu device authorization response")
     except (httpx.HTTPError, httpx.InvalidURL, ValueError) as exc:
         logger.warning("Feishu device authorization failed ({})", type(exc).__name__)
-    return CommandReply(type="raw", content="暂时无法发起飞书授权，请稍后重试。")
+    return CommandReply(type=CommandReplyType.RAW, content="暂时无法发起飞书授权，请稍后重试。")
 
 
 # User OAuth scopes for the visible lark-cli v1.0.101 commands.

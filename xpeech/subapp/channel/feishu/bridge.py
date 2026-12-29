@@ -15,7 +15,7 @@ from lark_channel import (
 )
 from loguru import logger
 
-from ....agent.server.schema import CommandReply
+from ....agent.server.schema import CommandReply, CommandReplyType
 from ....utils.helper import stack_ensure_aclosing
 from ..helper import BackendUserParams, stop_chat, warmup_mcp
 from ..schema import ChatEvent, ChatEventType, Message
@@ -132,7 +132,7 @@ class FeishuBridge:
         except Exception:  # noqa: BLE001 - 控制指令失败需反馈给发送者，不能误报成功。
             logger.exception("Failed to stop Feishu chat message_id={}", source.message_id)
             text = "停止失败，请稍后重试。"
-        reply = CommandReply(type="raw", content=text)
+        reply = CommandReply(type=CommandReplyType.RAW, content=text)
         message, _ = self.formatter._format_chat_event(
             ChatEvent(event=ChatEventType.COMMAND, context=reply.model_dump_json()),
         )

@@ -31,7 +31,11 @@ async def test_websocket_disconnect_closes_upstream_and_saves_partial_history(tm
     user = User(user_id="alice", username="Alice", password_hash="unused")
     user_event = {"event": "user", "context": "hi", "turn_id": SESSION_ID}
     assistant_event = {"event": "assistant", "context": "hello", "turn_id": SESSION_ID}
-    ack = {"event": "command", "context": "这条消息将用于引导后续回复", "turn_id": SESSION_ID}
+    ack = {
+        "event": "command",
+        "context": json.dumps({"type": "raw", "content": "这条消息将用于引导后续回复"}),
+        "turn_id": SESSION_ID,
+    }
 
     def sse(event):
         return f"data: {json.dumps(event)}\n\n".encode()

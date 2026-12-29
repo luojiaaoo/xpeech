@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ..server.schema import CommandReply, InboundMessage
+from ..server.schema import CommandReply, CommandReplyType, InboundMessage
 from .context import clear_context, new_session
 from .feishu import authorize_feishu
 from .mcp import authorize_mcp
@@ -26,7 +26,7 @@ async def show_help(_loop: "AgentLoop", _message: InboundMessage) -> CommandRepl
         f"{name} -> {command.help_description or command.description}"
         for name, command in CHAT_COMMANDS.items() if name != "/help"
     )
-    return CommandReply(type="raw", content=content)
+    return CommandReply(type=CommandReplyType.RAW, content=content)
 
 
 CHAT_COMMANDS = {

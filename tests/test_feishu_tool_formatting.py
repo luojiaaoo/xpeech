@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from xpeech.agent.commands.authorization import authorization_link
-from xpeech.agent.server.schema import CommandReply
+from xpeech.agent.server.schema import CommandReply, CommandReplyType
 from xpeech.subapp.channel.feishu.formatting import OUTPUT_EVENT_TYPES, FeishuEventFormatter, ensure_markdown
 from xpeech.subapp.channel.schema import ChatEvent, ChatEventType
 
@@ -162,12 +162,13 @@ def test_command_card_preserves_oauth_query_parameters():
         "&state=sample&resource=https%3A%2F%2Fmcp.example.test%2F%3Fa%3D1%26b%3D2"
     )
     link = authorization_link("授权 A & B", {"authorization_url": url})
-    reply = CommandReply(type="markdown", content=f'{link} <at id="all"></at>')
+    reply = CommandReply(type=CommandReplyType.MARKDOWN, content=f'{link} <at id="all"></at>')
     event = ChatEvent(event=ChatEventType.COMMAND, context=reply.model_dump_json())
 
     message, _ = FeishuEventFormatter()._format_chat_event(event)
 
     [element] = message["card"]["body"]["elements"]
+    assert element["text_align"] == "left"
     heading, _, rest = element["content"].partition("](")
     target, _, suffix = rest.partition(")")
     assert heading == "**[命令]**\n\n[授权 A &amp; B"

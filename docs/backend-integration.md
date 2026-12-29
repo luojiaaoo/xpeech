@@ -351,7 +351,7 @@ data: {"event":"token_usage","turn_id":"018f0000-0000-7000-8000-000000000002","c
 | `question` | `QuestionContext` 的 JSON 字符串 | 表单追问，见第 5 节 |
 | `execution_confirmation` | `ExecutionConfirmationContext` 的 JSON 字符串 | 工具执行确认，见第 5 节 |
 | `send_file` | 用户工作区内的文件路径 | 例如 `outputs/report.pdf`，将原值传给 `/files` 下载，见第 6 节 |
-| `command` | 纯文本 | 内置命令回显或系统提示 |
+| `command` | JSON 字符串：`{"type":"raw","content":"上下文已清空"}` | 内置命令回复或系统提示，`type` 为 `raw` 或 `markdown` |
 | `token_usage` | 指标的 JSON 字符串 | 含 `上下文使用率`、`上下文明细`、`输入 Token`、`输出 Token`、`总 Token`、`会话时长`、`大模型请求次数`。常规对话的末尾统计 |
 
 Token 消耗按本次请求内所有模型调用汇总，包括工具调用前后的多轮请求，以及上下文压缩、记忆整理等内部模型调用。
@@ -869,7 +869,7 @@ async def run_chat(text: str) -> str:
                 elif event_type == "send_file":
                     print(f"\n[文件] {context}")
                 elif event_type == "command":
-                    print(f"\n[命令] {context}")
+                    print(f"\n[命令]\n\n{json.loads(context)['content']}")
                 elif event_type == "token_usage":
                     print(f"\n[统计] {json.loads(context)}")
                 elif event_type == "tool_call":

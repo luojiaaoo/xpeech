@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Iterator
 from html import escape
 from typing import Any, NotRequired, TypedDict
 
-from ....agent.server.schema import CommandReply
+from ....agent.server.schema import CommandReply, CommandReplyType
 from ..schema import ChatEvent, ChatEventType
 
 
@@ -141,7 +141,7 @@ OUTPUT_EVENT_TYPES: dict[ChatEventType, OutputEventType] = {
     ChatEventType.COMMAND: {
         "content": None,
         "text_size": "notation",
-        "text_align": "center",
+        "text_align": "left",
         "icon": {
             "tag": "standard_icon",
             "token": "command_outlined",
@@ -223,8 +223,8 @@ class FeishuEventFormatter:
         content = output["content"]
         command = None
         if event.event == ChatEventType.COMMAND and isinstance(event.context, str):
-            command = CommandReply.from_context(event.context)
-        is_raw = command is not None and command.type == "raw"
+            command = CommandReply.model_validate_json(event.context)
+        is_raw = command is not None and command.type is CommandReplyType.RAW
         text_style = {
             "text_size": output.get("text_size", "normal"),
             "text_align": output.get("text_align", "left"),

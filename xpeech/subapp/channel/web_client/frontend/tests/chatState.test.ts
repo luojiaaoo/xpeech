@@ -40,7 +40,7 @@ test('groups inserted user messages above one process in live chat and history',
 
   const usage = '{"会话时长":"2秒"}';
   const reply = [
-    event('command', 'queued'), toolResult({ tool_call_id: 'a', name: 'read_file', result: 'ok', duration_seconds: 1, success: true }),
+    event('command', JSON.stringify({ type: 'raw', content: 'queued' })), toolResult({ tool_call_id: 'a', name: 'read_file', result: 'ok', duration_seconds: 1, success: true }),
     event('assistant', 'after'), event('token_usage', usage),
   ];
   const finished = chatDisplayItems(finishChatTurn(reply.reduce(appendChatEvent, inserted)));
@@ -107,7 +107,7 @@ test('folds intermediate prose when the next reply starts and keeps the process 
 test('keeps the current reply visible through a queued follow-up and subsequent reasoning', () => {
   const firstReply = [
     event('user', '帮我做个海报'), event('assistant', '第一段'),
-    event('user', '补充消息'), event('command', '已入队'),
+    event('user', '补充消息'), event('command', JSON.stringify({ type: 'raw', content: '已入队' })),
     event('assistant', '写完了'), event('assistant_end'),
   ];
   const messages = apply(firstReply, []);
@@ -154,7 +154,7 @@ test('keeps each historical final reply and usage visible while folding earlier 
 
 test('keeps commands, interactive questions, files and errors visible even without an assistant reply', () => {
   const messages = apply([
-    event('command', '压缩上下文'), tools('tool_call', [['a', 'read_file', {}]]),
+    event('command', JSON.stringify({ type: 'raw', content: '压缩上下文' })), tools('tool_call', [['a', 'read_file', {}]]),
     event('question', '{"questions":[]}'), event('send_file', '/report.pdf'), event('error', '连接断开'),
     event('token_usage', '{"总 Token":10}'),
   ]);
@@ -174,19 +174,20 @@ test('all command replies keep their timing panel and remain visible outside it 
     ['/help', '/new -> 开始一个新会话\n/clear -> 清空上下文（不进行记忆总结）', 'raw'],
     ['/new', '新会话', 'raw'],
     ['/clear', '上下文已清空', 'raw'],
-    ['/unknown', '**未知命令**', null],
+    ['/unknown', '**未知命令**', 'raw'],
     ['/feishu-auth', '[打开授权页面](https://example.test/device)', 'markdown'],
   ]) {
-    const context = type ? JSON.stringify({ type, content: response }) : response;
+    const context = JSON.stringify({ type, content: response });
     const events = [event('user', command), event('command', context)];
     const live = appendChatEvent(startChatTurn([], command), events[1]);
+    assert.deepEqual(appendChatEvent(live, event('command', '旧版命令正文')), live);
     const active = chatDisplayItems(live, running);
     assert.deepEqual(active.map(item => item.role), ['user', 'process', 'command']);
     for (const messages of [finishChatTurn(live), chatMessagesFromEvents(events)]) {
       const items = chatDisplayItems(messages);
       assert.deepEqual(items.map(item => item.role), ['user', 'process', 'command']);
       assert.equal(items[2].role === 'command' && items[2].content, response);
-      assert.equal(items[2].role === 'command' && items[2].commandType, type ?? 'raw');
+      assert.equal(items[2].role === 'command' && items[2].commandType, type);
       assert.ok(items[1].role === 'process' && !items[1].running);
       assert.deepEqual(items[1].messages, []);
     }
@@ -390,7 +391,7 @@ test('history associates each question with its own tool result', () => {
   const messages = chatMessagesFromEvents([
     tools('tool_call', [['a', 'ask_user_question', {}], ['b', 'ask_user_question', {}], ['other', 'read_file', {}]]),
     event('question', prompt),
-    event('user', '追加说明'), event('command', '这条消息将用于引导后续回复'),
+    event('user', '追加说明'), event('command', JSON.stringify({ type: 'raw', content: '这条消息将用于引导后续回复' })),
     event('send_file', '/report.pdf'),
     firstResult,
     toolResult({ tool_call_id: 'other', name: 'read_file', result: 'ok', duration_seconds: 0, success: true }),

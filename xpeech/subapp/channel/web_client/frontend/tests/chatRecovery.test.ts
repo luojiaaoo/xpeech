@@ -56,7 +56,7 @@ test('queued acknowledgement can finish independently of the original stream', a
     .then(() => { firstDone = true; });
   const second = state.api.streamChat('second', [], () => {}, { sessionId });
   await tick();
-  state.sockets[1].emit({ type: 'event', event: { event: 'command', context: 'queued', turn_id: 'turn-1' } });
+  state.sockets[1].emit({ type: 'event', event: { event: 'command', context: JSON.stringify({ type: 'raw', content: 'queued' }), turn_id: 'turn-1' } });
   state.sockets[1].emit({ type: 'done' });
   await second;
   assert.equal(firstDone, false);
@@ -71,7 +71,7 @@ test('a command notification does not hide a connection interrupted before the d
   const chat = state.api.streamChat('inserted', [], () => {}, { sessionId });
   const rejected = assert.rejects(chat, /中断/);
   await tick();
-  state.sockets[0].emit({ type: 'event', event: { event: 'command', context: 'queued', turn_id: 'turn-1' } });
+  state.sockets[0].emit({ type: 'event', event: { event: 'command', context: JSON.stringify({ type: 'raw', content: 'queued' }), turn_id: 'turn-1' } });
   state.sockets[0].close();
   await rejected;
   assert.equal(state.starts.length, 1);
