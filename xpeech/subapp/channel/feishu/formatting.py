@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Iterator
 from html import escape
 from typing import Any, NotRequired, TypedDict
 
+from ....agent.server.schema import CommandReply
 from ..schema import ChatEvent, ChatEventType
 
 
@@ -199,8 +200,9 @@ class FeishuEventFormatter:
         content = event.context
         if event.event == ChatEventType.ASSISTANT:
             return "输出中..."
-        if event.event == ChatEventType.COMMAND:
-            return f"**[命令]** {content}"
+        if event.event == ChatEventType.COMMAND and isinstance(content, str):
+            command = CommandReply.from_context(content)
+            return f"**[命令]**\n\n{command.content}"
         if event.event == ChatEventType.THINKING:
             return "思考中..."
         if event.event == ChatEventType.ERROR:

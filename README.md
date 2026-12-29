@@ -968,7 +968,7 @@ token_manager_callback_public = false
 
 所有 MCP 服务共用此地址。令牌服务启动时从 `token_manager_callback_url` 提取路径并注册 GET 路由。授权服务在回跳时附加参数，令牌服务通过一次性 `state` 确认服务和用户。预注册客户端需在服务商处登记与配置一致的地址。直接访问宿主机时使用 `MCP_TOKEN_MANAGER_PORT` 对应的端口。使用反向代理时，填写浏览器访问的地址，转发时保留路径和回调参数。
 
-回调已开放公网访问时，将 `token_manager_callback_public` 设为 `true`。该开关仅控制 `/mcp-auth` 的内网提示，公网访问由部署网络和代理配置决定。
+回调已开放公网访问时，将 `token_manager_callback_public` 设为 `true`。当该开关为 `false` 且表格行提供授权码链接时，`/mcp-auth` 在「需要内网」列显示 `✓`，其他情况留空。未授权的服务排在前面，各组按 MCP 名称排序。描述取自 MCP 配置，最多 60 个字符。
 
 从设备码配置升级时，请移除 MCP OAuth2 子表中配置的令牌端点、设备授权端点和客户端认证方式，由自动发现提供这些信息。API 启动参数 `--token_manager_url` 指定 backend 访问令牌服务的 HTTP(S) 源地址，Compose 已配置该参数。
 

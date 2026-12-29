@@ -47,6 +47,7 @@ const roles: ComponentProps<typeof Bubble.List>['role'] = {
   process: { placement: 'start', variant: 'borderless', rootClassName: 'chat-process' },
   tool: { placement: 'start', variant: 'borderless', rootClassName: 'chat-tool' },
   status: { placement: 'start', variant: 'borderless', rootClassName: 'chat-status' },
+  command: { placement: 'start', variant: 'borderless' },
   file: { placement: 'start', variant: 'borderless' },
   question: { placement: 'start', variant: 'borderless' },
   summary: { placement: 'start', variant: 'borderless', rootClassName: 'chat-summary' },
@@ -377,6 +378,15 @@ export default function ChatPage({
         }}>{name}</Button>;
       } else if (item.role === 'status') {
         content = <div className="chat-status-text">{item.transient ? <LoadingOutlined spin /> : null}{item.content}</div>;
+      } else if (item.role === 'command') {
+        const title = '[命令]';
+        const body = `\n\n${item.content}`;
+        const plainText = `${title}${body}`;
+        content = item.commandType === 'markdown' ? (
+          <Suspense fallback={<div className="markdown-content">{plainText}</div>}>
+            <MarkdownContent content={`**${title}**${body}`} config={{ breaks: true }} />
+          </Suspense>
+        ) : <div style={{ whiteSpace: 'pre-wrap' }}>{plainText}</div>;
       } else if (item.role === 'error') {
         content = <Alert type="error" showIcon message="本次回复未能完成" description={item.content} />;
       } else if (item.role === 'summary') {

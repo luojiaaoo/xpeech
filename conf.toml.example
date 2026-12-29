@@ -152,7 +152,7 @@ browser_preview_path = "data/browser_preview"
 # 用户浏览器可访问的 OAuth2 回调地址，包含完整路径，不带查询参数或片段。
 # Compose HTTPS 示例为 https://mcp.example.com:7884/mcp/oauth2/callback。
 token_manager_callback_url = "https://mcp-token.example.com/mcp/oauth2/callback"
-# 回调地址可从公网访问时设为 true。否则 /mcp-auth 会提示用户在内网完成授权码授权。
+# 回调地址可从公网访问时设为 true。否则 /mcp-auth 的授权码链接会标记为需要内网。
 token_manager_callback_public = false
 
 # [tool.mcp_servers.filesystem]

@@ -19,6 +19,8 @@ from xpeech.agent.server.schema import InboundMessage, InputText
 from xpeech.agent.server.server import app as backend_app
 from xpeech.config.settings import ToolConfig, settings
 from xpeech.provider.schema import LLMResponse
+from xpeech.subapp.channel.feishu.formatting import FeishuEventFormatter
+from xpeech.subapp.channel.schema import ChatEvent
 from xpeech.utils.jwt_auth import SHELL_USER_AUDIENCE, VerifyInternalUserToken, verify_token
 
 
@@ -209,16 +211,21 @@ async def test_feishu_auth_uses_standard_assistant_sse(
 
 
 @pytest.mark.asyncio
-async def test_mcp_auth_preserves_chat_sse_and_filters_services(tmp_path, monkeypatch):
+@pytest.mark.parametrize("callback_public", [False, True])
+async def test_mcp_auth_returns_command_table_and_filters_services(tmp_path, monkeypatch, callback_public):
     server = {
         "transport": "streamable-http",
         "url": "https://mcp.example.org/mcp",
         "oauth2": {"client_id": "client"},
     }
-    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={"token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback"}, mcp_servers={
-        "crm": {**server, "filter": 'profile("sales")'},
+    monkeypatch.setattr(settings, "tool", ToolConfig(mcp={
+        "token_manager_callback_url": "http://manager:7884/mcp/oauth2/callback",
+        "token_manager_callback_public": callback_public,
+    }, mcp_servers={
+        "account": {**server, "description": "订单" * 35},
+        "crm": {**server, "filter": 'profile("sales")', "description": " 客户\n | 联系记录 "},
         "hidden": {**server, "filter": 'profile("other")'},
-        "ready": server,
+        "alpha": server,
     }))
     monkeypatch.setattr(backend_app.state, "token_manager_url", "http://manager", raising=False)
 
@@ -226,11 +233,17 @@ async def test_mcp_auth_preserves_chat_sse_and_filters_services(tmp_path, monkey
         assert url == "/v1/token/resolve"
         assert headers["X-Request-ID"]
         assert json["start_authorization"] is True
-        if json["mcp_name"] == "ready":
+        if json["mcp_name"] == "account":
             return httpx.Response(200, json={"access_token": "private"})
+        if json["mcp_name"] == "alpha":
+            return httpx.Response(428, json={"detail": {
+                "type": "authorization_required", "grant_type": "device_code",
+                "authorization_url": "https://auth.example.org/device", "user_code": "ABCD",
+            }})
         assert json["mcp_name"] == "crm"
         return httpx.Response(428, json={"detail": {
-            "type": "authorization_required", "authorization_url": "https://auth.example.org/verify",
+            "type": "authorization_required", "grant_type": "authorization_code",
+            "authorization_url": "https://auth.example.org/verify?scope=crm|read&state=demo",
         }})
 
     post = AsyncMock(side_effect=resolve)
@@ -253,8 +266,21 @@ async def test_mcp_auth_preserves_chat_sse_and_filters_services(tmp_path, monkey
         ) as source:
             assert source.response.status_code == 200
             frames = [event async for event in source.aiter_sse()]
-    assert post.await_count == 2
-    assert [frame.json() for frame in frames] == [
-        {"event": "assistant", "context": "[授权 crm](https://auth.example.org/verify)"},
-        {"event": "assistant_end", "context": ""},
-    ]
+    assert post.await_count == 3
+    [frame] = frames
+    payload = frame.json()
+    assert payload["event"] == "command"
+    checkmark = "" if callback_public else "✓"
+    crm_description = r"客户 \| 联系记录"
+    ready_description = "订单" * 29 + "订…"
+    table = (
+        "| MCP 名称 | 授权链接 | 描述 | 需要内网 |\n"
+        "| --- | --- | --- | --- |\n"
+        "| alpha | [去授权](https://auth.example.org/device) 请在授权页面输入用户码 ABCD。 | — |  |\n"
+        "| crm | [去授权](https://auth.example.org/verify?scope=crm%7Cread&state=demo)"
+        f" | {crm_description} | {checkmark} |\n"
+        f"| account | 已授权 | {ready_description} |  |"
+    )
+    assert json.loads(payload["context"]) == {"type": "markdown", "content": table}
+    card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(payload))
+    assert card["card"]["body"]["elements"][0]["content"] == f"**[命令]**\n\n{table}"

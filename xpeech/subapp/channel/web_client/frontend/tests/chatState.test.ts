@@ -69,7 +69,7 @@ test('keeps interactive questions, files and errors visible even without an assi
     event('token_usage', '{"总 Token":10}'),
   ]);
   const active = chatDisplayItems(messages, true);
-  assert.deepEqual(active.map(item => item.role), ['user', 'process', 'question', 'file', 'error', 'summary']);
+  assert.deepEqual(active.map(item => item.role), ['user', 'process', 'command', 'question', 'file', 'error', 'summary']);
   const finished = chatDisplayItems(finishChatTurn(messages));
   assert.deepEqual(finished.map(item => item.role), active.map(item => item.role));
   const process = finished[1];

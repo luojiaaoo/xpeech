@@ -191,6 +191,22 @@ test('the process receives its running state and usage while the final answer an
   page.cleanupHistory();
 });
 
+test('shows raw and Markdown command replies under the command title', async () => {
+  const page = await chatPage(async () => ({ stopped: true }));
+  page.render().onSubmit('/mcp-auth');
+  const stream = page.streams[0];
+  const table = '| MCP 名称 | 需要内网 |\n| --- | --- |\n| crm | ✓ |';
+  stream.receive({ event: 'command', context: JSON.stringify({ type: 'markdown', content: table }) });
+  stream.receive({ event: 'command', context: '旧版命令回复' });
+  stream.finish();
+  await tick();
+
+  const [markdown, raw] = page.items().filter((item: any) => item.role === 'command');
+  assert.equal(markdown.content.props.children.props.content, `**[命令]**\n\n${table}`);
+  assert.equal(raw.content.props.children, '[命令]\n\n旧版命令回复');
+  page.cleanupHistory();
+});
+
 test('the composer stop action waits for server acknowledgement, closes its stream and preserves partial messages', async () => {
   const calls: string[] = [];
   let acknowledge!: (value: { stopped: boolean }) => void;

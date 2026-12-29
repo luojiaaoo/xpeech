@@ -54,6 +54,16 @@ function isToolCallResult(payload: unknown): payload is ToolCallResult {
     && Number.isFinite(payload.duration_seconds) && payload.duration_seconds >= 0;
 }
 
+function parseCommandReply(context: string): Pick<ChatMessage, 'commandType' | 'content'> {
+  try {
+    const payload = JSON.parse(context);
+    if ((payload?.type === 'raw' || payload?.type === 'markdown') && typeof payload.content === 'string') {
+      return { commandType: payload.type, content: payload.content };
+    }
+  } catch { /* Legacy command events carry plain text. */ }
+  return { commandType: 'raw', content: context };
+}
+
 function updateToolCall(messages: ChatMessage[], toolCall: ToolCallInfo): void {
   const start = turnStart(messages);
   const index = messages.findLastIndex((item, i) => i >= start && item.toolCall?.id === toolCall.id);
@@ -164,8 +174,10 @@ export function appendChatEvent(messages: ChatMessage[], event: ChatEvent): Chat
   }
   if (event.event === 'tool_call' || event.event === 'tool_call_result') return applyToolEvent(next, event);
   if (event.event === 'token_usage') return summarize(finishStreams(next), event.context);
-  const role = event.event === 'send_file' ? 'file'
-    : event.event === 'command' ? 'status' : event.event;
-  if (role !== 'file' && role !== 'status' && role !== 'question' && role !== 'error') return next;
+  if (event.event === 'command') {
+    return [...finishStreams(next), { key: key('command'), role: 'command', ...parseCommandReply(event.context) }];
+  }
+  const role = event.event === 'send_file' ? 'file' : event.event;
+  if (role !== 'file' && role !== 'question' && role !== 'error') return next;
   return [...finishStreams(next), { key: key(role), role, content: event.context }];
 }

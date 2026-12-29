@@ -162,7 +162,7 @@ def test_command_card_preserves_oauth_query_parameters():
     [element] = message["card"]["body"]["elements"]
     heading, _, rest = element["content"].partition("](")
     target, _, suffix = rest.partition(")")
-    assert heading == "**[命令]** [授权 A &amp; B"
+    assert heading == "**[命令]**\n\n[授权 A &amp; B"
     assert target == url
     assert suffix == ' &lt;at id="all"&gt;&lt;/at&gt;'
     assert parse_qs(urlsplit(target).query)["client_id"] == ["demo"]

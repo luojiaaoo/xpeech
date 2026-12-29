@@ -335,14 +335,14 @@ class AgentLoop:
                         "/new -> 开始一个新会话\n"
                         "/clear -> 清空上下文（不进行记忆总结）\n"
                         "/feishu-auth -> 一键申请全部预设飞书权限\n"
-                        "/mcp-auth -> 获取待授权的 MCP 服务链接"
+                        "/mcp-auth -> 查看 MCP 授权状态和链接"
                     ),
                 }
                 return
             elif command_name == "/mcp-auth":
                 filters = FilterContext(channel=message.channel, org=self.user_organization, profile=self.profile)
-                yield {"event": "assistant", "context": await authorize_mcp(message.user_id, filters)}
-                yield {"event": "assistant_end", "context": ""}
+                reply = await authorize_mcp(message.user_id, filters)
+                yield {"event": "command", "context": reply.model_dump_json()}
                 return
             elif command_name == "/feishu-auth":
                 yield {"event": "assistant", "context": await authorize_feishu(message.user_id)}
