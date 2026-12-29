@@ -181,6 +181,8 @@ services:
 
   nginx:
     image: nginx:1.27.5-alpine
+    entrypoint: ["/bin/sh", "/etc/nginx/xpeech-entrypoint.sh"]
+    command: ["nginx", "-g", "daemon off;"]
     depends_on:
       backend:
         condition: service_healthy
@@ -194,7 +196,7 @@ services:
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
       NGINX_ENVSUBST_FILTER: '^XPEECH_'
     volumes:
-      - ./docker/15-xpeech-protocol.envsh:/docker-entrypoint.d/15-xpeech-protocol.envsh:ro
+      - ./docker/xpeech-entrypoint.sh:/etc/nginx/xpeech-entrypoint.sh:ro
       - ./docker/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro
       - ./docker/nginx-jwt.js:/etc/nginx/jwt.js:ro
       - ./data/tls:/etc/nginx/tls:ro

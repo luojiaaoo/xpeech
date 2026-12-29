@@ -1,5 +1,7 @@
 #!/bin/sh
-# The nginx entrypoint sources this before rendering nginx.conf.template.
+set -e
+
+# Compose runs this through /bin/sh so bind mounts need only read permission.
 case "${PUBLIC_PROTOCOL:-http}" in
     http)
         export XPEECH_LISTEN_OPTIONS=""
@@ -17,3 +19,5 @@ case "${PUBLIC_PROTOCOL:-http}" in
         exit 1
         ;;
 esac
+
+exec /docker-entrypoint.sh "$@"
