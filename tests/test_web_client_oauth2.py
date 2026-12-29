@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, parse_qsl, urlsplit
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from xpeech.config.settings import OAuth2AuthorizationCodeConfig, OAuth2DeviceCodeConfig
 from xpeech.subapp.channel.web_client.dao import User
@@ -579,7 +580,8 @@ def test_oauth2_login_maps_to_an_existing_web_user(
     assert json.loads(log_args[2]) == userinfo_payload
 
 
-def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oauth_provider):
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oauth_provider, scheme):
 
     oauth_provider.side_effect = [
         httpx2.Response(200, json={"access_token": "second-access-token"}),
@@ -602,9 +604,10 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oa
             auto_create_users=True,
         )
 
+    user = User(id=42, user_id="multi-provider-user", username="User", password_hash="unused")
     dao = MagicMock(
-        initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock(),
-        get_user_by_user_id=AsyncMock(return_value=None),
+        initialize=AsyncMock(), close=AsyncMock(), create_user=AsyncMock(return_value=user),
+        get_user_by_user_id=AsyncMock(side_effect=[None, user]), create_session=AsyncMock(),
     )
     monkeypatch.setattr(web_client_app, "WebClientDAO", lambda engine: dao)
     app = create_app(
@@ -619,7 +622,11 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oa
         )
     )
 
-    with TestClient(app) as client:
+    with TestClient(
+        ProxyHeadersMiddleware(app, trusted_hosts="testclient"),
+        base_url="http://chat.example.test:7939",
+        headers={"X-Forwarded-Proto": scheme},
+    ) as client:
         assert client.get("/api/config").json()["oauth2"] == {
             "first": {"provider_name": "宁盾", "display_type": "qrcode", "device_authorization": False},
             "second": {"provider_name": "宁盾", "display_type": "qrcode", "device_authorization": False},
@@ -640,6 +647,8 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oa
         authorization_url = urlsplit(oauth2_login["authorization_url"])
         assert authorization_url.netloc == "second.example.test"
         assert parse_qs(authorization_url.query)["client_id"] == ["second-client"]
+        redirect_uri = f"{scheme}://chat.example.test:7939/api/auth/oauth2/callback"
+        assert parse_qs(authorization_url.query)["redirect_uri"] == [redirect_uri]
 
         callback = client.get(
             "/api/auth/oauth2/callback",
@@ -649,11 +658,17 @@ def test_oauth2_login_uses_the_selected_provider(tmp_path: Path, monkeypatch, oa
             },
         )
         assert callback.status_code == 200
+        approved = client.post("/api/auth/oauth2/poll", json={
+            "login_id": oauth2_login["login_id"], "poll_token": oauth2_login["poll_token"],
+        })
+        assert approved.status_code == 200
+        assert ("; Secure" in approved.headers["set-cookie"]) == (scheme == "https")
 
     token_request, userinfo = [call.args[0] for call in oauth_provider.await_args_list]
     assert (token_request.method, str(token_request.url)) == ("POST", "https://second.example.test/token")
     data = form_data(token_request)
     assert data["client_id"] == "second-client"
+    assert data["redirect_uri"] == redirect_uri
     assert data["client_secret"] == "second-client-secret"
     challenge = hashlib.sha256(data["code_verifier"].encode()).digest()
     assert parse_qs(authorization_url.query)["code_challenge"] == [

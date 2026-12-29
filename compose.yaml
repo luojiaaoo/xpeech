@@ -59,8 +59,6 @@ services:
   mcp-token-manager:
     <<: *xpeech-service
     command: ["mcp_token_manager", "--host", "0.0.0.0", "--port", "7884"]
-    ports:
-      - "${MCP_TOKEN_MANAGER_PORT:-7884}:7884"
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,6 +84,7 @@ services:
     environment:
       <<: *common-environment
       XPEECH_TOKEN_MANAGER_URL: http://lark-token-manager:7883
+      FORWARDED_ALLOW_IPS: "*"
     deploy:
       replicas: ${BACKEND_REPLICAS:-8}
     depends_on:
@@ -128,22 +127,31 @@ services:
 
   nginx:
     image: nginx:1.27.5-alpine
+    entrypoint: ["/bin/sh", "/etc/nginx/xpeech-entrypoint.sh"]
+    command: ["nginx", "-g", "daemon off;"]
     depends_on:
       backend:
         condition: service_healthy
     ports:
-      - "${BACKEND_PORT:-7878}:${BACKEND_PORT:-7878}"
+      - "${BACKEND_PORT:-7878}:7878"
+      - "${WEB_CLIENT_PORT:-7939}:7939"
+      - "${MCP_TOKEN_MANAGER_PORT:-7884}:7884"
     environment:
       <<: *common-environment
-      NGINX_PORT: ${BACKEND_PORT:-7878}
+      PUBLIC_PROTOCOL: ${PUBLIC_PROTOCOL:-http}
+      TLS_CERT_FILE: ${TLS_CERT_FILE:-}
+      TLS_KEY_FILE: ${TLS_KEY_FILE:-}
       NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx
+      NGINX_ENVSUBST_FILTER: '^XPEECH_'
     volumes:
+      - ./docker/xpeech-entrypoint.sh:/etc/nginx/xpeech-entrypoint.sh:ro
       - ./docker/nginx.conf:/etc/nginx/templates/nginx.conf.template:ro
       - ./docker/nginx-jwt.js:/etc/nginx/jwt.js:ro
+      - ./data/tls:/etc/nginx/tls:ro
     init: true
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:${BACKEND_PORT:-7878}/health"]
+      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8080/health"]
       interval: 20s
       timeout: 5s
       retries: 6
@@ -151,7 +159,7 @@ services:
 
   feishu:
     <<: *xpeech-service
-    command: ["feishu", "--host", "0.0.0.0", "--port", "8090", "--chat-url", "http://nginx:${BACKEND_PORT:-7878}"]
+    command: ["feishu", "--host", "0.0.0.0", "--port", "8090", "--chat-url", "http://nginx:8080"]
     deploy:
       replicas: 1
     depends_on:
@@ -168,14 +176,15 @@ services:
 
   web_client:
     <<: *xpeech-service
-    command: ["web_client", "--host", "0.0.0.0", "--port", "${WEB_CLIENT_PORT:-7939}", "--backend-url", "http://nginx:${BACKEND_PORT:-7878}"]
+    command: ["web_client", "--host", "0.0.0.0", "--port", "7939", "--backend-url", "http://nginx:8080"]
+    environment:
+      <<: *common-environment
+      FORWARDED_ALLOW_IPS: "*"
     depends_on:
       nginx:
         condition: service_healthy
-    ports:
-      - "${WEB_CLIENT_PORT:-7939}:${WEB_CLIENT_PORT:-7939}"
     healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:${WEB_CLIENT_PORT:-7939}/health"]
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:7939/health"]
       interval: 20s
       timeout: 5s
       retries: 6

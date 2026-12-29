@@ -97,7 +97,7 @@ command_template = "curl --fail --silent 'http://prompt-service.example/prompt?s
 # 授权码登录见 RFC 6749 §4.1（https://datatracker.ietf.org/doc/html/rfc6749#section-4.1）。
 # [web_client.oauth2.feishu.authorization_code]
 # authorization_url = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
-# redirect_uri = "http://127.0.0.1:7939/api/auth/oauth2/callback" # 按部署环境替换，与飞书应用登记的回调地址一致。
+# redirect_uri = "https://chat.example.com:7939/api/auth/oauth2/callback" # 与飞书应用登记的回调地址一致。省略时按浏览器访问地址生成。
 # use_pkce = true # 使用 RFC 7636 定义的 PKCE S256。
 # extra_authorization_params = { prompt = "login" }
 
@@ -144,11 +144,13 @@ sandbox_idle_timeout_seconds = 600 # 所有 shell 请求结束后的空闲回收
 
 [tool.browser_preview]
 # 使用浏览器可访问的后端地址。启用 HTTPS 时例如 https://api.example.com:7878/browser_preview。
+# 使用浏览器可访问的后端地址。启用 HTTPS 时例如 https://api.example.com:7878/browser_preview。
 browser_preview_base_url = "http://backend:7878/browser_preview"
 browser_preview_path = "data/browser_preview"
 
 [tool.mcp]
 # 用户浏览器可访问的 OAuth2 回调地址，包含完整路径，不带查询参数或片段。
+# Compose HTTPS 示例为 https://mcp.example.com:7884/mcp/oauth2/callback。
 token_manager_callback_url = "https://mcp-token.example.com/mcp/oauth2/callback"
 # 回调地址可从公网访问时设为 true。否则 /mcp-auth 会提示用户在内网完成授权码授权。
 token_manager_callback_public = false

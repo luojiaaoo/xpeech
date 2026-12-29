@@ -7,7 +7,7 @@ from typing import Self
 
 import httpx2
 from authlib.integrations.httpx_client import OAuthError
-from fastapi import HTTPException, Response, status
+from fastapi import HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from yarl import URL
 
@@ -25,7 +25,7 @@ from .common import (
 
 OAUTH2_LOGIN_MINUTES = 5
 
-CreateLoginSession = Callable[[User, Response, str], Awaitable[None]]
+CreateLoginSession = Callable[[Request, User, Response, str], Awaitable[None]]
 
 
 @dataclass(kw_only=True)
@@ -84,6 +84,7 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
     async def complete_callback(
         self,
         *,
+        request: Request,
         code: str | None,
         error: str | None,
         error_description: str | None,
@@ -109,8 +110,8 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
                     code_verifier=self.code_verifier,
                 )
                 user = await load_oauth2_user(client, oauth2)
-        except OAuth2LoginError as error:
-            self.error = str(error)
+        except OAuth2LoginError as login_error:
+            self.error = str(login_error)
             return authorization_result_page(False, self.error)
         except (OAuthError, httpx2.HTTPError, TypeError, ValueError):
             self.error = OAUTH2_REQUEST_ERROR
@@ -127,9 +128,9 @@ class AuthorizationCodeLoginAttempt(OAuth2LoginAttempt):
                 status_code=status.HTTP_303_SEE_OTHER,
             )
             try:
-                await create_login_session(user, callback_response, self.channel)
-            except HTTPException as error:
-                self.error = str(error.detail)
+                await create_login_session(request, user, callback_response, self.channel)
+            except HTTPException as login_error:
+                self.error = str(login_error.detail)
                 return authorization_result_page(False, self.error)
             return callback_response
 

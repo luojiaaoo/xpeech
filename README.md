@@ -320,9 +320,9 @@ Compose 会启动以下容器：
 - `lark-token-manager`：飞书用户令牌管理服务
 - `mcp-token-manager`：单实例 MCP OAuth2 令牌管理服务，默认回调端口为 `7884`
 - `backend`：Xpeech API、Agent 和工具执行服务，默认启动 8 个副本
-- `nginx`：后端 API 入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
+- `nginx`：统一提供 Web、后端 API 和 MCP OAuth2 回调入口，按 JWT `sub` 将同一用户稳定分配到同一 backend
 - `feishu`：单实例飞书长连接、任务管理和调度服务，通过 Docker 内网访问后端
-- `web_client`：Web 客户端及认证代理，默认暴露在 `http://localhost:7939`
+- `web_client`：通过 Nginx 提供 Web 客户端和认证接口，默认访问地址为 `http://localhost:7939`
 
 Nginx 使用普通 `hash $user_id` 直接选择 DNS 解析出的副本。这里不能使用
 `consistent`：所有副本共用 `backend:8080` 名称时，它仍会在这些 IP 间轮询，
@@ -435,6 +435,46 @@ docker compose up -d --build --force-recreate backend
 `docker compose up -d --build --remove-orphans`。旧任务不会迁移，需要重新创建。
 确认旧服务停止后，可在配置的数据库内执行 `DROP TABLE IF EXISTS apscheduler_jobs;` 清理旧表；
 应用启动不会读取、迁移或自动删除旧表。
+
+### HTTP 与 HTTPS
+
+在 `.env` 中设置 `PUBLIC_PROTOCOL=http`（默认）或 `PUBLIC_PROTOCOL=https`。三个入口由同一个 Nginx 提供，切换协议时沿用原端口。
+
+| 入口 | 宿主机端口变量 | 默认端口 | HTTPS 地址示例 |
+| --- | --- | --- | --- |
+| Web 客户端 | `WEB_CLIENT_PORT` | 7939 | `https://chat.example.com:7939` |
+| 后端 API | `BACKEND_PORT` | 7878 | `https://api.example.com:7878` |
+| MCP OAuth2 回调 | `MCP_TOKEN_MANAGER_PORT` | 7884 | `https://mcp.example.com:7884/mcp/oauth2/callback` |
+
+在 `PUBLIC_PROTOCOL=https` 模式下，Web 客户端入口会用 `307` 将收到的 HTTP 请求重定向到 HTTPS，保留请求方法、域名、显式端口、路径和查询参数。例如，`http://chat.example.com:7939/login?next=%2F` 会跳转到 `https://chat.example.com:7939/login?next=%2F`。
+
+HTTPS 模式下，将 PEM 编码的证书链和私钥放在 `data/tls/`。证书文件先放站点证书，再按顺序附上中间证书。在 `.env` 中分别指定两个文件名，包含扩展名。文件名可用英文字母、数字、点、下划线和连字符。
+
+```dotenv
+PUBLIC_PROTOCOL=https
+TLS_CERT_FILE=example.com.crt
+TLS_KEY_FILE=example.com.key
+```
+
+Nginx 只读挂载此目录，三个端口共用一张证书，证书须覆盖实际使用的域名或 IP。证书由部署方签发和续期，原文件名续期后执行 `docker compose exec nginx nginx -s reload`。修改 `TLS_CERT_FILE` 或 `TLS_KEY_FILE` 后执行 `docker compose up -d --force-recreate nginx`。
+Web 和 API 建议使用不同域名，因为浏览器按主机名共享 Cookie，API 上的网页预览可运行工作区中的 HTML。Web 登录在 HTTPS 下自动设置 `Secure` Cookie。
+
+切换协议时同步更新 `conf.toml` 中的对外地址。以下配置使用表中的域名和默认端口。
+
+```toml
+[tool.browser_preview]
+browser_preview_base_url = "https://api.example.com:7878/browser_preview"
+
+[tool.mcp]
+token_manager_callback_url = "https://mcp.example.com:7884/mcp/oauth2/callback"
+token_manager_callback_public = false
+```
+
+Web 授权码登录省略 `redirect_uri` 时按访问地址生成回调，例如 `https://chat.example.com:7939/api/auth/oauth2/callback`。显式配置时请同步更新该值，并在授权服务商处登记完整地址。MCP 回调可从公网访问时将 `token_manager_callback_public` 设为 `true`。自定义回调路径时只需修改 `token_manager_callback_url` 并更新授权服务商的登记地址。
+
+Web、飞书和 Nginx 健康检查通过 Docker 内网的 `http://nginx:8080` 访问后端。backend 通过内网地址 `http://mcp-token-manager:7884` 查找和更新令牌。Nginx 将 MCP 对外端口的请求转发给令牌服务。令牌查询和更新接口要求有效的内部 JWT。浏览器通过 GET 访问 `token_manager_callback_url` 指定的回调地址。
+
+首次升级执行 `docker compose up -d --build`，之后仅切换协议时执行 `docker compose up -d --force-recreate nginx`。同时修改了 `conf.toml` 时还需重建读取配置的服务。
 
 ## 自我改进与经验学习
 
@@ -1325,7 +1365,7 @@ userinfo_filter = 'select(.data.department == "R&D")'
 授权码服务商配置为 `qrcode` 时，点击“打开授权链接”会传入 `direct_login: true`。
 扫码请求省略该字段，默认由原页面轮询完成登录。
 
-使用授权码登录时，需要在 OAuth2 服务商后台将 `redirect_uri` 注册为回调地址。服务端会用
+使用授权码登录时，省略 `redirect_uri` 会按浏览器访问地址生成回调。请在 OAuth2 服务商后台登记完整的回调地址。服务端会用
 `user_id_claim` 指定的用户信息字段查找本地用户的 `user_id`。默认
 `auto_create_users = false`，管理员需要预先创建匹配的本地账号；设为 `true` 时会自动创建
 普通用户，并使用 `username_claim` 作为显示名称。若服务商要求 HTTP Basic 方式提交客户端
