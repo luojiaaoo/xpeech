@@ -229,7 +229,9 @@ test('the composer stop action waits for server acknowledgement, closes its stre
   const stream = page.streams[0];
   stream.receive({ event: 'assistant', context: '保留的部分回复' });
   stream.receive({ event: 'tool_call', context: '[["tool-1","read_file",{}]]' });
+  page.render().onChange('next draft');
   assert.equal(page.render().loading, true);
+  assert.equal(page.items()[1].content.props.running, true);
   page.render().onCancel();
   page.render().onCancel();
   assert.deepEqual(calls, ['session-one']);
@@ -240,6 +242,8 @@ test('the composer stop action waits for server acknowledgement, closes its stre
   await tick();
   assert.equal(stream.signal.aborted, true);
   assert.equal(page.render().loading, false);
+  assert.equal(page.render().value, 'next draft');
+  assert.equal(page.items()[1].content.props.running, false);
   assert.equal(page.messages().find((item: any) => item.role === 'assistant').content, '保留的部分回复');
   assert.equal(page.messages().find((item: any) => item.toolCall)?.toolCall.status, 'interrupted');
   assert.ok(page.messages().every((item: any) => !item.streaming && !item.transient));
