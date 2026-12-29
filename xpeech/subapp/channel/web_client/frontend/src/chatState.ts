@@ -177,7 +177,8 @@ export function chatDisplayItems(
       });
     }
     items.push(...visible);
-    if (!active && summary) {
+    const commandOnly = !process.length && visible.length > 0 && visible.every(item => item.role === 'command');
+    if (!active && summary && !commandOnly) {
       items.push({ ...summary, key: `summary_${turnId}` });
     }
   }

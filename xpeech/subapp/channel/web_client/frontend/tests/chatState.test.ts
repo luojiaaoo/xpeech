@@ -183,12 +183,16 @@ test('all command replies keep their timing panel and remain visible outside it 
     assert.deepEqual(appendChatEvent(live, event('command', '旧版命令正文')), live);
     const active = chatDisplayItems(live, running);
     assert.deepEqual(active.map(item => item.role), ['user', 'process', 'command']);
-    for (const messages of [finishChatTurn(live), chatMessagesFromEvents(events)]) {
+    const usage = '{"会话时长":"0秒"}';
+    const history = chatMessagesFromEvents([...events, event('token_usage', usage)]);
+    assert.equal(history.at(-1)?.tokenUsage, usage);
+    for (const messages of [finishChatTurn(live), chatMessagesFromEvents(events), history]) {
       const items = chatDisplayItems(messages);
       assert.deepEqual(items.map(item => item.role), ['user', 'process', 'command']);
       assert.equal(items[2].role === 'command' && items[2].content, response);
       assert.equal(items[2].role === 'command' && items[2].commandType, type);
       assert.ok(items[1].role === 'process' && !items[1].running);
+      assert.equal(items[1].tokenUsage, messages.at(-1)?.tokenUsage);
       assert.deepEqual(items[1].messages, []);
     }
     assert.equal(chatDisplayItems(finishChatTurn(live))[1].key, active[1].key);
