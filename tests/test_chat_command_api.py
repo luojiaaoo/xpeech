@@ -65,9 +65,14 @@ def test_catalog_returns_public_skills_and_real_commands(chat_command_client):
 def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monkeypatch, channel, state, callback_public):
     client, _, _ = chat_command_client
     server = {"transport": "streamable-http", "url": "https://mcp.example.test", "oauth2": {}}
+    long_description = "订单" * 40
     servers = {
-        "crm": {**server, "filter": f'channel("{channel}") and org("研发/") and user_id("alice")'},
-        "orders": server,
+        "crm": {
+            **server,
+            "description": "  查询客户\n  |  联系记录  ",
+            "filter": f'channel("{channel}") and org("研发/") and user_id("alice")',
+        },
+        "orders": {**server, "description": long_description},
         "authorized": server,
         "failed": server,
         "hidden": {**server, "filter": 'user_id("bob")'},
@@ -100,7 +105,7 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         detail = {"type": "authorization_required"}
         if name == "crm":
             detail["grant_type"] = "authorization_code"
-            detail["authorization_url"] = "https://auth.example.test/authorize?code=(ABCD)"
+            detail["authorization_url"] = "https://auth.example.test/authorize?code=(ABCD)&scope=a|b"
         else:
             detail["grant_type"] = "device_code"
             detail["authorization_url"] = "https://auth.example.test/device"
@@ -122,18 +127,29 @@ def test_mcp_auth_chat_command(chat_command_client, backend_openai_client, monke
         assert json.loads(command["context"]) == {"type": "raw", "content": "当前没有可用的 OAuth2 MCP 服务。"}
         return
     assert sorted(calls) == ["authorized", "crm", "failed", "orders"]
+    header = "| MCP 名称 | 授权链接 | 描述 | 需要内网 |\n| --- | --- | --- | --- |\n"
+    crm_description = r"查询客户 \| 联系记录"
+    orders_description = long_description[:59] + "…"
     if state == "authorized":
-        assert json.loads(command["context"]) == {"type": "raw", "content": "当前可用的 OAuth2 MCP 服务均已授权。"}
-        return
-    hint = "" if callback_public else " 此连接仅支持内网授权，请连接内网后打开链接。"
-    content = (
-        f"[授权 crm](https://auth.example.test/authorize?code=%28ABCD%29){hint}\n\n"
-        "[授权 orders](https://auth.example.test/device) 请在授权页面输入用户码 1234。\n\n"
-        "failed 暂时无法获取授权链接，请稍后重试。"
-    )
+        content = header + (
+            f"| crm | 已授权 | {crm_description} |  |\n"
+            f"| orders | 已授权 | {orders_description} |  |\n"
+            "| authorized | 已授权 | — |  |\n"
+            "| failed | 已授权 | — |  |"
+        )
+    else:
+        intranet = "" if callback_public else "✓"
+        content = header + (
+            "| crm | [去授权](https://auth.example.test/authorize?code=%28ABCD%29&scope=a%7Cb) "
+            f"| {crm_description} | {intranet} |\n"
+            "| orders | [去授权](https://auth.example.test/device) 请在授权页面输入用户码 1234。 "
+            f"| {orders_description} |  |\n"
+            "| authorized | 已授权 | — |  |\n"
+            "| failed | 暂时无法获取授权链接，请稍后重试。 | — |  |"
+        )
     assert json.loads(command["context"]) == {"type": "markdown", "content": content}
     card, _ = FeishuEventFormatter()._format_chat_event(ChatEvent.model_validate(command))
-    assert content in card["card"]["body"]["elements"][0]["content"]
+    assert card["card"]["body"]["elements"][0]["content"] == f"**[命令]**\n\n{content}"
 
 
 @pytest.mark.parametrize("prior_grant", [

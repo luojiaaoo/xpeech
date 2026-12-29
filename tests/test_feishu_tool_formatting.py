@@ -150,7 +150,7 @@ def test_non_streaming_card_escapes_dynamic_markup_and_preserves_markdown(event_
     message, _ = formatter._format_chat_event(event)
     content = message["card"]["body"]["elements"][0]["content"]
     assert "<" not in content and ">" not in content
-    expected = f"**[命令]** {raw}" if event_type == ChatEventType.COMMAND else formatter._format_chat_event_content(event)
+    expected = f"**[命令]**\n\n{raw}" if event_type == ChatEventType.COMMAND else formatter._format_chat_event_content(event)
     assert unescape(content) == expected
     assert "**标题**" in content and link in content
 
@@ -170,7 +170,7 @@ def test_command_card_preserves_oauth_query_parameters():
     [element] = message["card"]["body"]["elements"]
     heading, _, rest = element["content"].partition("](")
     target, _, suffix = rest.partition(")")
-    assert heading == "**[命令]** [授权 A &amp; B"
+    assert heading == "**[命令]**\n\n[授权 A &amp; B"
     assert target == url
     assert suffix == ' &lt;at id="all"&gt;&lt;/at&gt;'
     assert parse_qs(urlsplit(target).query)["client_id"] == ["demo"]

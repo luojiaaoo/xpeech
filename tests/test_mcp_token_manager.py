@@ -252,10 +252,11 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert all(event[0] == "GET" for event in events if event[1] == "mcp.example.org")
         assert any(event[2] == "/.well-known/oauth-protected-resource/protected" for event in events) == sse_auth_on_post
         assert reply.type == "markdown"
-        assert reply.content.count("此连接仅支持内网授权") == 3
-        link = next(line for line in reply.content.splitlines() if line.startswith("[授权 auto_crm]("))
-        link = link.removesuffix(" 此连接仅支持内网授权，请连接内网后打开链接。")
-        query = parse_qs(urlsplit(link.removeprefix("[授权 auto_crm](").removesuffix(")")).query)
+        assert reply.content.count(" | ✓ |") == 3
+        prefix = r"| auto\_crm | [去授权]("
+        row = next(line for line in reply.content.splitlines() if line.startswith(prefix))
+        link = row.removeprefix(prefix).split(") |", 1)[0]
+        query = parse_qs(urlsplit(link).query)
         assert query["client_id"] == ["configured-id"]
         assert query["scope"] == ["read configured"]
         assert query["resource"] == ["https://mcp.example.org/protected"]
@@ -327,7 +328,7 @@ async def test_mcp_auth_reports_registration_failure_without_logging_credentials
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: register(request))
     client.headers.update(auth())
     reply = await mcp._resolve(client, "auto_only")
-    assert "暂时无法获取授权链接" in reply
+    assert reply == ("暂时无法获取授权链接，请稍后重试。", False)
     logs = [call.args[0].format(*call.args[1:]) for call in warning.call_args_list]
     assert any("registration" in line and "HTTP 400" in line for line in logs)
     assert any("auto_only" in line and "registration_failed" in line for line in logs)
@@ -348,7 +349,7 @@ async def test_mcp_auth_reports_rejected_callback(service, discovered_provider, 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", lambda self, request: register(request))
     client.headers.update(auth())
     reply = await mcp._resolve(client, "auto_only")
-    assert reply == "auto_only 的回调地址被拒绝。"
+    assert reply == ("回调地址被拒绝。", False)
 
 
 @pytest.mark.asyncio
@@ -360,7 +361,7 @@ async def test_mcp_auth_reports_missing_server_in_token_manager(service):
     sink = logger.add(lambda message: records.append(message.record))
     token = request_id_var.set(request_id)
     try:
-        assert "暂时无法获取授权链接" in await mcp._resolve(client, "missing")
+        assert await mcp._resolve(client, "missing") == ("暂时无法获取授权链接，请稍后重试。", False)
     finally:
         request_id_var.reset(token)
         logger.remove(sink)

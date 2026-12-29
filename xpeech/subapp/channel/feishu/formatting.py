@@ -231,7 +231,7 @@ class FeishuEventFormatter:
         }
         if command is not None:
             prefix = "[命令]" if is_raw else "**[命令]**"
-            raw_text = f"{prefix} {command.content}"
+            raw_text = f"{prefix}\n\n{command.content}"
         else:
             raw_text = content if isinstance(content, str) else self._format_chat_event_content(event)
         format_text = self._truncate if is_raw else ensure_markdown

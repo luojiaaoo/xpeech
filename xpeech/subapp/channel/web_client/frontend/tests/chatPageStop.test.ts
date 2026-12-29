@@ -370,7 +370,7 @@ test('command replies render outside the collapsed process and preserve help lin
   assert.equal(command.content.props.children[0].type, 'CodeOutlined');
   const text = command.content.props.children[1];
   assert.equal(text.type, 'span');
-  assert.equal(text.props.children, help);
+  assert.equal(text.props.children, `[命令]\n\n${help}`);
   assert.deepEqual(Array.from(page.items(), (item: any) => item.role), ['user', 'process', 'command']);
   assert.equal(page.items()[1].content.props.running, true);
   page.streams[0].finish();
@@ -390,7 +390,7 @@ test('the Feishu command renders the Markdown authorization link', async () => {
   const command = page.items().find((item: any) => item.role === 'command');
   const markdown = command.content.props.children[1].props.children;
   assert.equal(markdown.type, 'Lazy');
-  assert.equal(markdown.props.content, content);
+  assert.equal(markdown.props.content, `**[命令]**\n\n${content}`);
   page.streams[0].finish();
   await tick();
 });
@@ -478,7 +478,7 @@ test('typing during a reply enables sending and queued streams do not finish the
   const acknowledgement = page.items().find((item: any) => item.role === 'command');
   const preview = acknowledgement.content.props.children[1];
   assert.equal(preview.type, 'span');
-  assert.equal(preview.props.children, queued);
+  assert.equal(preview.props.children, `[命令]\n\n${queued}`);
   assert.equal(page.render().loading, true);
   assert.deepEqual(page.running, [true]);
   const replying = page.items().find((item: any) => item.role === 'assistant');

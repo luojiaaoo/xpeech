@@ -488,14 +488,17 @@ export default function ChatPage({
       } else if (item.role === 'file') {
         content = <FileCard path={item.content} active={active} />;
       } else if (item.role === 'command') {
+        const title = '[命令]';
+        const body = `\n\n${item.content}`;
+        const plainText = `${title}${body}`;
         content = (
           <div className="chat-command-text">
             <CodeOutlined className="chat-command-icon" aria-hidden />
             {item.commandType === 'markdown' ? (
-              <Suspense fallback={<span>{item.content}</span>}>
-                <MarkdownContent content={item.content} config={{ breaks: true }} />
+              <Suspense fallback={<span>{plainText}</span>}>
+                <MarkdownContent content={`**${title}**${body}`} config={{ breaks: true }} />
               </Suspense>
-            ) : <span>{item.content}</span>}
+            ) : <span>{plainText}</span>}
           </div>
         );
       } else if (item.role === 'error') {

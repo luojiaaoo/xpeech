@@ -709,15 +709,15 @@ API 不再通过 `json_output` 表单参数控制输出格式，仅按本次消�
 - `/feishu-auth`：为当前用户发起飞书设备授权，申请适配 lark-cli `v1.0.101` 的 223 项预设用户权限和 `offline_access`。当前授权已覆盖清单时直接复用。命令后的文字会被忽略。
   授权待确认时，命令回复包含 Markdown 授权链接。需要手动填写时同时显示用户码。
   Web 和飞书私聊均可点击确认。已有授权覆盖全部预设权限时，服务会复用可用的访问令牌，或刷新后重新核对权限。
-- `/mcp-auth`：列出当前用户可见且待授权的 OAuth2 MCP 服务，每个服务提供一个授权链接，必要时附上用户码。
+- `/mcp-auth`：使用 Markdown 表格列出当前用户可见的 OAuth2 MCP 服务，包含 MCP 名称、授权链接、描述和「需要内网」。已授权的行显示「已授权」，待授权的行提供链接，必要时附上用户码。描述取自服务配置，合并为单行，最多 60 个字符。
   飞书机器人可预置一个发送 `/mcp-auth` 的固定快捷指令，用户也可在私聊或 Web 中直接发送该命令。
   后端按当前用户、通道和组织应用 MCP 的 `filter`。令牌服务按 MCP 服务名和用户 ID 在内存中保存待确认链接。
   再次发送命令时，剩余有效期超过 60 秒的链接会复用，剩余 60 秒或更少时重新申请。授权完成后再次发送命令即可查看剩余待授权项。
-  当 `[tool.mcp].token_manager_callback_public` 为 `false`（默认值）时，命令在每条授权码链接后提示用户连接内网。设备码链接按服务商返回的信息显示。
+  当 `[tool.mcp].token_manager_callback_public` 为 `false`（默认值）且该行提供授权码链接时，「需要内网」显示 `✓`，其他情况留空。
 
 命令回复通过 `command` 事件的 `context` 返回 JSON 字符串，解析后包含 `type` 和 `content`。
 帮助、状态提示和排队回执使用 `{"type":"raw","content":"原文"}`，授权链接使用 `{"type":"markdown","content":"Markdown 正文"}`。
-Web 和飞书按类型渲染，旧版字符串按原文显示。
+Web 和飞书添加独立的「[命令]」标题，并在下方按类型渲染正文。旧版字符串作为纯文本正文显示。
 
 `/new` 和 `/clear` 后面可以继续填写消息正文；后端完成上下文处理后，会把命令后面的内容作为
 新上下文中的第一条用户消息继续交给 Agent。例如：
@@ -932,7 +932,7 @@ token_manager_callback_public = false
 
 所有 MCP 服务共用此地址。令牌服务启动时从 `token_manager_callback_url` 提取路径并注册 GET 路由。授权服务在回跳时附加参数，令牌服务通过一次性 `state` 确认服务和用户。预注册客户端需在服务商处登记与配置一致的地址。直接访问宿主机时使用 `MCP_TOKEN_MANAGER_PORT` 对应的端口。使用反向代理时，填写浏览器访问的地址，转发时保留路径和回调参数。
 
-回调已开放公网访问时，将 `token_manager_callback_public` 设为 `true`。该开关仅控制 `/mcp-auth` 的内网提示，公网访问由部署网络和代理配置决定。
+回调已开放公网访问时，将 `token_manager_callback_public` 设为 `true`。该开关用于计算 `/mcp-auth` 表格中的「需要内网」，公网访问由部署网络和代理配置决定。
 
 升级时，将 `[tool.mcp]` 下的 `token_manager_url` 替换为 `token_manager_callback_url`，同步更新预注册客户端的回调地址。若仍有旧字段 `[tool].mcp_token_manager_url` 或 `[tool.mcp].token_manager_internal_url`，请删除。API 启动参数 `--token_manager_url` 仍须提供 backend 访问令牌服务的 HTTP(S) 源地址，Compose 在 `compose.yaml` 中设置该参数。
 

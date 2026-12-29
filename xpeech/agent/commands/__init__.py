@@ -40,5 +40,5 @@ CHAT_COMMANDS = {
         accepts_prompt=True, help_description="清空上下文（不进行记忆总结）",
     ),
     "/feishu-auth": ChatCommand("一键申请全部预设飞书权限", authorize_feishu),
-    "/mcp-auth": ChatCommand("查看待授权的 MCP 服务并获取授权链接", authorize_mcp),
+    "/mcp-auth": ChatCommand("查看 MCP 授权状态和链接", authorize_mcp),
 }

@@ -1656,7 +1656,7 @@ async def test_stop_is_a_direct_channel_api_call_without_parsing_an_agent_messag
         to="oc_chat", message=command_message, opts={"reply_to": "om_message"},
     )
     element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
-    assert element["text"]["content"] == f"[命令] {expected}"
+    assert element["text"]["content"] == f"[命令]\n\n{expected}"
     assert element["icon"]["token"] == "command_outlined"
 
 
@@ -1670,7 +1670,7 @@ async def test_stop_identity_lookup_failure_never_calls_the_backend(monkeypatch)
     await bridge._on_message(_inbound_message(TextContent(text="/stop")))
     stop_chat.assert_not_awaited()
     element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
-    assert element["text"]["content"] == "[命令] 停止失败，请稍后重试。"
+    assert element["text"]["content"] == "[命令]\n\n停止失败，请稍后重试。"
 
 
 @pytest.mark.asyncio
@@ -1730,7 +1730,7 @@ async def test_same_user_commands_and_streams_send_without_waiting_for_an_active
         await asyncio.wait_for(bridge.consume([message("queued")]), timeout=1)
         element = channel.send.await_args.kwargs["message"]["card"]["body"]["elements"][0]
         assert element["tag"] == "div" and element["text"]["tag"] == "plain_text"
-        assert element["text"]["content"] == "[命令] 这条消息将用于引导后续回复：「**queued**」"
+        assert element["text"]["content"] == "[命令]\n\n这条消息将用于引导后续回复：「**queued**」"
         assert not first.done()
         assert "question" in bridge.interactions.interaction_cards
 
