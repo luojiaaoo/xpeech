@@ -454,7 +454,7 @@ token_manager_callback_public = false
 
 Web 授权码登录省略 `redirect_uri` 时按访问地址生成回调，例如 `https://chat.example.com:7939/api/auth/oauth2/callback`。显式配置时请同步更新该值，并在授权服务商处登记完整地址。MCP 回调可从公网访问时将 `token_manager_callback_public` 设为 `true`。自定义回调路径时只需修改 `token_manager_callback_url` 并更新授权服务商的登记地址。
 
-Web、飞书和 Nginx 健康检查通过 Docker 内网的 `http://nginx:8080` 访问后端。MCP 令牌查询和更新使用内网地址 `http://mcp-token-manager:7884`。Nginx 将外部 MCP 端口上的所有 HTTP 方法原样转发给令牌服务。令牌服务仅允许访问 `token_manager_callback_url` 指定的路径，其他路径返回 404。当前回调处理器支持 GET，其他方法由应用返回 405。
+Web、飞书和 Nginx 健康检查通过 Docker 内网的 `http://nginx:8080` 访问后端。backend 通过内网地址 `http://mcp-token-manager:7884` 查找和更新令牌。Nginx 将 MCP 对外端口的请求转发给令牌服务。令牌查询和更新接口要求有效的内部 JWT。浏览器通过 GET 访问 `token_manager_callback_url` 指定的回调地址。
 
 首次升级执行 `docker compose up -d --build`，之后仅切换协议时执行 `docker compose up -d --force-recreate nginx`。同时修改了 `conf.toml` 时还需重建读取配置的服务。
 
