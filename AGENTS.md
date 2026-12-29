@@ -920,7 +920,7 @@ url = "https://mcp.example.com/mcp"
 
 省略 `scopes` 时，如果授权服务在 `scopes_supported` 中声明 `offline_access`，且 `grant_types_supported` 包含 `refresh_token` 或省略该字段，Xpeech 自动追加 `offline_access`。显式指定权限时，需将 `offline_access` 写入列表才能请求离线访问。动态注册、授权码和设备码流程共用同一范围。申请离线访问时，授权码链接携带 `prompt=consent`。服务商签发刷新令牌后，令牌服务会在访问令牌到期前自动续期。
 
-重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「MCP 授权成功」后重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
+重新加载 `conf.toml` 后，在 Web 或飞书私聊发送 `/mcp-auth` 获取链接。用户在自己的浏览器打开链接，登录服务商账号并确认授权。令牌服务接收浏览器回调，设备码流程则在后台轮询。令牌服务取得令牌后直接保存。看到「授权成功」后返回原页面重新发送原消息，backend 使用当前用户的 Bearer 令牌连接 MCP，执行初始化和 `tools/list`。无法刷新或服务要求增加 scope 时，重新发送 `/mcp-auth`。
 
 在 `conf.toml` 中填写浏览器可访问的完整 HTTP(S) 回调地址，包含路径，省略查询参数和片段。
 

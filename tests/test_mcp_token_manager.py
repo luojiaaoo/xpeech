@@ -286,7 +286,9 @@ async def test_agent_connects_anonymously_or_authorizes_from_chat_link(
         assert not any(event[0] == "form" for event in events)
         response = await client.get(urlsplit(callback).path, params=good)
         assert response.status_code == 200
-        assert "MCP 授权成功" in response.text
+        assert "<title>授权成功</title>" in response.text
+        assert "<h1>授权成功</h1>" in response.text
+        assert "<p>请返回原页面。</p>" in response.text
         assert good["state"] not in response.text
         exchange = next(event[4] for event in events if event[0] == "form")
         assert exchange["resource"] == query["resource"]
@@ -795,6 +797,9 @@ async def test_authorization_code_rejects_unusable_state(service, discovered_pro
         exchange.reset_mock()
     response = await client.get(callback, params={**params, "code": "provider-code"})
     assert response.status_code == 400
+    assert "<title>授权未完成</title>" in response.text
+    assert "<h1>授权未完成</h1>" in response.text
+    assert "<p>请返回原页面。</p>" in response.text
     exchange.assert_not_awaited()
     assert service_manager.store.load_token(("auto_crm", "alice")) is None
 
