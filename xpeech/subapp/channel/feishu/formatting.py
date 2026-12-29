@@ -21,6 +21,7 @@ def collapsible_header(title: str) -> dict[str, Any]:
 
 
 _CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)")
+_MARKDOWN_LINK_URL = re.compile(r"(?<=\]\()https?://[^\s<>()\\]+(?=\))")
 
 
 def _markdown_parts(content: str, *, close_unfinished: bool = False) -> Iterator[tuple[str, bool]]:
@@ -52,18 +53,30 @@ def _markdown_parts(content: str, *, close_unfinished: bool = False) -> Iterator
 
 
 def ensure_markdown(content: str, max_chars: int | None = None) -> str:
-    """保留代码块原文，仅转义正文中的 XML/HTML，避免被解析为飞书标签。"""
-    parts = [(text if code else escape(text, quote=False), code) for text, code in _markdown_parts(content)]
+    """保留围栏代码块和行内链接地址，转义其余正文中的 XML/HTML。"""
+    parts = []
+    for text, code in _markdown_parts(content):
+        if code:
+            parts.append((text, False))
+            continue
+        start = 0
+        for url in _MARKDOWN_LINK_URL.finditer(text):
+            url_start, url_end = url.span()
+            parts.append((escape(text[start:url_start], quote=False), True))
+            # 飞书会把链接地址中的 &amp; 当作查询参数的一部分。
+            parts.append((url[0], False))
+            start = url_end
+        parts.append((escape(text[start:], quote=False), True))
     content = "".join(text for text, _ in parts)
     if max_chars is not None and len(content) > max_chars:
         if max_chars <= 0:
             return ""
         remaining = max_chars - 1
         truncated = []
-        for text, code in parts:
+        for text, escaped in parts:
             prefix = text[:remaining]
-            if not code and len(prefix) < len(text):
-                # 只在转义过的正文中移除残缺实体，代码中的 & 是原始字符。
+            if escaped and len(prefix) < len(text):
+                # 只在转义过的正文中移除残缺实体。
                 last_entity = prefix.rfind("&")
                 if last_entity > prefix.rfind(";"):
                     prefix = prefix[:last_entity]
