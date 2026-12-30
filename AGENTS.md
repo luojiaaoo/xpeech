@@ -41,6 +41,12 @@ Shell 沙盒按用户工作区复用：首次调用时创建，同一用户的�
 每次命令使用独立 bash，并从工作区目录开始执行。正在运行或等待沙盒启动的请求会保持沙盒存活；最后一个请求结束后，
 连续空闲达到 `tool.shell.sandbox_idle_timeout_seconds`（默认 600 秒，即 10 分钟）便自动销毁沙盒及其后台进程。
 之后再次调用会创建新沙盒，工作区和 `/tmp` 文件仍然保留。`/tmp` 映射到 `cache/tmp/<user_id>`，同一用户的文件工具也可通过 `/tmp` 路径访问；缓存不做宿主机磁盘映射。
+Docker 每 20 分钟按 `docker/cleanup_cache.py` 中的 `CLEANUP_RULES` 清理缓存。规则按顶层目录名匹配，保留期按文件修改时间计算。
+清理任务默认同时处理两个独立目录，`MAX_CONCURRENCY` 控制并发上限。
+规则目录内的普通文件和目录均按清理前的修改时间判断是否过期。过期文件直接删除，过期空目录从内到外删除。
+沙盒、后台工具结果和 MCP 的保留期为 24 小时。沙盒 `tmp` 和 `tmp/<user_id>` 两层目录始终保留。
+飞书普通附件存放在 `feishu-attachments/<user_id>`。普通附件、文件夹归档和引用附件的保留期为 1 小时。
+缓存根目录下的文件和未匹配规则的目录直接删除。
 服务关闭时也会清理所有 shell 沙盒。沙盒异常退出后会重新创建。
 
 可在 `conf.toml` 中调整空闲回收时间，修改后重启服务生效：
@@ -1303,13 +1309,13 @@ Shell 命令会在 bwrap 进程沙盒中执行：
 - 出站 NAT 不限制公网或局域网目标；如果要阻止访问宿主机非 loopback 地址或其他内网服务，需要额外配置出口防火墙。允许外网也意味着可以通过外部服务间接交换数据。
 - 命令正常结束后，后台进程可在同一沙盒内继续运行。超时或取消会终止该命令的进程组，沙盒空闲回收时清理剩余后台进程，工作区文件仍保留。
 - 内置技能目录以只读方式挂载，便于读取技能脚本和资源。
-- `/tmp` 绑定到 `cache/tmp/<user_id>`，工作区父目录使用临时文件系统隔离，避免命令看到其他用户数据。
+- `/tmp` 绑定到 `cache/tmp/<user_id>`，复用指纹记录挂载路径，忽略该目录的设备号和 inode。工作区父目录使用临时文件系统隔离，避免命令看到其他用户数据。
 - `/usr`、`/bin`、`/lib`、证书和 DNS 配置等系统路径以只读方式挂载，提供基础运行环境。
 - `HOME` 会指向当前会话的 `<workspace>/home`；路径参数中的 `~` 也会解析到这个目录。
 - `PATH` 会优先包含当前 HOME 下的 `.local/bin`、`.npm-global/bin` 和 `go/bin`，`uv tool install`、`npm install -g`、`go install` 的命令只在当前工作区持久化。
 - `sandbox_home_path` 指定公共 HOME 配置源目录（默认为 `assets/sandbox-home`）；其中的所有文件都会保留相对路径，通过 bwrap 只读映射到每个 HOME。
 
-`wrap_sandbox_command(..., network_isolation=True)` 默认开启网络隔离，通过 Python 标准库启动器协调 bwrap 和 slirp4netns；设为 `False` 时直接运行 bwrap，共享宿主机网络，同时保留文件系统、进程、IPC 和 HOME 隔离。Shell 使用默认值；stdio MCP 显式关闭网络隔离，可访问宿主机的 `localhost` 服务，仅依赖 `bwrap` 和 `bash`。
+`build_sandbox_command(..., network_isolation=True)` 返回 `SandboxCommand`，其中 `args` 是启动参数，`fingerprint` 用于判断能否复用沙盒。默认开启网络隔离，通过 Python 标准库启动器协调 bwrap 和 slirp4netns；设为 `False` 时直接运行 bwrap，共享宿主机网络，同时保留文件系统、进程、IPC 和 HOME 隔离。Shell 使用默认值；stdio MCP 显式关闭网络隔离，可访问宿主机的 `localhost` 服务，仅依赖 `bwrap` 和 `bash`。
 
 Shell 的运行环境还需要 `slirp4netns`，Docker 镜像已安装；缺少依赖或网络初始化失败时拒绝启动，不会自动退回共享网络。Linux 必须允许创建所需命名空间，并提供 `/dev/net/tun`；Docker 中以 root 运行时还需要 `SYS_ADMIN` 和 `NET_ADMIN`（Compose 已为 backend 配置权限和设备映射）。不再依赖 RootlessKit、`uidmap`、`/etc/subuid` 或 `/etc/subgid`，也不再通过外层用户命名空间重映射 backend 的 UID/GID；root 按原身份进行 bwrap 挂载，普通用户由 bwrap 自行创建用户命名空间。Shell 的 `/etc/resolv.conf` 使用只读的私有配置，指向 slirp DNS `10.0.2.3`，以兼容宿主机 loopback DNS；stdio MCP 仍只读挂载宿主机的 DNS 配置。沙盒退出、启动失败或启动器终止时，网络辅助进程也会回收。
 

@@ -7,7 +7,6 @@ import os
 import signal
 import sys
 from contextlib import asynccontextmanager
-from hashlib import sha256
 from pathlib import Path
 
 import anyio
@@ -16,17 +15,12 @@ from loguru import logger
 from ....agent.server.context import get_user_id
 from ....agent.skills.skill import SkillsLoader
 from ....config.settings import settings
-from .isolation import wrap_sandbox_command
+from .isolation import build_sandbox_command
 from .schema import DEFAULT_EXEC_TIMEOUT_MS, CommandResult
 from .shell_command_env import build_shell_command_env
 
 _WORKER_SOURCE = (Path(__file__).parent / "scripts" / "worker.py").read_text(encoding="utf-8")
 SandboxScope = tuple[str | None, Path]
-
-
-def sandbox_config_id(command: list[str]) -> str:
-    """Hash the sandbox launch arguments."""
-    return sha256(json.dumps(command).encode("utf-8")).hexdigest()
 
 
 class SandboxConnectionError(RuntimeError):
@@ -53,7 +47,7 @@ class SandboxSession:
         self.stderr = None
         self._stderr_context = None
         self.idle_task = None
-        self.config_id: str | None = None
+        self.sandbox_fingerprint: str | None = None
         self.reader_task = None
         self.pending: dict[int, asyncio.Future[CommandResult]] = {}
         self.next_request_id = 0
@@ -64,23 +58,22 @@ class SandboxSession:
         # The backend venv is deliberately not mounted. Use its base interpreter
         # and expose only that runtime when installed outside /usr or /opt.
         python = Path(sys._base_executable).resolve()
-        command = await wrap_sandbox_command(
-            [str(python), "-I", "-u", "-c", _WORKER_SOURCE], self.workspace, skills_loader=skills_loader,
-        )
         runtime = Path(sys.base_prefix).resolve()
-        if not any(runtime.is_relative_to(root) for root in (Path("/usr"), Path("/opt"))):
-            index = command.index("--chdir")
-            command[index:index] = ["--ro-bind", str(runtime), str(runtime)]
-        config_id = sandbox_config_id(command)
+        runtime_paths = () if runtime.is_relative_to("/usr") or runtime.is_relative_to("/opt") else (runtime,)
+        sandbox = await build_sandbox_command(
+            [str(python), "-I", "-u", "-c", _WORKER_SOURCE], self.workspace,
+            skills_loader=skills_loader, extra_readonly_paths=runtime_paths,
+        )
+        sandbox_fingerprint = sandbox.fingerprint
         # Let active commands finish before rebuilding with a different configuration.
-        while self.process is not None and self.config_id != config_id and self.pending:
+        while self.process is not None and self.sandbox_fingerprint != sandbox_fingerprint and self.pending:
             await self.drained.wait()
         if self.retired:
             raise SandboxConnectionError("Shell sandbox has been closed")
         if self.process is not None:
             if (
                 self.process.returncode is None
-                and self.config_id == config_id
+                and self.sandbox_fingerprint == sandbox_fingerprint
                 and self.reader_task is not None
                 and not self.reader_task.done()
             ):
@@ -91,7 +84,7 @@ class SandboxSession:
         try:
             spawning = asyncio.create_task(
                 asyncio.create_subprocess_exec(
-                    *command,
+                    *sandbox.args,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=self.stderr.wrapped,
@@ -113,7 +106,7 @@ class SandboxSession:
         except BaseException:
             await self.stop()
             raise
-        self.config_id = config_id
+        self.sandbox_fingerprint = sandbox_fingerprint
         self.reader_task = asyncio.create_task(self.receive(self.process))
         logger.info("Started persistent shell sandbox workspace={}", self.workspace)
 
@@ -136,7 +129,7 @@ class SandboxSession:
             await self._stderr_context.__aexit__(None, None, None)
             self.stderr = None
             self._stderr_context = None
-        self.config_id = None
+        self.sandbox_fingerprint = None
 
     async def send(self, request: dict) -> None:
         self.process.stdin.write(json.dumps(request).encode("utf-8") + b"\n")

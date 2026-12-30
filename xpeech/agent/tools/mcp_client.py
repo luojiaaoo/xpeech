@@ -38,8 +38,7 @@ from ...config.settings import MCPServerSettings, MCPTransport, ToolConfig, norm
 from ...utils.command_template import execute_command_template
 from ...utils.filter_expr import FilterContext, filter_allows_access, parse_filter
 from ...utils.jwt_auth import MCP_TOKEN_MANAGER_AUDIENCE, InternalUserToken, create_token
-from ...utils.security.sandbox import wrap_sandbox_command
-from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES
+from ...utils.security.sandbox.isolation import SANDBOX_EXECUTABLES, build_sandbox_command
 from ..server.context import get_request_id
 from ..skills.skill import SkillsLoader
 from .wrappers import ExecutionConfirmationParam, register_tool
@@ -496,7 +495,7 @@ class MCPServerRegistration:
     _token_expires_at: int | None = dataclass_field(default=None, init=False, repr=False)
     _retired: bool = dataclass_field(default=False, init=False, repr=False)
     _has_bound_tools: bool = dataclass_field(default=False, init=False, repr=False)
-    _wrapped_command: list[str] | None = dataclass_field(default=None, init=False, repr=False)
+    _sandbox_fingerprint: str | None = dataclass_field(default=None, init=False, repr=False)
     _active_calls: int = dataclass_field(default=0, init=False, repr=False)
     _drained: asyncio.Condition = dataclass_field(init=False, repr=False)
 
@@ -702,7 +701,7 @@ class MCPServerRegistration:
         """Detach the session immediately, retaining the owner until cleanup finishes."""
         self._session = None
         self._token_expires_at = None
-        self._wrapped_command = None
+        self._sandbox_fingerprint = None
         if self._close_event is not None:
             self._close_event.set()
 
@@ -727,23 +726,24 @@ class MCPServerRegistration:
             async with _mcp_connections_lock():
                 if self._idle:
                     _activate_registration_locked(self, _persistent_registration_key(self))
-        if self.config.command:
-            command = await wrap_sandbox_command(
+        if self.config.command and self._sandbox_fingerprint is not None:
+            sandbox = await build_sandbox_command(
                 [self.config.command, *self.config.args], self.config.workspace,
                 network_isolation=False, skills_loader=self.config.skills_loader,
             )
+            sandbox_fingerprint = sandbox.fingerprint
             # Concurrent calls with unchanged configuration keep sharing the
             # connection. Configuration changes wait for existing calls.
             while (
                 self._session is not None
-                and self._wrapped_command is not None
-                and self._wrapped_command != command
+                and self._sandbox_fingerprint is not None
+                and self._sandbox_fingerprint != sandbox_fingerprint
                 and self._active_calls
             ):
                 await self._drained.wait()
             if self._retired:
                 raise _MCPRegistrationRetiredError("MCP registration has been retired")
-            if self._wrapped_command is not None and self._wrapped_command != command:
+            if self._sandbox_fingerprint is not None and self._sandbox_fingerprint != sandbox_fingerprint:
                 await self._close_connection()
         if self._token_expired:
             await self._drained.wait_for(lambda: not self._active_calls or not self._token_expired)
@@ -800,7 +800,7 @@ class MCPServerRegistration:
         cfg = self.config
         workspace = cfg.workspace.resolve()
         session = None
-        command = None
+        sandbox_fingerprint = None
         rejected = False
         credential: str | None = None
 
@@ -843,13 +843,14 @@ class MCPServerRegistration:
                         raise RuntimeError(f"Stdio MCP requires executable(s) on PATH: {', '.join(missing)}")
                     # MCP servers may need host-local services; keep the host
                     # network while retaining filesystem and process isolation.
-                    command = await wrap_sandbox_command(
+                    sandbox = await build_sandbox_command(
                         [cfg.command, *cfg.args], workspace, network_isolation=False,
                         skills_loader=cfg.skills_loader,
                     )
+                    sandbox_fingerprint = sandbox.fingerprint
                     server_params = StdioServerParameters(
-                        command=command[0],
-                        args=command[1:],
+                        command=sandbox.args[0],
+                        args=sandbox.args[1:],
                         env=dict(cfg.env) if cfg.env is not None else None,
                         cwd=workspace,
                     )
@@ -942,7 +943,7 @@ class MCPServerRegistration:
                     or cfg.description.strip()
                 )
                 self._session = session
-                self._wrapped_command = command
+                self._sandbox_fingerprint = sandbox_fingerprint
                 logger.info("MCP server '{}' connected", cfg.server_name)
                 ready.set_result(None)
                 await close_event.wait()
@@ -961,7 +962,7 @@ class MCPServerRegistration:
         finally:
             if self._session is session:
                 self._session = None
-                self._wrapped_command = None
+                self._sandbox_fingerprint = None
             if self._owner_task is asyncio.current_task():
                 self._owner_task = None
                 self._close_event = None

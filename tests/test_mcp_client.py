@@ -231,8 +231,8 @@ def stdio_transport(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["add_skill", "remove_skill", "home_config"])
-async def test_stdio_rebuilds_when_wrapped_command_changes(tmp_path, stdio_transport, change):
+@pytest.mark.parametrize("change", ["add_skill", "remove_skill", "replace_skill_dir", "replace_skill_file", "home_config"])
+async def test_stdio_connection_reuse_tracks_mount_changes(tmp_path, stdio_transport, change):
     state = stdio_transport
     skill_dir = state.builtin_root / "new-skill"
 
@@ -240,7 +240,7 @@ async def test_stdio_rebuilds_when_wrapped_command_changes(tmp_path, stdio_trans
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text("---\nname: new-skill\n---\nInstructions")
 
-    if change == "remove_skill":
+    if change in {"remove_skill", "replace_skill_dir", "replace_skill_file"}:
         add_skill()
     registration = mcp_client.create_mcp_registration(
         server_name="demo", transport="stdio", command="demo", workspace=tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
@@ -253,6 +253,17 @@ async def test_stdio_rebuilds_when_wrapped_command_changes(tmp_path, stdio_trans
             add_skill()
         elif change == "remove_skill":
             (skill_dir / "SKILL.md").unlink()
+        elif change == "replace_skill_dir":
+            skill_dir.rename(tmp_path / "old-skill")
+            add_skill()
+        elif change == "replace_skill_file":
+            replacement = skill_dir / "replacement"
+            replacement.write_text("---\nname: new-skill\n---\nNew instructions")
+            replacement.replace(skill_dir / "SKILL.md")
+            assert await registration.call_tool("echo", {}) == "session-1"
+            assert len(state.sessions) == 1
+            assert not state.sessions[0].closed
+            return
         elif change == "home_config":
             config_home = settings.path.sandbox_home_path
             config_home.mkdir()
@@ -262,7 +273,8 @@ async def test_stdio_rebuilds_when_wrapped_command_changes(tmp_path, stdio_trans
         assert len(state.sessions) == 2
         assert state.sessions[-2].closed
         params = state.sessions[-1].params
-        assert registration._wrapped_command == [params.command, *params.args]
+        if change == "replace_skill_dir":
+            assert params.args == state.sessions[0].params.args
         if change in {"add_skill", "remove_skill"}:
             assert (str(skill_dir) in params.args) is (change == "add_skill")
         assert state.calls == [(1, "echo"), (2, "echo")]
@@ -969,7 +981,7 @@ async def test_streamable_http_passes_tls_setting_to_httpx(tmp_path, monkeypatch
     def unexpected_sandbox(*_args):
         raise AssertionError("Remote MCP must not launch a local sandbox")
 
-    monkeypatch.setattr(mcp_client, "wrap_sandbox_command", unexpected_sandbox)
+    monkeypatch.setattr(mcp_client, "build_sandbox_command", unexpected_sandbox)
 
     registration = mcp_client.create_mcp_registration(
         server_name="test",

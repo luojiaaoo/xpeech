@@ -827,7 +827,7 @@ async def test_parse_resource_message_uses_channel_download_helper(
     downloaded_name: str,
 ):
     monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
-    downloaded_path = tmp_path / "E1001" / downloaded_name
+    downloaded_path = tmp_path / "feishu-attachments" / "E1001" / downloaded_name
     download_resource = AsyncMock(return_value=downloaded_path)
     bridge = _bridge_with_channel(SimpleNamespace(download_resource_to_file=download_resource))
 
@@ -837,7 +837,7 @@ async def test_parse_resource_message_uses_channel_download_helper(
     expected_kwargs = {
         "resource_type": resource_type,
         "message_id": "om_message",
-        "dest_dir": tmp_path / "E1001",
+        "dest_dir": tmp_path / "feishu-attachments" / "E1001",
     }
     if file_name:
         expected_kwargs["file_name"] = file_name
@@ -852,7 +852,7 @@ async def test_parse_post_reads_content_v2_document_and_preserves_attachment_ord
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(feishu_parser, "FEISHU_CACHE_DIR", tmp_path)
-    downloaded_path = tmp_path / "E1001" / "img_post.png"
+    downloaded_path = tmp_path / "feishu-attachments" / "E1001" / "img_post.png"
     download_resource = AsyncMock(return_value=downloaded_path)
     bridge = _bridge_with_channel(SimpleNamespace(download_resource_to_file=download_resource))
     post = PostContent(
@@ -881,7 +881,7 @@ async def test_parse_post_reads_content_v2_document_and_preserves_attachment_ord
         "img_post",
         resource_type="image",
         message_id="om_message",
-        dest_dir=tmp_path / "E1001",
+        dest_dir=tmp_path / "feishu-attachments" / "E1001",
     )
 
 

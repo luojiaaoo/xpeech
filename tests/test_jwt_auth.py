@@ -186,8 +186,10 @@ async def test_chat_ignores_lark_user_access_tokens(tmp_path, mock_builtin_skill
         if len(started) <= 2:
             await asyncio.wait_for(both_started.wait(), timeout=5)
         await asyncio.sleep(0)
-        args = await sandbox.wrap_sandbox_command("lark-cli whoami", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"))
-        assert "LARKSUITE_CLI_USER_ACCESS_TOKEN" not in args
+        command = await sandbox.build_sandbox_command(
+            "lark-cli whoami", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client", user_id="test-user"),
+        )
+        assert "LARKSUITE_CLI_USER_ACCESS_TOKEN" not in command.args
         observed.append(message.user_id)
         assert "lark_user_access_token" not in message.model_dump_json()
         yield {"event": "assistant", "context": "ok"}

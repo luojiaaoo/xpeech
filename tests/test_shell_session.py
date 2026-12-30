@@ -164,8 +164,39 @@ async def test_shell_jwt_tracks_each_command_in_reused_sandbox(stubbed_sandbox, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["add_skill", "remove_skill", "home_config"])
-async def test_sandbox_rebuilds_when_wrapped_command_changes(stubbed_sandbox, change):
+@pytest.mark.parametrize("replace_file", [False, True])
+async def test_sandbox_reuses_mounts_when_skill_file_changes(stubbed_sandbox, replace_file):
+    session, spawn, builtin_root = stubbed_sandbox
+    skill_file = builtin_root / "sample" / "SKILL.md"
+    skill_file.parent.mkdir()
+    skill_file.write_text("---\nname: sample\n---\nOriginal")
+    config_file = settings.path.sandbox_home_path / ".npmrc"
+    config_file.parent.mkdir()
+    config_file.write_text("original")
+    loader = SkillsLoader(session.workspace, channel="web_client", user_id="test-user")
+
+    async with session.lock:
+        await session.start(loader)
+        fingerprint = session.sandbox_fingerprint
+        updated = "---\nname: sample\n---\nUpdated instructions"
+        if replace_file:
+            replacement = skill_file.with_suffix(".tmp")
+            replacement.write_text(updated)
+            replacement.replace(skill_file)
+        else:
+            skill_file.write_text(updated)
+        config_file.write_text("updated config")
+        await session.start(loader)
+        assert session.sandbox_fingerprint == fingerprint
+        assert spawn.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [
+    "add_skill", "remove_skill", "replace_skill_dir",
+    "home_config", "replace_home_config",
+])
+async def test_sandbox_rebuilds_when_mounts_change(stubbed_sandbox, tmp_path, change):
     session, spawn, builtin_root = stubbed_sandbox
     skill_dir = builtin_root / "new-skill"
 
@@ -173,29 +204,39 @@ async def test_sandbox_rebuilds_when_wrapped_command_changes(stubbed_sandbox, ch
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text("---\nname: new-skill\n---\nInstructions")
 
-    if change == "remove_skill":
+    if change in {"remove_skill", "replace_skill_dir"}:
         add_skill()
+    config_home = settings.path.sandbox_home_path
+    if change == "replace_home_config":
+        config_home.mkdir()
+        (config_home / ".npmrc").write_text("managed config")
     async with session.lock:
         await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client", user_id="test-user"))
         first = session.process
-        first_config_id = session.config_id
+        first_sandbox_fingerprint = session.sandbox_fingerprint
         await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client", user_id="test-user"))
         assert session.process is first
-        assert session.config_id == first_config_id
+        assert session.sandbox_fingerprint == first_sandbox_fingerprint
         assert spawn.await_count == 1
         if change == "add_skill":
             add_skill()
         elif change == "remove_skill":
             (skill_dir / "SKILL.md").unlink()
+        elif change == "replace_skill_dir":
+            skill_dir.rename(tmp_path / "old-skill")
+            add_skill()
         elif change == "home_config":
-            config_home = settings.path.sandbox_home_path
             config_home.mkdir()
             (config_home / ".npmrc").write_text("managed config")
+        elif change == "replace_home_config":
+            replacement = config_home / "replacement"
+            replacement.write_text("updated config")
+            replacement.replace(config_home / ".npmrc")
 
         await session.start(skills_loader=SkillsLoader(session.workspace, channel="web_client", user_id="test-user"))
         assert session.process is not first
         assert spawn.await_count == 2
-        assert session.config_id != first_config_id
+        assert session.sandbox_fingerprint != first_sandbox_fingerprint
         assert "SHELL_USER_JWT" not in spawn.call_args.args
 
 
@@ -406,13 +447,13 @@ async def test_reused_sandbox_gets_a_fresh_user_token_for_each_command(tmp_path,
     command = "printf '%s\\n' \"$SHELL_USER_JWT\"; readlink /proc/self/ns/net"
     first = await manager.run(command, tmp_path, skills_loader=loader)
     session = manager.sessions["test-user", tmp_path]
-    config_id = session.config_id
+    sandbox_fingerprint = session.sandbox_fingerprint
     second = await manager.run(command, tmp_path, skills_loader=loader)
     assert first.returncode == second.returncode == 0
     first_token, first_network = first.stdout.decode().splitlines()
     second_token, second_network = second.stdout.decode().splitlines()
     assert first_network == second_network
-    assert session.config_id == config_id
+    assert session.sandbox_fingerprint == sandbox_fingerprint
     assert first_token != second_token
     for token in (first_token, second_token):
         assert verify_token(VerifyInternalUserToken(token, SHELL_USER_AUDIENCE)).user_id == "test-user"
