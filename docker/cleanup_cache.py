@@ -15,7 +15,6 @@ MAX_CONCURRENCY = 2
 CLEANUP_RULES = {
     # 保留 tmp 和 tmp/<user_id> 两层沙盒挂载目录。
     "tmp": {"retention_hours": 24, "keep_levels": 2},
-    "background-tool-results": {"retention_hours": 24, "keep_levels": 0},
     "mcp": {"retention_hours": 24, "keep_levels": 0},
     "feishu-attachments": {"retention_hours": 1, "keep_levels": 0},
     "xpeech-feishu-folder-*": {"retention_hours": 1, "keep_levels": 0},

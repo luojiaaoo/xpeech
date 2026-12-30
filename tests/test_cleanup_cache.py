@@ -29,7 +29,7 @@ async def test_cleanup_preserves_sandbox_tmp_directories_and_expires_old_files(t
         os.utime(root / "nested", (0, 0))
         os.utime(root, (0, 0))
 
-    expired_file = cache_dir / "background-tool-results" / "alice" / "result.json"
+    expired_file = cache_dir / "mcp" / "server__demo" / "result.json"
     expired_file.parent.mkdir(parents=True)
     expired_file.touch()
     os.utime(expired_file, (0, 0))
@@ -57,7 +57,7 @@ async def test_cleanup_preserves_sandbox_tmp_directories_and_expires_old_files(t
         assert not (root / "old").exists()
         assert not (root / "nested").exists()
     assert not expired_file.exists()
-    assert not (cache_dir / "background-tool-results").exists()
+    assert not (cache_dir / "mcp").exists()
     assert fresh_file.exists()
     assert not old_attachment.exists()
     assert not feishu_folder.exists()
@@ -117,7 +117,6 @@ async def test_cleanup_keeps_recent_empty_directories_and_removes_expired_ones(t
         ("tmp/alice/fresh", 13_601),
         ("tmp/alice/expired", 13_599),
         ("mcp", 13_601),
-        ("background-tool-results", 13_599),
     ):
         path = tmp_path / name
         path.mkdir(parents=True)
@@ -128,13 +127,12 @@ async def test_cleanup_keeps_recent_empty_directories_and_removes_expired_ones(t
     assert (tmp_path / "tmp/alice/fresh").is_dir()
     assert not (tmp_path / "tmp/alice/expired").exists()
     assert (tmp_path / "mcp").is_dir()
-    assert not (tmp_path / "background-tool-results").exists()
 
 
 @pytest.mark.asyncio
 async def test_cleanup_removes_unlisted_entries_immediately_without_following_symlinks(tmp_path):
     cache_dir = tmp_path / "cache"
-    unlisted = cache_dir / "alice"
+    unlisted = cache_dir / "background-tool-results"
     unlisted.mkdir(parents=True)
     (unlisted / "recent").touch()
     (cache_dir / "recent").touch()
