@@ -6,6 +6,12 @@ DEFAULT_EXEC_TIMEOUT_MS = 120_000
 
 
 @dataclass(frozen=True)
+class SandboxCommand:
+    args: list[str]
+    fingerprint: str
+
+
+@dataclass(frozen=True)
 class CommandResult:
     stdout: bytes
     stderr: bytes

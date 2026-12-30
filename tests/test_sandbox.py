@@ -58,7 +58,7 @@ async def test_sandbox_tmp_is_created_off_event_loop(tmp_path, monkeypatch):
         return original(user_id)
 
     monkeypatch.setattr(isolation, "get_sandbox_tmp", prepare)
-    await sandbox.wrap_sandbox_command(
+    await sandbox.build_sandbox_command(
         "true", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client")
     )
     assert (tmp_path / "cache" / "tmp" / "test-user").is_dir()
@@ -66,11 +66,34 @@ async def test_sandbox_tmp_is_created_off_event_loop(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_sandbox_tmp_mount_uses_path_without_tracking_inode(tmp_path, mock_builtin_skill_dirs, monkeypatch):
+    monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "config-home")
+    mock_builtin_skill_dirs([])
+    loader = SkillsLoader(tmp_path, channel="web_client")
+    first = await sandbox.build_sandbox_command("true", tmp_path, skills_loader=loader)
+    directory = sandbox.get_sandbox_tmp("test-user")
+    directory.rename(tmp_path / "old-tmp")
+    second = await sandbox.build_sandbox_command("true", tmp_path, skills_loader=loader)
+
+    assert (str(directory), "/tmp") in _option_pairs(second.args, "--bind")
+    assert second.fingerprint == first.fingerprint
+
+
+@pytest.mark.parametrize("component", ["tmp", "tmp/test-user"])
+def test_sandbox_tmp_rejects_symlinked_directories(tmp_path, component):
+    link = settings.path.cache_path / component
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(PathProtectionError):
+        sandbox.get_sandbox_tmp("test-user")
+
+
+@pytest.mark.asyncio
 async def test_sandbox_requires_user_identity(tmp_path):
     token = user_id_var.set(None)
     try:
         with pytest.raises(ValueError, match="User ID is required"):
-            await sandbox.wrap_sandbox_command(
+            await sandbox.build_sandbox_command(
                 "true", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client")
             )
     finally:
@@ -106,7 +129,11 @@ async def test_sandbox_uses_private_network_with_outbound_nat(tmp_path, mock_bui
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "config-home")
     mock_builtin_skill_dirs([])
 
-    args = await sandbox.wrap_sandbox_command("true", tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
+    command = await sandbox.build_sandbox_command(
+        "true", tmp_path,
+        skills_loader=SkillsLoader(tmp_path, channel="web_client"),
+    )
+    args = command.args
 
     assert args[:4] == [
         sys.executable, "-I", str(Path(sandbox.__file__).parent / "scripts" / "sandbox_network.py"), "bwrap",
@@ -122,7 +149,11 @@ async def test_sandbox_can_share_host_network_without_rootlesskit(tmp_path, mock
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "config-home")
     mock_builtin_skill_dirs([])
 
-    args = await sandbox.wrap_sandbox_command("true", tmp_path, network_isolation=False, skills_loader=SkillsLoader(tmp_path, channel="web_client"))
+    command = await sandbox.build_sandbox_command(
+        "true", tmp_path, network_isolation=False,
+        skills_loader=SkillsLoader(tmp_path, channel="web_client"),
+    )
+    args = command.args
 
     assert args[0] == "bwrap"
     assert "rootlesskit" not in args
@@ -151,7 +182,11 @@ async def test_sandbox_workspace_does_not_expand_the_backend_home(tmp_path: Path
 
     relative_workspace = Path("~/workspace")
     assert sandbox.get_sandbox_home(relative_workspace) == workspace / "home"
-    args = await sandbox.wrap_sandbox_command("pwd", relative_workspace, skills_loader=SkillsLoader(relative_workspace, channel="web_client"))
+    command = await sandbox.build_sandbox_command(
+        "pwd", relative_workspace,
+        skills_loader=SkillsLoader(relative_workspace, channel="web_client"),
+    )
+    args = command.args
     environment = dict(_option_pairs(args, "--setenv"))
     assert environment["HOME"] == str(workspace / "home")
     assert environment["XDG_CONFIG_HOME"] == str(workspace / "home/.config")
@@ -309,7 +344,11 @@ async def test_sandbox_command_uses_private_home_and_maps_mirror_configs(
 
     session_token = user_id_var.set(user_id)
     try:
-        args = await sandbox.wrap_sandbox_command("pwd", workspace, skills_loader=SkillsLoader(workspace, channel="web_client"))
+        command = await sandbox.build_sandbox_command(
+            "pwd", workspace,
+            skills_loader=SkillsLoader(workspace, channel="web_client"),
+        )
+        args = command.args
     finally:
         user_id_var.reset(session_token)
     environment = dict(_option_pairs(args, "--setenv"))
@@ -342,7 +381,10 @@ async def test_sandbox_command_selects_lark_skills_by_injected_token(tmp_path: P
     async def wrapped(token: str | None) -> list[str]:
         context = lark_user_access_token_var.set(token)
         try:
-            return await sandbox.wrap_sandbox_command("true", workspace, skills_loader=SkillsLoader(workspace, channel="web_client"))
+            command = await sandbox.build_sandbox_command(
+                "true", workspace, skills_loader=SkillsLoader(workspace, channel="web_client"),
+            )
+            return command.args
         finally:
             lark_user_access_token_var.reset(context)
 
@@ -404,11 +446,11 @@ async def test_sandbox_only_mounts_builtin_skills_visible_to_loader(
     list_skills = AsyncMock(wraps=loader.list_skill_info)
     monkeypatch.setattr(loader, "list_skill_info", list_skills)
 
-    args = await sandbox.wrap_sandbox_command("true", workspace, skills_loader=loader)
+    command = await sandbox.build_sandbox_command("true", workspace, skills_loader=loader)
     list_skills.assert_awaited_once_with(builtin_only=True)
 
     builtin_mounts = {
-        (source, target) for source, target in _option_pairs(args, "--ro-bind")
+        (source, target) for source, target in _option_pairs(command.args, "--ro-bind")
         if Path(source).is_relative_to(builtin_root)
     }
     assert builtin_mounts == {(str(builtin_root / name), str(workspace / "skills" / name)) for name in expected}
@@ -434,11 +476,11 @@ async def test_sandbox_discovers_system_chinese_fonts(tmp_path, mock_builtin_ski
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "managed-home")
     mock_builtin_skill_dirs([])
 
-    command = await sandbox.wrap_sandbox_command(
+    command = await sandbox.build_sandbox_command(
         font_command, tmp_path, skills_loader=SkillsLoader(tmp_path, channel="web_client"), network_isolation=False,
     )
     process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *command.args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await asyncio.wait_for(process.communicate(), 20)
 
@@ -474,12 +516,12 @@ async def test_sandbox_analyzes_ethernet_capture_with_tshark(tmp_path, mock_buil
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "managed-home")
     mock_builtin_skill_dirs([])
 
-    command = await sandbox.wrap_sandbox_command(
+    command = await sandbox.build_sandbox_command(
         ["tshark", "-n", "-r", "sample.cap", "-Y", "arp", "-T", "json"],
         workspace, skills_loader=SkillsLoader(workspace, channel="web_client"), network_isolation=network_isolation,
     )
     process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *command.args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await asyncio.wait_for(process.communicate(), 30)
 
@@ -518,7 +560,7 @@ async def test_sandbox_converts_document_with_libreoffice(tmp_path, mock_builtin
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "managed-home")
     mock_builtin_skill_dirs([])
 
-    command = await sandbox.wrap_sandbox_command(
+    command = await sandbox.build_sandbox_command(
         [
             "libreoffice", "--headless",
             "--convert-to", "pdf", "--outdir", str(workspace), str(source),
@@ -526,7 +568,7 @@ async def test_sandbox_converts_document_with_libreoffice(tmp_path, mock_builtin
         workspace, skills_loader=SkillsLoader(workspace, channel="web_client"), network_isolation=network_isolation,
     )
     process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *command.args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
 
@@ -562,7 +604,7 @@ async def test_root_can_read_restricted_builtin_permissions_but_not_write_read_o
     monkeypatch.setattr(skill_module, "BUILTIN_SKILLS_DIR", builtin_root)
     monkeypatch.setattr(settings.path, "sandbox_home_path", tmp_path / "managed-home")
     try:
-        command = await sandbox.wrap_sandbox_command(
+        command = await sandbox.build_sandbox_command(
             "set -e; test $(id -u) = 0; ls skills/weather; cat skills/weather/resources/data.txt; "
             "if echo changed > skills/weather/resources/data.txt 2>/dev/null; then exit 1; fi; "
             "if touch /usr/xpeech-should-stay-read-only 2>/dev/null; then exit 1; fi; "
@@ -571,10 +613,10 @@ async def test_root_can_read_restricted_builtin_permissions_but_not_write_read_o
         )
         # Exercise UID 0 even when the test runner is an ordinary host user.
         if os.geteuid() != 0:
-            index = command.index("bwrap") + 1
-            command[index:index] = ["--unshare-user", "--uid", "0", "--gid", "0"]
+            index = command.args.index("bwrap") + 1
+            command.args[index:index] = ["--unshare-user", "--uid", "0", "--gid", "0"]
         process = await asyncio.create_subprocess_exec(
-            *command, cwd=workspace, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            *command.args, cwd=workspace, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         stdout, stderr = await asyncio.wait_for(process.communicate(), 20)
         assert process.returncode == 0, stderr.decode()
@@ -697,7 +739,7 @@ async def test_go_cross_compiles_windows_and_linux_amd64(tmp_path, mock_builtin_
     mock_builtin_skill_dirs([])
     monkeypatch.setattr(settings.path, "sandbox_home_path", Path("assets/sandbox-home").resolve())
 
-    command = await sandbox.wrap_sandbox_command(
+    command = await sandbox.build_sandbox_command(
         f"set -eu; go env -json GOPATH GOMODCACHE GOCACHE GOPROXY; {download_command}"
         "CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o app.exe .; "
         "CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o app-linux .; "
@@ -705,7 +747,7 @@ async def test_go_cross_compiles_windows_and_linux_amd64(tmp_path, mock_builtin_
         workspace, skills_loader=SkillsLoader(workspace, channel="web_client"), network_isolation=network_isolation,
     )
     process = await asyncio.create_subprocess_exec(
-        *command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        *command.args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     stdout, stderr = await asyncio.wait_for(process.communicate(), 180)
     assert process.returncode == 0, stderr.decode()
@@ -839,8 +881,12 @@ sys.stdin.readline()
             for name in ("first", "second"):
                 workspace = tmp_path / name
                 workspace.mkdir()
+                command = await sandbox.build_sandbox_command(
+                    ["/usr/bin/python3", "-c", program, str(host_port)], workspace,
+                    skills_loader=SkillsLoader(workspace, channel="web_client"),
+                )
                 process = await asyncio.create_subprocess_exec(
-                    *(await sandbox.wrap_sandbox_command(["/usr/bin/python3", "-c", program, str(host_port)], workspace, skills_loader=SkillsLoader(workspace, channel="web_client"))),
+                    *command.args,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,

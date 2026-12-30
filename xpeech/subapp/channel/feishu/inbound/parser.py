@@ -163,7 +163,7 @@ async def parse_message(
         return parts
 
     async def parse_current_content(user_id: str) -> list[TextData | FileData]:
-        resource_dest_dir = FEISHU_CACHE_DIR / user_id
+        resource_dest_dir = FEISHU_CACHE_DIR / "feishu-attachments" / user_id
 
         async def save_resource(
             file_key: str,

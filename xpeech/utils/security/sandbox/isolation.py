@@ -1,8 +1,10 @@
 """Shared bubblewrap isolation for Shell and stdio MCP processes."""
 
+import json
 import os
 import shlex
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import anyio
@@ -11,12 +13,21 @@ from ....agent.server.context import get_user_id
 from ....agent.skills.skill import SkillsLoader
 from ....config.settings import settings
 from ...file_io import ensure_path
-from ...helper import resolve_path_without_symlinks
 from ...ids import validate_user_id
+from .schema import SandboxCommand
 
 _DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 SANDBOX_EXECUTABLES = ("bwrap", "bash")
 NETWORK_SANDBOX_EXECUTABLES = (*SANDBOX_EXECUTABLES, "slirp4netns")
+
+
+async def _mount_identities(paths: list[Path]) -> list[tuple[int, int]]:
+    """Detect replacements while allowing in-place edits through existing mounts."""
+    identities = []
+    for path in paths:
+        stat = await anyio.Path(path).stat()
+        identities.append((stat.st_dev, stat.st_ino))
+    return identities
 
 
 def _add_setenv(args: list[str], key: str, value: str) -> None:
@@ -34,10 +45,7 @@ def get_sandbox_home(workspace: Path) -> Path:
 
 def get_sandbox_tmp(user_id: str) -> Path:
     """Create and validate the user's shared sandbox temporary directory."""
-    root = resolve_path_without_symlinks(settings.path.cache_path / "tmp")
-    directory = resolve_path_without_symlinks(root / validate_user_id(user_id))
-    ensure_path(directory)
-    return directory
+    return ensure_path(settings.path.cache_path / "tmp" / validate_user_id(user_id))
 
 
 def _sandbox_path(home: Path) -> str:
@@ -72,11 +80,11 @@ async def _iter_sandbox_home_config_files() -> list[tuple[Path, Path]]:
     return config_files
 
 
-async def wrap_sandbox_command(
+async def build_sandbox_command(
     command: str | list[str], workspace: Path, *, skills_loader: SkillsLoader,
-    network_isolation: bool = True,
-) -> list[str]:
-    """Wrap a bash command with optional slirp4netns networking (on by default)."""
+    network_isolation: bool = True, extra_readonly_paths: tuple[Path, ...] = (),
+) -> SandboxCommand:
+    """Build the launch arguments and sandbox fingerprint from the same set of mounts."""
     workspace = workspace.resolve()
     workspace_python_env = workspace / ".venv"
     home = get_sandbox_home(workspace)
@@ -150,22 +158,24 @@ async def wrap_sandbox_command(
     if not network_isolation:
         args.extend(["--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf"])
 
-    args.extend(
-        [
-            *("--proc", "/proc"),
-            *("--dev", "/dev"),
-            *("--bind", str(sandbox_tmp), "/tmp"),
-            *("--tmpfs", str(workspace.parent)),
-            *("--dir", str(workspace)),
-            *("--bind", str(workspace), str(workspace)),
-            *("--dir", str(config_home)),
-        ]
-    )
+    # System paths are stable for the service lifetime. Only inspect sources
+    # that can be replaced while a sandbox is running.
+    tracked_paths: list[Path] = []
+
+    def add_dynamic_bind(source: Path, target: Path, *, readonly: bool = True) -> None:
+        args.extend(["--ro-bind" if readonly else "--bind", str(source), str(target)])
+        tracked_paths.append(source)
+
+    args.extend(["--proc", "/proc", "--dev", "/dev"])
+    args.extend(["--bind", str(sandbox_tmp), "/tmp"])
+    args.extend(["--tmpfs", str(workspace.parent), "--dir", str(workspace)])
+    add_dynamic_bind(workspace, workspace, readonly=False)
+    args.extend(["--dir", str(config_home)])
 
     # Keep centrally managed HOME config files read-only while all writable
     # HOME state remains private to the current workspace.
     for source, relative_path in await _iter_sandbox_home_config_files():
-        args.extend(["--ro-bind", str(source), str(home / relative_path)])
+        add_dynamic_bind(source, home / relative_path)
 
     # Present built-in and custom skills through one workspace/skills tree.
     # Built-in directories are mounted read-only over same-named workspace
@@ -173,9 +183,14 @@ async def wrap_sandbox_command(
     for skill in await skills_loader.list_skill_info(builtin_only=True):
         # Use the directory name, which can differ from frontmatter's name.
         target = workspace_skills / Path(skill.sandbox_filepath).parent.name
-        builtin_skill = skills_loader.builtin_skills / target.name
-        args.extend(["--ro-bind", str(builtin_skill.resolve()), str(target)])
+        builtin_skill = (skills_loader.builtin_skills / target.name).resolve()
+        add_dynamic_bind(builtin_skill, target)
+
+    for path in extra_readonly_paths:
+        args.extend(["--ro-bind", str(path), str(path)])
 
     shell_command = shlex.join(command) if isinstance(command, list) else command
     args.extend(["--chdir", str(workspace), "--", "bash", "-c", shell_command])
-    return args
+    identities = await _mount_identities(tracked_paths)
+    fingerprint = sha256(json.dumps((args, identities)).encode("utf-8")).hexdigest()
+    return SandboxCommand(args=args, fingerprint=fingerprint)
